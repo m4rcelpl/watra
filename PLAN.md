@@ -36,6 +36,13 @@
 - [ ] Rzeczywisty pobór prądu. Na razie jest tylko szacunek, potrzebny jest miernik.
 - [x] Bluetooth między płytką a macOS: sterowanie, skan sieci i powrót po restarcie przy odciętym USB i Wi-Fi.
 
+## Drobne poprawki z przeglądu kodu
+
+- [ ] Po usunięciu z huba sterownik kończy sesję po 300 ms, a hub ponawia pytanie dopiero po 400 ms. Gdy zginie pierwsza odpowiedź, hub zgłosi błąd, choć usunięcie się udało.
+- [ ] Reset przyciskiem BOOT w chwili zasypiania zadziała dopiero po obudzeniu, czyli do 5 minut później.
+- [ ] Zmiana PIN-u w czasie, gdy inny telefon zmienia sieć, od razu przywraca starą sieć. Odpowiedź dla telefonu może wtedy zginąć, choć PIN się zmienił.
+- [ ] Sprawdzić na płytce po rozdzieleniu praw: pierwszą konfigurację, logowanie PIN-em, hasło Bluetooth i tunel.
+
 ## Następne
 
 1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji. Miejsce na dwa obrazy jest już w `partitions.csv`.
