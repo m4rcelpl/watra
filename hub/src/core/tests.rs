@@ -221,3 +221,26 @@ fn pairs_names_and_forgets() {
     assert!(r.hub.lock().store.devices().unwrap().is_empty());
     r.until("device erased itself", |r| r.node.lock().unwrap().platform.rebooted);
 }
+
+#[test]
+fn makes_and_revokes_the_key_of_the_panel() {
+    let r = Rig::new("panel");
+    r.pair();
+    let web = |r: &Rig| r.state().get("devices").list()[0].get("net").get("web") == &Json::Bool(true);
+    let first = r.hub.web(&r.id(), true).unwrap();
+    r.until("panel on", web);
+    assert!(r.node.lock().unwrap().has_web());
+    let second = r.hub.web(&r.id(), true).unwrap();
+    let key = |j: &Json| j.get("key").str().unwrap().to_string();
+    assert_eq!((key(&first).len(), key(&first) == key(&second)), (86, false));
+    r.hub.web(&r.id(), false).unwrap();
+    r.until("panel off", |r| !web(r));
+    assert!(!r.node.lock().unwrap().has_web());
+}
+
+#[test]
+fn base64_of_links() {
+    for (data, text) in [(&b""[..], ""), (b"f", "Zg"), (b"fo", "Zm8"), (b"foo", "Zm9v"), (b"\xfb\xff", "-_8")] {
+        assert_eq!(base64url(data), text);
+    }
+}

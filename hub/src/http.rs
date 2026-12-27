@@ -35,10 +35,12 @@ const MAX_BODY: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const SESSION_MS: u64 = 30 * 24 * 3600 * 1000;
 
-const FILES: [(&str, &str, &[u8]); 5] = [
+const FILES: [(&str, &str, &[u8]); 7] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../../web/index.html")),
     ("/style.css", "text/css; charset=utf-8", include_bytes!("../../web/style.css")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../../web/app.js")),
+    ("/connection.js", "text/javascript; charset=utf-8", include_bytes!("../../web/connection.js")),
+    ("/qr.js", "text/javascript; charset=utf-8", include_bytes!("../../web/qr.js")),
     ("/chart.js", "text/javascript; charset=utf-8", include_bytes!("../../web/chart.js")),
     ("/icon.svg", "image/svg+xml", include_bytes!("../../web/icon.svg")),
 ];
@@ -311,6 +313,7 @@ impl Server {
             "wifi-clear" => Op::WifiClear,
             "identify" => Op::Identify,
             "reboot" => Op::Reboot,
+            "web" => return self.hub.web(id, body.get("on") == &Json::Bool(true)),
             "forget" => return Ok(map! { "ok": true, "erased": self.hub.forget(id)? }),
             _ => return Err("not_found".into()),
         };

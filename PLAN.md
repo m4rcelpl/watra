@@ -7,10 +7,17 @@
 - [x] Hub z wyborem łącza i ponawianiem żądań
 - [x] Front-end i symulator sterownika
 
+## W toku: dostęp bez huba
+
+- [x] Panel WWW na sterowniku w sieci domowej: własny TCP, HTTP i mDNS, sesja Noise w przeglądarce, link z kodem QR
+- [ ] Dostęp z internetu przez Cloudflare Tunnel, zobacz [docs/tunnel.md](docs/tunnel.md)
+
 ## Do sprawdzenia na sprzęcie
 
 - [x] Połączenie Wi-Fi z prawdziwą siecią i sterowanie bez kabla.
 - [x] Usypianie: budzenie co 5 minut i raport osobno przez USB, Wi-Fi i Bluetooth.
+- [x] Panel sterownika w Chrome na macOS: po adresie IP, sterowanie i 50 pobrań bez błędu przy włączonym Bluetooth.
+- [ ] Panel na prawdziwym telefonie, po nazwie `.local`.
 - [ ] Rzeczywisty pobór prądu. Na razie jest tylko szacunek, potrzebny jest miernik.
 - [x] Bluetooth między płytką a macOS: sterowanie, skan sieci i powrót po restarcie przy odciętym USB i Wi-Fi.
 

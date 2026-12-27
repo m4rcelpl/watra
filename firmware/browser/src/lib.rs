@@ -1,0 +1,99 @@
+//! The browser side of the web panel.
+//!
+//! A page without HTTPS gets no cryptography from the browser, and we do not write our own in
+//! JavaScript. So the panel runs the same code as the hub and the firmware.
+//!
+//! Everything goes through one buffer. A function reads its input from the start of it and
+//! leaves its output there. The result is the length of the output, and zero means refused.
+
+use std::cell::RefCell;
+use watra_proto::{
+    MAX_PACKET, WEB_PROLOGUE,
+    codec::Reader,
+    crypto::{Key, Rejected, device_id},
+    noise::{self, Initiator, Keypair},
+    packet,
+    session::{HEADER, OVERHEAD, Session},
+};
+
+struct Panel {
+    buf: [u8; MAX_PACKET],
+    handshake: Option<(u32, Initiator)>,
+    session: Option<Session>,
+}
+
+thread_local! {
+    static PANEL: RefCell<Panel> = const { RefCell::new(Panel { buf: [0; MAX_PACKET], handshake: None, session: None }) };
+}
+
+fn run(f: impl FnOnce(&mut Panel) -> Result<usize, Rejected>) -> usize {
+    PANEL.with_borrow_mut(|p| f(p).unwrap_or(0))
+}
+
+// Safety, for every function below: the attribute only makes the name visible to the page, and
+// no other code in this module has such names.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn buffer() -> *mut u8 {
+    PANEL.with_borrow_mut(|p| p.buf.as_mut_ptr())
+}
+
+/// `[our secret 32][device key 32][random 32][random 4]` to the first packet.
+#[unsafe(no_mangle)]
+pub extern "C" fn hello() -> usize {
+    run(|p| {
+        let mut r = Reader(&p.buf);
+        let (secret, device, fresh, id): (Key, Key, Key, [u8; 4]) = (r.array()?, r.array()?, r.array()?, r.array()?);
+        p.buf.fill(0);
+        p.buf[0] = packet::HELLO;
+        p.buf[1..5].copy_from_slice(&id);
+        let us = Keypair::from_secret(secret);
+        let (state, len) = Initiator::start(&us, &device, fresh, &WEB_PROLOGUE, &[], &mut p.buf[5..])?;
+        p.handshake = Some((u32::from_le_bytes(id), state));
+        Ok(5 + len)
+    })
+}
+
+/// The answer of the device. From now on the session works.
+#[unsafe(no_mangle)]
+pub extern "C" fn answer(len: usize) -> usize {
+    run(|p| {
+        let (id, state) = p.handshake.take().ok_or(Rejected)?;
+        let [packet::ANSWER, a, b, c, d, rest @ ..] = p.buf.get_mut(..len).ok_or(Rejected)? else {
+            return Err(Rejected);
+        };
+        if u32::from_le_bytes([*a, *b, *c, *d]) != id || rest.len() != noise::OVERHEAD {
+            return Err(Rejected);
+        }
+        p.session = Some(Session::new(id, state.finish(rest)?.0));
+        Ok(1)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn seal(len: usize) -> usize {
+    run(|p| {
+        let plain = p.buf.get(..len).ok_or(Rejected)?.to_vec();
+        p.session.as_mut().ok_or(Rejected)?.seal(&plain, &mut p.buf)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn open(len: usize) -> usize {
+    run(|p| {
+        let sealed = p.buf.get_mut(..len).ok_or(Rejected)?;
+        p.session.as_mut().ok_or(Rejected)?.open(sealed)?;
+        p.buf.copy_within(HEADER..len, 0);
+        Ok(len - OVERHEAD)
+    })
+}
+
+/// `[device key 32]` to its public identifier.
+#[unsafe(no_mangle)]
+pub extern "C" fn identify() -> usize {
+    run(|p| {
+        let id = device_id(&Reader(&p.buf).array()?);
+        p.buf[..4].copy_from_slice(&id);
+        Ok(4)
+    })
+}

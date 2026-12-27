@@ -125,6 +125,8 @@ struct Network {
     ip: [u8; 4],
     ssid: String,
     detail: String,
+    /// Whether the device serves its own web panel. None for firmware that cannot.
+    web: Option<bool>,
 }
 
 struct Device {
@@ -171,6 +173,19 @@ pub struct Hub {
 
 pub fn unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Without padding, for links.
+fn base64url(data: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for three in data.chunks(3) {
+        let word = three.iter().fold(0u32, |w, b| w << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for i in 0..=three.len() {
+            out.push(LETTERS[(word >> (18 - 6 * i) & 63) as usize].into());
+        }
+    }
+    out
 }
 
 fn older(t: Option<Instant>, d: Duration) -> bool {
@@ -346,6 +361,25 @@ impl Hub {
                 d.saved.name = name.into();
             }
             i.save()
+        })
+    }
+
+    /// Turns the web panel of a device on with a new key, or off. The key is returned once and
+    /// not kept: it opens the panel to anybody who has it.
+    pub fn web(&self, device: &str, on: bool) -> Result<Json, String> {
+        if !on {
+            self.request(device, Op::WebKey, Vec::new())?;
+            return Ok(map! { "ok": true });
+        }
+        let browser = Keypair::from_secret(random());
+        self.request(device, Op::WebKey, browser.public.to_vec())?;
+        let inner = self.lock();
+        let d = inner.device(device).ok_or("unknown_device")?;
+        let ip = d.net.as_ref().map(|n| n.ip).filter(|ip| *ip != [0; 4]);
+        Ok(map! {
+            "name": format!("watra-{}.local", hex(&d.id)),
+            "ip": ip.map(|ip| Ipv4Addr::from(ip).to_string()),
+            "key": base64url(&[browser.secret, d.saved.public].concat()),
         })
     }
 
@@ -806,7 +840,13 @@ impl Device {
                 self.scan = Some(list.into());
             }
             msg::NET => {
-                let net = Network { state: r.u8()?, ip: r.array()?, ssid: r.str()?.into(), detail: r.str()?.into() };
+                let net = Network {
+                    state: r.u8()?,
+                    ip: r.array()?,
+                    ssid: r.str()?.into(),
+                    detail: r.str()?.into(),
+                    web: r.u8().ok().map(|v| v != 0),
+                };
                 let wifi = &mut self.links[Link::Wifi as usize];
                 if net.ip != [0; 4] && wifi.session.is_none() {
                     self.saved.ip = Some(net.ip);
@@ -899,6 +939,7 @@ impl Device {
                 "ip": Ipv4Addr::from(n.ip).to_string(),
                 "ssid": n.ssid.as_str(),
                 "detail": n.detail.as_str(),
+                "web": n.web,
             }),
             "scan": self.scan.clone().unwrap_or(Json::Null),
         }

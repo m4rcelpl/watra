@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod config;
+mod web;
 
 use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
 use config::{Config, Wifi};
@@ -98,6 +99,7 @@ pub struct Node<P> {
     config: Config,
     keys: Keypair,
     links: [LinkState; 3],
+    web: web::Sessions,
     /// Highest request executed, and the latest answers for repeated requests.
     newest_request: u64,
     answers: VecDeque<(u64, Vec<u8>)>,
@@ -122,6 +124,7 @@ impl<P: Platform> Node<P> {
             keys: Keypair::from_secret(config.secret),
             config,
             links: Default::default(),
+            web: Default::default(),
             newest_request: 0,
             answers: VecDeque::new(),
             seq: 0,
@@ -253,24 +256,15 @@ impl<P: Platform> Node<P> {
             self.seal(link, &answer);
             return;
         }
-        let mut out = vec![0; MAX_PLAIN];
-        out[0] = msg::RESP;
-        out[1..9].copy_from_slice(&id.to_le_bytes());
-        let mut w = Writer::new(&mut out[10..]);
         let stale = id <= self.newest_request;
-        let mut status = if stale {
-            Status::Stale
-        } else {
+        let out = respond(id, |w| {
+            if stale {
+                return Status::Stale;
+            }
             self.newest_request = id;
             self.stay_awake(op);
-            self.execute(op, &mut Reader(args), &mut w).unwrap_or(Status::BadRequest)
-        };
-        let len = w.finish().unwrap_or_else(|_| {
-            status = Status::Failed;
-            0
+            self.execute(op, &mut Reader(args), w).unwrap_or(Status::BadRequest)
         });
-        out[9] = status as u8;
-        out.truncate(10 + len);
         self.seal(link, &out);
         if !stale {
             self.answers.push_back((id, out));
@@ -344,6 +338,24 @@ impl<P: Platform> Node<P> {
             }
             Op::Reboot => self.reboot_at = Some(self.platform.now_ms() + 300),
             Op::Unpair => self.reset(),
+            Op::WebKey => {
+                let key = match args.0 {
+                    [] => None,
+                    key => Some(key.try_into().map_err(|_| Rejected)?),
+                };
+                self.config.web = key;
+                // Whoever used the old key is out at once, and the key is gone from flash.
+                self.web = Default::default();
+                self.platform.save(&self.config, true);
+                self.last_net = None;
+            }
+            Op::State => {
+                let entities = self.platform.entities();
+                out.u8(entities.len() as u8);
+                for e in entities {
+                    out.u8(e.id).i32(self.read(e.id));
+                }
+            }
         }
         Ok(Status::Ok)
     }
@@ -385,9 +397,10 @@ impl<P: Platform> Node<P> {
         }
         let net = self.platform.net();
         if self.last_net.as_ref() != Some(&net) {
+            let web = self.config.web.is_some();
             self.push(|w| {
                 w.u8(msg::NET).u8(net.state as u8).raw(&net.ip);
-                w.bytes(net.ssid.as_bytes()).bytes(net.detail.as_bytes());
+                w.bytes(net.ssid.as_bytes()).bytes(net.detail.as_bytes()).u8(web as u8);
             });
             self.last_net = Some(net);
         }
@@ -439,6 +452,22 @@ impl<P: Platform> Node<P> {
             self.platform.send(link, &out[..len]);
         }
     }
+}
+
+/// Builds the answer to a request.
+fn respond(id: u64, run: impl FnOnce(&mut Writer) -> Status) -> Vec<u8> {
+    let mut out = vec![0; MAX_PLAIN];
+    out[0] = msg::RESP;
+    out[1..9].copy_from_slice(&id.to_le_bytes());
+    let mut w = Writer::new(&mut out[10..]);
+    let mut status = run(&mut w);
+    let len = w.finish().unwrap_or_else(|_| {
+        status = Status::Failed;
+        0
+    });
+    out[9] = status as u8;
+    out.truncate(10 + len);
+    out
 }
 
 #[cfg(test)]

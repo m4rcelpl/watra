@@ -1,9 +1,12 @@
 // Watra front end. Plain modules, no build step, no libraries.
 //
-// The hub sends its whole state after every change. A device describes itself with a list
-// of entities, so a new kind of controller needs no change here.
+// The state comes whole after every change. A device describes itself with a list of
+// entities, so a new kind of controller needs no change here.
+//
+// The hub serves this page, and so does a device alone. They differ in connection.js.
 
 import { Chart } from "./chart.js";
+import * as connection from "./connection.js";
 
 const KIND = { sensor: 0, binary: 1, light: 2, gpio: 3, switch: 4 };
 const UNIT = { celsius: 1, dbm: 2, bytes: 3, seconds: 4 };
@@ -34,7 +37,7 @@ const ERROR = {
   timeout: "Sterownik nie odpowiedział na czas.",
   bad_request: "Sterownik odrzucił te dane.",
   unsupported: "Ten sterownik tego nie potrafi.",
-  wrong_key: "Klucz jest nieprawidłowy.",
+  wrong_key: connection.full ? "Klucz jest nieprawidłowy." : "To nie jest link do panelu.",
   already_paired: "Sterownik jest już sparowany z innym hubem.",
 };
 const WIFI_FAILURE = {
@@ -70,12 +73,19 @@ function toast(text) {
   setTimeout(() => t.remove(), 5000);
 }
 
+/** The text of an error for people. */
+function explain(e) {
+  // A request that did not get through has no code.
+  if (e instanceof TypeError || e.name === "TimeoutError") return `Brak połączenia ${connection.PEER}.`;
+  return "code" in e ? ERROR[e.code] ?? "Coś poszło nie tak. Spróbuj ponownie." : e.message;
+}
 async function post(path, body = {}) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const data = await r.json().catch(() => ({}));
-  if (r.status === 401) showLogin();
-  if (!r.ok) throw new Error(ERROR[data.error] ?? "Coś poszło nie tak. Spróbuj ponownie.");
-  return data;
+  try {
+    return await connection.request(path, body);
+  } catch (e) {
+    if (e.code === "login") showLogin();
+    throw new Error(explain(e));
+  }
 }
 /** Runs an action of a button: blocks it meanwhile and shows an error. */
 async function act(button, action) {
@@ -83,7 +93,7 @@ async function act(button, action) {
   try {
     await action();
   } catch (e) {
-    toast(e instanceof TypeError ? "Brak połączenia z hubem." : e.message);
+    toast(explain(e));
   } finally {
     button.disabled = false;
   }
@@ -150,8 +160,7 @@ function sender(path, entity) {
 function sensorCard(device, entity) {
   const value = h("p.reading");
   const chart = new Chart(`${ENTITY[entity.name] ?? entity.name}, ostatnia godzina`, (v) => `${number(v, 1)} °C`);
-  fetch(`/api/devices/${device.id}/history/${entity.id}`)
-    .then((r) => (r.ok ? r.json() : []))
+  connection.measurements(device.id, entity.id)
     .then((points) => chart.set(points.map(([t, v]) => [t, v / 100])))
     .catch(() => {});
   return {
@@ -349,6 +358,77 @@ function wifiCard(device) {
   };
 }
 
+/** Access to the page that the device serves by itself, for phones without the hub. */
+function panelCard(device) {
+  const path = `/api/devices/${device.id}/web`;
+  const note = h("p");
+  const make = h("button", { type: "button" });
+  const off = h("button.danger", { type: "button" }, "Wyłącz panel");
+  const link = h("div.panel-link", { hidden: true });
+  const root = h("section.card", {}, h("h2", {}, "Panel na telefonie"), note, link, h("div.row.actions", {}, make, off));
+  let on = false;
+  make.addEventListener("click", async () => {
+    if (on && !(await confirm("Utworzyć nowy link?", "Poprzedni przestanie działać na wszystkich urządzeniach.", "Utwórz nowy link"))) return;
+    act(make, async () => {
+      const r = await post(path, { on: true });
+      link.replaceChildren(...(await linkParts(r)));
+      link.hidden = false;
+    });
+  });
+  off.addEventListener("click", () => act(off, async () => {
+    await post(path, { on: false });
+    link.hidden = true;
+    link.replaceChildren();
+  }));
+  return {
+    root,
+    update(d) {
+      // Older firmware says nothing about a panel.
+      root.hidden = d.net?.web == null;
+      on = Boolean(d.net?.web);
+      put(note, on ? "Sterownik udostępnia swój panel w sieci domowej. Działa bez huba."
+        : "Sterownik może sam pokazywać swój panel w sieci domowej, bez huba. Otworzy go tylko ten, kto ma link.");
+      put(make, on ? "Utwórz nowy link" : "Włącz i utwórz link");
+      off.hidden = !on;
+      make.disabled = off.disabled = !d.online;
+    },
+  };
+}
+
+async function linkParts({ name, ip, key }) {
+  // Only the hub has this file.
+  const { qr } = await import("./qr.js");
+  const links = [`http://${name}/#${key}`, ...(ip ? [`http://${ip}/#${key}`] : [])];
+  const copy = (text, label) => {
+    const b = h("button", { type: "button" }, label);
+    b.addEventListener("click", () => act(b, async () => {
+      await navigator.clipboard.writeText(text);
+      toast("Skopiowano link.");
+    }));
+    return b;
+  };
+  return [
+    picture(qr(links[0])),
+    h("div", {},
+      h("p", {}, "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi."),
+      h("p.muted.small", {}, "Link jest kluczem do sterownika. Hub go nie zapamiętuje, więc zniknie po odświeżeniu strony."),
+      h("div.row", {}, copy(links[0], "Kopiuj link"), ...(links[1] ? [copy(links[1], "Kopiuj link z adresem IP")] : [])),
+      h("p.muted.small", {}, `Adres panelu: ${name}. Gdy telefon go nie znajduje, użyj linku z adresem IP.`)),
+  ];
+}
+
+/** A QR code needs a bright margin, also in the dark theme. */
+function picture(modules) {
+  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z linkiem do panelu" });
+  canvas.width = canvas.height = modules.length + 8;
+  const c = canvas.getContext("2d");
+  c.fillStyle = "#fff";
+  c.fillRect(0, 0, canvas.width, canvas.height);
+  c.fillStyle = "#000";
+  modules.forEach((row, y) => row.forEach((dark, x) => dark && c.fillRect(x + 4, y + 4, 1, 1)));
+  return canvas;
+}
+
 function factsCard() {
   const list = h("dl.facts");
   const rows = new Map();
@@ -407,16 +487,17 @@ class DevicePage {
       return p.root;
     });
     this.links = linksRow();
-    this.whole = [wifiCard(device), factsCard()];
+    this.whole = connection.full ? [panelCard(device), wifiCard(device), factsCard()] : [factsCard()];
     const pins = of(KIND.gpio, pinRow);
     this.head = h("div", {}, this.name, this.sub);
     this.root = h("div.device", {},
-      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, rename, reboot, forget)),
-      this.links.root,
+      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, ...(connection.full ? [rename, reboot, forget] : []))),
+      ...(connection.full ? [this.links.root] : []),
       h("div.pair", {}, ...of(KIND.sensor, sensorCard), ...of(KIND.light, lightCard)),
       ...of(KIND.switch, switchCard),
       ...(pins.length ? [h("section.card.live", {}, h("h2", {}, "Piny"), h("div.pins", {}, ...pins))] : []),
-      h("div.pair", {}, ...this.whole.map((p) => p.root)));
+      ...(connection.full ? [this.whole[0].root] : []),
+      h("div.pair", {}, ...this.whole.slice(connection.full ? 1 : 0).map((p) => p.root)));
   }
 
   rename(path, button) {
@@ -444,12 +525,12 @@ class DevicePage {
 
   update(d, state) {
     put(this.name, title(d));
-    const seen = d.seen ? `Ostatnio widziany ${new Date(d.seen).toLocaleString("pl")}` : "Jeszcze niewidziany od startu huba";
+    const seen = d.seen ? `Ostatnio widziany ${new Date(d.seen).toLocaleString("pl")}` : "Jeszcze niewidziany";
     put(this.sub, d.online ? `${d.model}, połączony` : d.wakes ? `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}` : `Niedostępny. ${seen}`);
     this.root.classList.toggle("offline", !d.online && !d.wakes);
     if (this.wasOnline !== d.online) for (const b of this.online) b.disabled = !d.online;
     this.wasOnline = d.online;
-    this.links.update(d, state.hub);
+    if (connection.full) this.links.update(d, state.hub);
     for (const [id, part] of this.parts) part.update(d.entities.find((e) => e.id === id), state.now, d.online, d);
     for (const p of this.whole) p.update(d);
   }
@@ -463,7 +544,16 @@ let selected = null;
 let foundKey = "";
 
 function render(state) {
-  const { hub, devices, found } = state;
+  if (connection.full) renderHub(state);
+  else {
+    $("hub").className = "hub";
+    put($("hub"), "Połączono bezpośrednio");
+    selected = state.devices[0].id;
+  }
+  renderDevice(state);
+}
+
+function renderHub({ hub, devices, found }) {
   const online = devices.filter((d) => d.online).length;
   $("hub").className = "hub";
   const asleep = devices.filter((d) => d.wakes).length;
@@ -499,7 +589,10 @@ function render(state) {
     put(b.children[2], up.length ? up.join(" + ") : d.wakes ? `śpi do około ${clock(d.wakes)}` : "niedostępny");
   });
 
-  const device = devices.find((d) => d.id === selected);
+}
+
+function renderDevice(state) {
+  const device = state.devices.find((d) => d.id === selected);
   if (!device) {
     if (page !== "empty") {
       page = "empty";
@@ -536,53 +629,32 @@ function foundCard(f) {
 
 // Session.
 
-let events = null;
 let latest = null;
 
 function showLogin() {
-  events?.close();
   $("home").hidden = true;
   $("login").hidden = false;
-  put($("hub"), "Wymagane logowanie");
-}
-
-function start() {
-  events?.close();
-  events = new EventSource("/api/events");
-  events.onmessage = (e) => {
-    latest = JSON.parse(e.data);
-    $("login").hidden = true;
-    $("home").hidden = false;
-    render(latest);
-  };
-  events.onerror = async () => {
-    events.close();
-    $("hub").className = "hub bad";
-    put($("hub"), "Brak połączenia z hubem");
-    const r = await fetch("/api/session").catch(() => null);
-    if (r?.status === 401) showLogin();
-    else setTimeout(start, 2000);
-  };
-}
-
-async function login(key) {
-  await post("/api/login", { key });
-  start();
+  put($("hub"), connection.full ? "Wymagane logowanie" : "Brak dostępu");
 }
 
 $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  act(e.submitter, () => login($("key").value));
+  act(e.submitter, () => connection.login($("key").value));
 });
 
-const fromLink = new URLSearchParams(location.hash.slice(1)).get("key");
-if (fromLink) {
-  // Out of the address bar and the history at once.
-  history.replaceState(null, "", "/");
-  login(fromLink).catch((e) => {
+connection.connect({
+  state(state) {
+    latest = state;
+    $("login").hidden = true;
+    $("home").hidden = false;
+    render(state);
+  },
+  lost() {
+    $("hub").className = "hub bad";
+    put($("hub"), `Brak połączenia ${connection.PEER}`);
+  },
+  locked(e) {
     showLogin();
-    toast(e.message);
-  });
-} else {
-  start();
-}
+    if (e) toast(explain(e));
+  },
+});

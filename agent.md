@@ -19,9 +19,9 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
 
-Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust, `espflash`, Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
+Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash`, Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
 
-Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/UDP/DHCP, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, serwer HTTP, JSON i wykres.
+Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, JSON, kod QR i wykres.
 
 ## Układ
 
@@ -30,11 +30,13 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 | `crates/watra-proto` | Protokół wspólny dla sterownika i huba |
 | `crates/watra-node` | Logika sterownika bez sprzętu: parowanie, sesje, żądania, ustawienia |
 | `crates/watra-net` | Stos IPv4 dla sterownika |
+| `crates/watra-panel` | Panel WWW, który sterownik podaje sam: HTTP i pliki strony |
 | `crates/watra-ble` | Host BLE dla sterownika |
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
 | `firmware` | ESP32-C6, osobny workspace, bo buduje się na inny procesor |
+| `firmware/browser` | Protokół Watra dla przeglądarki (WebAssembly), buduje go `watra-panel` |
 | `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
-| `web` | Front-end bez etapu budowania, wkompilowany w hub |
+| `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
 `docs/protocol.md` opisuje protokół i model zagrożeń, `PLAN.md` kolejne kroki.
@@ -56,6 +58,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 - Parowanie i czyszczenie sterownika działa tylko przez kabel USB.
 - Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi.
 - Hub nasłuchuje tylko na `127.0.0.1`, dopóki nie ma TLS.
+- Panel sterownika jest domyślnie wyłączony. Przez jego HTTP idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
 - Zmiana w protokole wymaga testu, który próbuje go oszukać, a zmiana niezgodna wstecz nowej wartości w `Link::prologue`.
 - Nie palimy eFuse'ów (Secure Boot, Flash Encryption) bez wyraźnej zgody właściciela. Tego nie da się cofnąć.
 
@@ -63,5 +66,6 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 
 - Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh` (najpierw zatrzymaj hub).
 - Bez sprzętu: `cargo run -p watra-sim -- /tmp/sim.sock "Test"` i `cargo run -p watra-hub -- --simulator /tmp/sim.sock`.
+- Panel bez sprzętu: symulator podaje go na `http://127.0.0.1:8480`.
 - Praca nad stroną bez przebudowy: `cargo run -p watra-hub -- --web web`.
 - W opisie zmiany piszemy, co sprawdzono na sprzęcie, a czego nie.

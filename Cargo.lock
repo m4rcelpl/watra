@@ -283,6 +283,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "watra-panel"
+version = "0.1.0"
+dependencies = [
+ "watra-net",
+]
+
+[[package]]
 name = "watra-proto"
 version = "0.1.0"
 dependencies = [
@@ -296,6 +303,7 @@ name = "watra-sim"
 version = "0.1.0"
 dependencies = [
  "watra-node",
+ "watra-panel",
  "watra-proto",
 ]
 

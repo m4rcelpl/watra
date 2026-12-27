@@ -50,10 +50,10 @@ pub struct Wifi {
     pub answer_to: Option<Endpoint>,
 }
 
-fn transmit(port: &mut Interface, frame: &[u8]) {
-    if let Some(token) = port.transmit() {
-        token.consume_token(frame.len(), |buf| buf.copy_from_slice(frame));
-    }
+fn transmit(port: &mut Interface, frame: &[u8]) -> bool {
+    let Some(token) = port.transmit() else { return false };
+    token.consume_token(frame.len(), |buf| buf.copy_from_slice(frame));
+    true
 }
 
 impl Wifi {
@@ -62,7 +62,7 @@ impl Wifi {
         let controller = WifiController::new(device, Default::default()).expect("Wi-Fi starts");
         let shared = Rc::new(RefCell::new(Shared::default()));
         Self {
-            stack: Stack::new(port.mac_address(), UDP_PORT),
+            stack: Stack::new(port.mac_address(), UDP_PORT, watra_panel::PORT),
             port,
             task: Box::pin(connection(controller, shared.clone())),
             shared,
@@ -74,6 +74,22 @@ impl Wifi {
 
     pub fn mac(&self) -> [u8; 6] {
         self.port.mac_address()
+    }
+
+    /// The device is found under this name in `.local`.
+    pub fn set_name(&mut self, name: String) {
+        self.stack.name = name;
+    }
+
+    /// Serves the web panel and returns the packets of the browsers. Each of them needs
+    /// an answer before the next call.
+    pub fn poll_web(&mut self, on: bool) -> Vec<watra_panel::Packet> {
+        self.stack.serve(on);
+        watra_panel::poll(&mut self.stack.tcp)
+    }
+
+    pub fn answer_web(&mut self, to: &watra_panel::Packet, answer: Option<Vec<u8>>) {
+        to.answer(&mut self.stack.tcp, answer);
     }
 
     pub fn apply(&mut self, wifi: Option<&config::Wifi>) {

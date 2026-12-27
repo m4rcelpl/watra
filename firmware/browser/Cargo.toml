@@ -1,0 +1,22 @@
+[package]
+name = "watra-browser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The Watra protocol for the browser side of the web panel, as WebAssembly"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+watra-proto = { path = "../../crates/watra-proto" }
+
+# Built by crates/watra-panel/build.rs.
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

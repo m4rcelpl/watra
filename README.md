@@ -10,7 +10,7 @@ Własny, niezależny system smart home. Bez chmury, bez cudzych platform.
 
 ## Start
 
-Potrzebujesz Rusta z celem `riscv32imac-unknown-none-elf`, `espflash`, a na macOS także Xcode Command Line Tools.
+Potrzebujesz Rusta z celami `riscv32imac-unknown-none-elf` i `wasm32-unknown-unknown`, `espflash`, a na macOS także Xcode Command Line Tools.
 
 ```sh
 tools/flash.sh                       # wgraj firmware na podłączoną płytkę
@@ -23,6 +23,12 @@ Hub wypisze adres z kluczem dostępu. Otwórz go, kliknij **Sparuj**, a potem us
 Przy pierwszym uruchomieniu macOS zapyta, czy „Watra Bluetooth” może używać Bluetooth. Bez zgody działa USB i Wi-Fi.
 
 Hub trzyma klucze i listę sterowników w `~/.watra`. **Zrób kopię tego katalogu**: bez `hub.key` każdy sterownik trzeba sparować od nowa.
+
+## Panel bez huba
+
+Sterownik może sam podawać swój panel w sieci domowej. Na stronie sterownika w hubie kliknij **Włącz i utwórz link**, a potem zeskanuj kod telefonem w tej samej sieci Wi-Fi. Od tej chwili telefon rozmawia ze sterownikiem bezpośrednio, także przy wyłączonym komputerze.
+
+Link jest kluczem: kto go ma, ten steruje. Nowy link unieważnia poprzedni. Panel pokazuje stan i przełącza wyjścia, a ustawienia zostają w hubie.
 
 ## Dokumentacja
 

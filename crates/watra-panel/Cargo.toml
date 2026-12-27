@@ -1,0 +1,12 @@
+[package]
+name = "watra-panel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The web panel that a device serves by itself: files, HTTP and the way to its protocol"
+
+[dependencies]
+watra-net = { path = "../watra-net" }
+
+[lints]
+workspace = true

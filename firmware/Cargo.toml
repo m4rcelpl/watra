@@ -9,6 +9,7 @@ description = "Watra firmware for the ESP32-C6. Bare metal: no ESP-IDF, no opera
 watra-ble = { path = "../crates/watra-ble" }
 watra-net = { path = "../crates/watra-net" }
 watra-node = { path = "../crates/watra-node" }
+watra-panel = { path = "../crates/watra-panel" }
 watra-proto = { path = "../crates/watra-proto" }
 
 # The Wi-Fi and Bluetooth driver, and what it requires: register access, the scheduler for

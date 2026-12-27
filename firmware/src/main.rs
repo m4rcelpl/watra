@@ -100,6 +100,7 @@ fn main() -> ! {
         Node::new(Esp { usb, wifi, ble, board, store, trng, watchdog, power: LowPower::new(p.LPWR) }, config);
     let id = u32::from_be_bytes(node.id());
     node.platform.ble.set_name(&format!("Watra-{id:08x}"));
+    node.platform.wifi.set_name(format!("watra-{id:08x}"));
     node.platform.usb.log(&format!("id {id:08x}, paired: {}, heap free: {}", node.is_paired(), esp_alloc::HEAP.free()));
 
     let thread = esp_rtos::CurrentThreadHandle::get();
@@ -126,6 +127,11 @@ fn main() -> ! {
             }
         }
         node.platform.wifi.answer_to = None;
+        let web = node.has_web();
+        for mut packet in node.platform.wifi.poll_web(web) {
+            let answer = node.receive_web(&mut packet.data);
+            node.platform.wifi.answer_web(&packet, answer);
+        }
         node.poll();
 
         thread.delay(Duration::from_millis(1));

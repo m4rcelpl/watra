@@ -312,6 +312,158 @@ fn sleeps_even_without_a_hub() {
     assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
 }
 
+/// A browser with the key that the hub gave it.
+struct Browser {
+    keys: Keypair,
+    last_id: u32,
+}
+
+impl Browser {
+    fn new(r: &mut Rig, hub: &mut Session, id: u64) -> Self {
+        let keys = Keypair::from_secret([id as u8 + 50; 32]);
+        assert_eq!(r.request(Link::Usb, hub, id, Op::WebKey, &keys.public), Status::Ok);
+        Self { keys, last_id: 0 }
+    }
+    fn hello(&mut self, r: &Rig, prologue: &[u8]) -> (Initiator, Vec<u8>) {
+        self.last_id += 1;
+        let mut out = vec![0; 5 + noise::OVERHEAD];
+        out[0] = packet::HELLO;
+        out[1..5].copy_from_slice(&self.last_id.to_le_bytes());
+        let fresh = [self.last_id as u8 + 150; 32];
+        let device = &r.node.keys.public;
+        (Initiator::start(&self.keys, device, fresh, prologue, &[], &mut out[5..]).unwrap().0, out)
+    }
+    fn connect(&mut self, r: &mut Rig) -> Session {
+        r.tick(HELLO_INTERVAL_MS);
+        let (i, mut m) = self.hello(r, &watra_proto::WEB_PROLOGUE);
+        let mut a = r.node.receive_web(&mut m).unwrap();
+        Session::new(self.last_id, i.finish(&mut a[5..]).unwrap().0)
+    }
+}
+
+fn web_packet(s: &mut Session, id: u64, op: Op, args: &[u8]) -> Vec<u8> {
+    let mut p = vec![0; 256];
+    let n = s.seal(&[&[msg::REQ], &id.to_le_bytes()[..], &[op as u8], args].concat(), &mut p).unwrap();
+    p.truncate(n);
+    p
+}
+fn web(r: &mut Rig, s: &mut Session, id: u64, op: Op, args: &[u8]) -> Option<(u8, Vec<u8>)> {
+    let mut a = r.node.receive_web(&mut web_packet(s, id, op, args))?;
+    let a = s.open(&mut a).unwrap();
+    assert_eq!((a[0], &a[1..9]), (msg::RESP, &id.to_le_bytes()[..]));
+    Some((a[9], a[10..].to_vec()))
+}
+const LIGHT: [u8; 5] = [2, 9, 0, 0, 0];
+
+#[test]
+fn a_browser_reads_and_switches_but_changes_no_settings() {
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    let mut b = Browser::new(&mut r, &mut hub, 1);
+    let mut s = b.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Set, &LIGHT), Some((0, vec![])));
+    let (_, state) = web(&mut r, &mut s, 2, Op::State, &[]).unwrap();
+    assert_eq!(state, [3, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
+    assert_eq!(web(&mut r, &mut s, 3, Op::Info, &[]).unwrap().0, 0);
+    r.node.platform.saved = None;
+    let forbidden = [Op::Rename, Op::WifiScan, Op::WifiSet, Op::WifiClear, Op::Reboot, Op::Unpair, Op::WebKey];
+    for (i, op) in forbidden.into_iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 4 + i as u64, op, b"\x01a\x00").unwrap().0, Status::Unsupported as u8);
+    }
+    let saving = [msg::POWER_SAVE, 1, 0, 0, 0];
+    assert_eq!(web(&mut r, &mut s, 20, Op::Set, &saving).unwrap().0, Status::Unsupported as u8);
+    assert!(r.node.platform.saved.is_none() && r.node.reboot_at.is_none());
+    // The hub's own numbers of requests are not touched.
+    assert_eq!(r.request(Link::Usb, &mut hub, 2, Op::Identify, &[]), Status::Ok);
+}
+
+#[test]
+fn the_panel_needs_the_current_key() {
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    let mut stranger = Browser { keys: Keypair::from_secret([1; 32]), last_id: 0 };
+    let refused = |r: &mut Rig, b: &mut Browser, prologue: &[u8]| {
+        r.tick(HELLO_INTERVAL_MS);
+        let (_, mut m) = b.hello(r, prologue);
+        r.node.receive_web(&mut m).is_none()
+    };
+    let web_only = watra_proto::WEB_PROLOGUE;
+    assert!(!r.node.has_web() && refused(&mut r, &mut stranger, &web_only));
+    let mut old = Browser::new(&mut r, &mut hub, 1);
+    assert!(r.node.has_web() && refused(&mut r, &mut stranger, &web_only));
+    // The key of a browser opens no other link, and the one of the hub not the panel.
+    assert!(refused(&mut r, &mut old, &Link::Wifi.prologue()));
+    let mut hub_key = Browser { keys: r.hub.clone(), last_id: 0 };
+    assert!(refused(&mut r, &mut hub_key, &web_only));
+    let (_, mut m) = old.hello(&r, &Link::Wifi.prologue());
+    assert!(!r.node.receive(Link::Wifi, &mut m));
+
+    // A new link takes the access away from the old one, in the middle of a session.
+    let mut s = old.connect(&mut r);
+    assert!(web(&mut r, &mut s, 1, Op::Set, &LIGHT).is_some());
+    let mut new = Browser::new(&mut r, &mut hub, 2);
+    assert!(web(&mut r, &mut s, 2, Op::Set, &LIGHT).is_none());
+    assert!(refused(&mut r, &mut old, &web_only));
+    let mut s = new.connect(&mut r);
+    assert!(web(&mut r, &mut s, 1, Op::Set, &LIGHT).is_some());
+    assert_eq!(r.request(Link::Usb, &mut hub, 3, Op::WebKey, &[1, 2]), Status::BadRequest);
+    assert_eq!(r.request(Link::Usb, &mut hub, 4, Op::WebKey, &[]), Status::Ok);
+    assert!(!r.node.has_web() && web(&mut r, &mut s, 2, Op::Set, &LIGHT).is_none());
+}
+
+#[test]
+fn web_commands_cannot_be_repeated_or_held_back() {
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    let mut b = Browser::new(&mut r, &mut hub, 1);
+    let mut s = b.connect(&mut r);
+    let once = web_packet(&mut s, 1, Op::Set, &LIGHT);
+    assert!(r.node.receive_web(&mut once.clone()).is_some());
+    assert!(r.node.receive_web(&mut once.clone()).is_none());
+    // Overtaken by a later request: too old.
+    let late = web_packet(&mut s, 2, Op::Set, &LIGHT);
+    assert!(web(&mut r, &mut s, 3, Op::State, &[]).is_some());
+    r.node.receive_web(&mut late.clone());
+    assert_eq!(r.node.platform.writes, 1);
+    // The browser gave up and left, somebody delivers its command later.
+    let held = web_packet(&mut s, 4, Op::Set, &LIGHT);
+    r.tick(web::QUIET_MS);
+    assert!(r.node.receive_web(&mut held.clone()).is_none());
+    assert_eq!(r.node.platform.writes, 1);
+
+    // A recorded hello gets an answer that nobody can use, and disturbs no session.
+    let mut s = b.connect(&mut r);
+    assert!(web(&mut r, &mut s, 1, Op::State, &[]).is_some());
+    let (_, m) = b.hello(&r, &watra_proto::WEB_PROLOGUE);
+    for _ in 0..10 {
+        r.tick(HELLO_INTERVAL_MS);
+        assert!(r.node.receive_web(&mut m.clone()).is_some());
+        assert!(r.node.receive_web(&mut m.clone()).is_none(), "not faster than that");
+    }
+    assert!(web(&mut r, &mut s, 2, Op::State, &[]).is_some());
+}
+
+#[test]
+fn several_browsers_share_the_key() {
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    let mut b = Browser::new(&mut r, &mut hub, 1);
+    let mut all: Vec<Session> = (0..5).map(|_| b.connect(&mut r)).collect();
+    assert!(web(&mut r, &mut all[4], 1, Op::State, &[]).is_some());
+    let mut four: Vec<Session> = (0..4)
+        .map(|_| {
+            let mut s = b.connect(&mut r);
+            assert!(web(&mut r, &mut s, 1, Op::State, &[]).is_some());
+            s
+        })
+        .collect();
+    // The one that was quiet for the longest time had to go. It can come back.
+    assert!(web(&mut r, &mut all[4], 2, Op::State, &[]).is_none());
+    for s in &mut four {
+        assert!(web(&mut r, s, 2, Op::State, &[]).is_some());
+    }
+}
+
 #[test]
 fn garbage_never_panics() {
     let mut r = Rig::paired();
@@ -325,4 +477,11 @@ fn garbage_never_panics() {
         }
     }
     r.node.receive(Link::Usb, &mut []);
+    r.node.config.web = Some([3; 32]);
+    for kind in 0..=255u8 {
+        for len in [0, 1, 4, 5, 12, 30, 61, 100] {
+            assert!(r.node.receive_web(&mut vec![kind; len]).is_none());
+            r.tick(300);
+        }
+    }
 }

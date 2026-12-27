@@ -6,6 +6,7 @@ publish.workspace = true
 description = "Simulated Watra device: the real device logic with fake sensors, for tests and front end work"
 
 [dependencies]
+watra-panel = { path = "../watra-panel" }
 watra-node = { path = "../watra-node" }
 watra-proto = { path = "../watra-proto" }
 

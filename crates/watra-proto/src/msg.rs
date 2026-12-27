@@ -17,7 +17,7 @@ pub const PONG: u8 = 4;
 pub const STATE: u8 = 5;
 /// `[SCAN][count u8]([rssi i8][secured u8][ssid])*`
 pub const SCAN: u8 = 6;
-/// `[NET][NetState u8][ip 4][ssid][detail]`
+/// `[NET][NetState u8][ip 4][ssid][detail][web panel on u8]`
 pub const NET: u8 = 7;
 /// `[SLEEP][seconds u32]`: the device turns its radios off now and is back after this time.
 pub const SLEEP: u8 = 8;
@@ -42,12 +42,17 @@ pub enum Op {
     Reboot = 9,
     /// Forgets the hub and erases all settings.
     Unpair = 10,
+    /// `[public key 32]`: the only key that opens the web panel of the device. Empty turns the
+    /// panel off.
+    WebKey = 11,
+    /// Answers with `[count u8]([entity u8][value i32])*`, for a browser that gets no pushes.
+    State = 12,
 }
 
 impl Op {
     pub fn from_u8(v: u8) -> Option<Self> {
         use Op::*;
-        [Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair]
+        [Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, WebKey, State]
             .into_iter()
             .find(|op| *op as u8 == v)
     }

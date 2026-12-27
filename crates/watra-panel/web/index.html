@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Watra</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><img src="/icon.svg" alt="" width="28" height="28">Watra</a>
+  <p id="hub" class="hub" role="status">Łączenie ze sterownikiem…</p>
+</header>
+
+<main id="login" class="login" hidden>
+  <h1>Ten panel otwiera link z huba</h1>
+  <p>Utwórz link w hubie Watra, na stronie sterownika, i otwórz go na tym urządzeniu. Możesz go też wkleić tutaj. Nowy link unieważnia poprzedni.</p>
+  <form id="login-form">
+    <label for="key">Link do panelu</label>
+    <input id="key" name="key" type="password" autocomplete="off" spellcheck="false" required>
+    <button class="primary">Otwórz panel</button>
+  </form>
+</main>
+
+<div id="home" class="home single" hidden>
+  <main id="device"></main>
+</div>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

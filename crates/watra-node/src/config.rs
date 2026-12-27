@@ -22,12 +22,14 @@ pub struct Config {
     pub name: String,
     pub wifi: Option<Wifi>,
     pub power_save: bool,
+    /// Public key of the browser that may use the web panel. Without it there is no panel.
+    pub web: Option<Key>,
 }
 
 impl Config {
     /// A factory-fresh device with a new identity.
     pub fn new(secret: Key) -> Self {
-        Self { secret, hub: None, name: String::new(), wifi: None, power_save: false }
+        Self { secret, hub: None, name: String::new(), wifi: None, power_save: false, web: None }
     }
 
     fn encode(&self) -> Result<Vec<u8>, Rejected> {
@@ -40,6 +42,7 @@ impl Config {
             w.bytes(n.ssid.as_bytes()).bytes(n.password.as_bytes());
         }
         w.u8(self.power_save as u8);
+        w.bytes(self.web.as_ref().map_or(&[], |k| &k[..]));
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -62,7 +65,9 @@ impl Config {
         };
         // Settings saved before 0.2 end here.
         let power_save = r.u8().is_ok_and(|v| v != 0);
-        Ok(Self { secret, hub, name, wifi, power_save })
+        // And here those from before the web panel.
+        let web = r.bytes().ok().and_then(|k| k.try_into().ok());
+        Ok(Self { secret, hub, name, wifi, power_save, web })
     }
 }
 
@@ -156,11 +161,13 @@ mod tests {
     }
 
     #[test]
-    fn reads_settings_from_before_power_saving() {
+    fn reads_settings_of_older_firmware() {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
-        body.pop();
-        assert!(Config::decode(&body).unwrap() == old);
+        for _ in ["web", "power_save"] {
+            body.pop();
+            assert!(Config::decode(&body).unwrap() == old);
+        }
     }
 
     #[test]
@@ -173,6 +180,7 @@ mod tests {
         c.name = "Salon".into();
         c.wifi = Some(Wifi { ssid: "a".into(), password: "b".into() });
         c.power_save = true;
+        c.web = Some([5; 32]);
         store.save(&c, false);
         assert!(Store::open(store.flash.clone()).1.unwrap() == c);
 

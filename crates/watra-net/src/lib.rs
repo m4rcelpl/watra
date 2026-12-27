@@ -1,24 +1,32 @@
 //! The smallest IPv4 host that Watra needs.
 //!
 //! It answers ARP and ping, gets an address with DHCP, and exchanges UDP datagrams on one
-//! port. Datagrams go back to the address (MAC, IP and port) they came from, so there is no
-//! ARP cache to poison and no routing table. No TCP, no IP fragments, no IPv6.
+//! port. Optionally it accepts TCP connections on one more port and answers to a name in
+//! `.local`. Everything goes back to the address (MAC, IP and port) it came from, so there is
+//! no ARP cache to poison and no routing table. No IP fragments, no IPv6.
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
 mod dhcp;
+mod mdns;
+pub mod tcp;
 mod wire;
 
+use alloc::string::String;
 pub use dhcp::Lease;
-use wire::{ARP, IPV4, be16, checksum, pseudo_sum};
+use tcp::Tcp;
+use wire::{ARP, IPV4, TCP, UDP, be16, checksum, pseudo_sum};
 
 pub type Mac = [u8; 6];
 pub type Ip = [u8; 4];
 
-pub const MAX_FRAME: usize = 1514;
+/// The Wi-Fi driver takes no longer frame, with the Ethernet header, and panics on one. That
+/// is less than the usual 1514 bytes.
+pub const MAX_FRAME: usize = 1492;
 /// Ethernet, IPv4 and UDP headers.
 pub const HEADERS: usize = 14 + 20 + 8;
 pub const MAX_DATAGRAM: usize = MAX_FRAME - HEADERS;
@@ -35,39 +43,71 @@ pub struct Stack {
     mac: Mac,
     port: u16,
     dhcp: dhcp::Client,
+    /// While this is off, TCP and the name do not exist for the network.
+    serving: bool,
+    pub tcp: Tcp,
+    /// Without `.local`.
+    pub name: String,
+    next_announcement: u64,
 }
 
-/// Sends one Ethernet frame. The driver may drop it.
+/// Sends one Ethernet frame. Returns false when the driver has no room for it.
 pub trait Transmit {
-    fn transmit(&mut self, frame: &[u8]);
+    fn transmit(&mut self, frame: &[u8]) -> bool;
 }
-impl<F: FnMut(&[u8])> Transmit for F {
-    fn transmit(&mut self, frame: &[u8]) {
+impl<F: FnMut(&[u8]) -> bool> Transmit for F {
+    fn transmit(&mut self, frame: &[u8]) -> bool {
         self(frame)
     }
 }
 
 impl Stack {
-    pub fn new(mac: Mac, port: u16) -> Self {
-        Self { mac, port, dhcp: dhcp::Client::new(mac) }
+    /// `port` is the one for UDP, `tcp_port` for TCP.
+    pub fn new(mac: Mac, port: u16, tcp_port: u16) -> Self {
+        let dhcp = dhcp::Client::new(mac);
+        Self { mac, port, dhcp, serving: false, tcp: Tcp::new(tcp_port), name: String::new(), next_announcement: 0 }
+    }
+
+    pub fn serve(&mut self, on: bool) {
+        if self.serving != on {
+            self.serving = on;
+            self.next_announcement = 0;
+            self.tcp.clear();
+        }
     }
 
     /// Call when the Wi-Fi link comes up. `seed` makes the DHCP transaction hard to guess.
     pub fn link_up(&mut self, now_ms: u64, seed: u32) {
         self.dhcp.start(now_ms, seed);
+        self.tcp.start(seed.rotate_left(16));
+        self.next_announcement = 0;
     }
 
     pub fn link_down(&mut self) {
         self.dhcp.stop();
+        self.tcp.clear();
     }
 
     pub fn ip(&self) -> Option<Ip> {
         self.dhcp.lease().map(|l| l.ip)
     }
 
-    /// Drives the DHCP timers. Call often.
+    /// Drives the timers and sends what TCP has to send. Call often.
     pub fn poll(&mut self, now_ms: u64, tx: &mut impl Transmit) {
+        let before = self.ip();
         self.dhcp.poll(now_ms, tx);
+        if before != self.ip() {
+            self.tcp.clear();
+        }
+        self.tcp.poll(now_ms, tx);
+        if let Some(ip) = self.ip()
+            && self.serving
+            && !self.name.is_empty()
+            && now_ms >= self.next_announcement
+        {
+            self.next_announcement = now_ms + mdns::ANNOUNCE_MS;
+            wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, &mdns::records(&self.name, ip, None), tx);
+        }
     }
 
     /// Handles one received frame and returns the datagram if it was for our port.
@@ -80,7 +120,8 @@ impl Stack {
         let (head, body) = frame.split_at_checked(14)?;
         let src: Mac = head[6..12].try_into().ok()?;
         let to_us = head[..6] == self.mac;
-        if !(to_us || head[..6] == [0xff; 6]) || src == self.mac {
+        let to_group = self.serving && head[..6] == mdns::MAC;
+        if !(to_us || to_group || head[..6] == [0xff; 6]) || src == self.mac {
             return None;
         }
         match be16(head, 12)? {
@@ -133,13 +174,21 @@ impl Stack {
                 self.ping(src_mac, src, dst, body, tx);
                 None
             }
-            17 => {
+            TCP if to_us && self.serving && Some(dst) == self.ip() => {
+                if checksum(pseudo_sum(src, dst, TCP, body.len()), body) == 0 {
+                    let peer = Endpoint { mac: src_mac, ip: src, port: be16(body, 0)? };
+                    let path = tcp::Path { mac: self.mac, ip: dst, port: be16(body, 2)?, peer };
+                    self.tcp.receive(now_ms, path, body, tx);
+                }
+                None
+            }
+            UDP => {
                 let len = be16(body, 4)? as usize;
                 if len < 8 || len > body.len() {
                     return None;
                 }
                 let udp = &body[..len];
-                if be16(udp, 6)? != 0 && checksum(pseudo_sum(src, dst, len), udp) != 0 {
+                if be16(udp, 6)? != 0 && checksum(pseudo_sum(src, dst, UDP, len), udp) != 0 {
                     return None;
                 }
                 let (sport, dport, data) = (be16(udp, 0)?, be16(udp, 2)?, &udp[8..]);
@@ -147,9 +196,14 @@ impl Stack {
                     self.dhcp.receive(now_ms, data, tx);
                     return None;
                 }
+                let from = Endpoint { mac: src_mac, ip: src, port: sport };
+                if dport == mdns::PORT && self.serving {
+                    let (to, answer) = mdns::answer(data, from, &self.name, self.ip()?)?;
+                    wire::udp(self.mac, self.ip()?, mdns::PORT, to, &answer, tx);
+                    return None;
+                }
                 // Broadcasts are welcome: that is how the hub finds a device with a new address.
-                (dport == self.port && self.ip().is_some())
-                    .then_some((Endpoint { mac: src_mac, ip: src, port: sport }, data))
+                (dport == self.port && self.ip().is_some()).then_some((from, data))
             }
             _ => None,
         }
