@@ -3,13 +3,13 @@
 use crate::wire::udp;
 use crate::{Endpoint, Ip, Mac, Transmit};
 
-const DISCOVER: u8 = 1;
-const OFFER: u8 = 2;
-const REQUEST: u8 = 3;
-const ACK: u8 = 5;
-const NAK: u8 = 6;
-const COOKIE: [u8; 4] = [99, 130, 83, 99];
-const OPTIONS: usize = 240;
+pub const DISCOVER: u8 = 1;
+pub const OFFER: u8 = 2;
+pub const REQUEST: u8 = 3;
+pub const ACK: u8 = 5;
+pub const NAK: u8 = 6;
+pub const COOKIE: [u8; 4] = [99, 130, 83, 99];
+pub const OPTIONS: usize = 240;
 
 const RETRY_MIN_MS: u64 = 1_000;
 const RETRY_MAX_MS: u64 = 4_000;

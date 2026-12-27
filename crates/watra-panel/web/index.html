@@ -13,16 +13,18 @@
 <header class="top">
   <a class="brand" href="/"><img src="/icon.svg" alt="" width="28" height="28">Watra</a>
   <p id="hub" class="hub" role="status">Łączenie ze sterownikiem…</p>
+  <button id="bluetooth" type="button" hidden>Połącz przez Bluetooth</button>
 </header>
 
 <main id="login" class="login" hidden>
-  <h1>Ten panel otwiera link z huba</h1>
-  <p>Utwórz link w hubie Watra, na stronie sterownika, i otwórz go na tym urządzeniu. Możesz go też wkleić tutaj. Nowy link unieważnia poprzedni.</p>
+  <h1>Podaj PIN sterownika</h1>
+  <p id="login-hint"></p>
   <form id="login-form">
-    <label for="key">Link do panelu</label>
-    <input id="key" name="key" type="password" autocomplete="off" spellcheck="false" required>
-    <button class="primary">Otwórz panel</button>
+    <label for="key" id="key-label">PIN</label>
+    <input id="key" name="key" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+    <button class="primary">Zaloguj</button>
   </form>
+  <p class="muted small">Nie pamiętasz? Przytrzymaj przycisk BOOT na płytce przez 10 sekund. Sterownik wróci do ustawień fabrycznych.</p>
 </main>
 
 <div id="home" class="home single" hidden>
@@ -30,5 +32,15 @@
 </div>
 
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<dialog id="confirm">
+  <form method="dialog">
+    <h2></h2>
+    <p></p>
+    <div class="row end">
+      <button value="no">Anuluj</button>
+      <button value="yes" class="danger"></button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

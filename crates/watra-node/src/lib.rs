@@ -16,11 +16,13 @@ use watra_proto::{
     Link, MAX_PACKET, MAX_PLAIN,
     codec::{Reader, Writer},
     crypto::{Key, Rejected, device_id},
+    login,
     msg::{self, Entity, Info, Kind, NetState, Op, Status, TunnelState},
     noise::{self, Keypair, Responder},
     packet::{self, PairInfo},
     session::{Session, session_id},
 };
+pub use web::{Place, is_proof};
 
 /// Handshakes cost two multiplications before the sender is known to be the hub.
 const HELLO_INTERVAL_MS: u64 = 250;
@@ -37,6 +39,14 @@ const COMMAND_MS: u64 = 15_000;
 /// The announcement of the sleep is repeated for this long, because the radio loses packets.
 const FAREWELL_MS: u64 = 300;
 const FAREWELL_STEP_MS: u64 = 100;
+/// A new network has this long to work. A failure counts only after a while, because the first
+/// try often fails with a weak signal.
+const TRIAL_MS: u64 = 30_000;
+const TRIAL_MIN_MS: u64 = 8_000;
+/// After the first setup the network of the device stays, so that the phone learns the address.
+const SETUP_LINGER_MS: u64 = 120_000;
+/// Time for the answer to the request that ends the connection.
+const GOODBYE_MS: u64 = 300;
 /// Hello, session number and answer around a handshake message.
 const ANSWER_LEN: usize = 5 + noise::OVERHEAD;
 
@@ -86,6 +96,22 @@ pub trait Platform {
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>>;
 }
 
+/// Settings that wait until their network has proven to work.
+struct Trial {
+    /// The old network stays until the answer to the request is out.
+    starts: u64,
+    started: bool,
+    wifi: Wifi,
+    setup: Option<Setup>,
+}
+
+struct Setup {
+    name: String,
+    pin: Key,
+    bluetooth: Option<Key>,
+    phone: Key,
+}
+
 #[derive(Default)]
 struct LinkState {
     active: Option<Session>,
@@ -102,7 +128,7 @@ pub struct Node<P> {
     config: Config,
     keys: Keypair,
     links: [LinkState; 3],
-    web: web::Sessions,
+    phones: web::Phones,
     /// Highest request executed, and the latest answers for repeated requests.
     newest_request: u64,
     answers: VecDeque<(u64, Vec<u8>)>,
@@ -110,6 +136,12 @@ pub struct Node<P> {
     last_state: Vec<i32>,
     next_state_at: u64,
     last_net: Option<Net>,
+    trial: Option<Trial>,
+    /// The network that did not work, and why.
+    failed: (String, String),
+    scan: Option<Vec<AccessPoint>>,
+    setup_until: u64,
+    leave_at: Option<u64>,
     reboot_at: Option<u64>,
     /// With power saving on, sleep starts here.
     awake_until: u64,
@@ -127,13 +159,18 @@ impl<P: Platform> Node<P> {
             keys: Keypair::from_secret(config.secret),
             config,
             links: Default::default(),
-            web: Default::default(),
+            phones: Default::default(),
             newest_request: 0,
             answers: VecDeque::new(),
             seq: 0,
             last_state: Vec::new(),
             next_state_at: 0,
             last_net: None,
+            trial: None,
+            failed: Default::default(),
+            scan: None,
+            setup_until: 0,
+            leave_at: None,
             reboot_at: None,
             contacted: false,
             sleep_at: None,
@@ -142,6 +179,16 @@ impl<P: Platform> Node<P> {
 
     pub fn is_paired(&self) -> bool {
         self.config.hub.is_some()
+    }
+
+    /// Whether anybody may talk to this device over Bluetooth. If not, it stays silent there.
+    pub fn uses_bluetooth(&self) -> bool {
+        self.is_paired() || self.config.bluetooth.is_some()
+    }
+
+    /// Whether the device should make a network of its own, for the first setup.
+    pub fn wants_setup_network(&self) -> bool {
+        self.is_new() || self.platform.now_ms() < self.setup_until
     }
 
     pub fn id(&self) -> [u8; 4] {
@@ -186,15 +233,81 @@ impl<P: Platform> Node<P> {
             }
             _ => return,
         }
-        let info = PairInfo { public: self.keys.public, paired: self.is_paired() };
+        let info = PairInfo { public: self.keys.public, paired: self.is_paired(), new: self.is_new() };
         self.platform.send(Link::Usb, &info.encode());
     }
 
     /// Erases every setting and takes a new identity, so old sessions and keys are worthless.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.config = Config::new(self.platform.random());
         self.platform.save(&self.config, true);
-        self.reboot_at = Some(self.platform.now_ms() + 300);
+        self.reboot_at = Some(self.platform.now_ms() + GOODBYE_MS);
+    }
+
+    /// Forgets the hub. Without a PIN nobody could use the device any more, so then it starts anew.
+    fn leave(&mut self) {
+        if self.config.pin.is_none() {
+            return self.reset();
+        }
+        self.config.hub = None;
+        // Saving power means to sleep until the hub comes.
+        self.config.power_save = false;
+        self.platform.save(&self.config, true);
+        self.leave_at = Some(self.platform.now_ms() + GOODBYE_MS);
+    }
+
+    fn try_wifi(&mut self, ssid: &str, password: &str, setup: Option<Setup>) -> Result<(), Rejected> {
+        // An open network has no password, WPA2 needs 8 to 63 characters.
+        if ssid.is_empty() || ssid.len() > 32 || !matches!(password.len(), 0 | 8..=63) {
+            return Err(Rejected);
+        }
+        let wifi = Wifi { ssid: ssid.into(), password: password.into() };
+        self.failed = Default::default();
+        self.trial = Some(Trial { starts: self.platform.now_ms() + GOODBYE_MS, started: false, wifi, setup });
+        self.last_net = None;
+        Ok(())
+    }
+
+    /// Keeps the new network if it works, and goes back to the old one if it does not.
+    fn watch_trial(&mut self, now: u64) {
+        let Some(t) = &mut self.trial else { return };
+        self.awake_until = self.awake_until.max(now + COMMAND_MS);
+        let Some(age) = now.checked_sub(t.starts) else { return };
+        if !t.started {
+            t.started = true;
+            self.platform.wifi_apply(Some(&t.wifi));
+        }
+        let net = self.platform.net();
+        if net.state == NetState::Online {
+            let Some(t) = self.trial.take() else { return };
+            self.config.wifi = Some(t.wifi);
+            if let Some(s) = t.setup {
+                self.config.name = s.name;
+                (self.config.pin, self.config.bluetooth) = (Some(s.pin), s.bluetooth);
+                self.config.phones = vec![s.phone];
+                self.phones.keep_only(Some(s.phone));
+                self.setup_until = now + SETUP_LINGER_MS;
+            }
+            self.platform.save(&self.config, true);
+        } else if age >= TRIAL_MS || (net.state == NetState::Failed && age >= TRIAL_MIN_MS) {
+            let Some(t) = self.trial.take() else { return };
+            // Connected, but nobody there gave us an address.
+            let why = if net.detail.is_empty() { "NoAddress".into() } else { net.detail };
+            self.failed = (t.wifi.ssid, why);
+            self.platform.wifi_apply(self.config.wifi.as_ref());
+        } else {
+            return;
+        }
+        self.last_net = None;
+    }
+
+    fn encode_net(&self, net: &Net, w: &mut Writer) {
+        let domain = self.config.tunnel.as_ref().map_or("", |t| &t.domain);
+        w.u8(net.state as u8).raw(&net.ip);
+        w.bytes(net.ssid.as_bytes()).bytes(net.detail.as_bytes()).u8(self.has_panel() as u8);
+        w.u8(net.tunnel as u8).bytes(domain.as_bytes()).bytes(net.tunnel_detail.as_bytes());
+        w.u8(self.config.bluetooth.is_some() as u8).u8(self.trial.is_some() as u8);
+        w.bytes(self.failed.0.as_bytes()).bytes(self.failed.1.as_bytes());
     }
 
     fn hello(&mut self, link: Link, packet: &mut [u8]) -> Result<(), Rejected> {
@@ -266,7 +379,7 @@ impl<P: Platform> Node<P> {
             }
             self.newest_request = id;
             self.stay_awake(op);
-            self.execute(op, &mut Reader(args), w).unwrap_or(Status::BadRequest)
+            self.execute(op, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
         });
         self.seal(link, &out);
         if !stale {
@@ -289,7 +402,8 @@ impl<P: Platform> Node<P> {
         if entity == msg::POWER_SAVE { self.config.power_save as i32 } else { self.platform.read(entity) }
     }
 
-    fn execute(&mut self, op: u8, args: &mut Reader, out: &mut Writer) -> Result<Status, Rejected> {
+    /// `phone` is the key of the phone that asks, or None for the hub.
+    fn execute(&mut self, op: u8, phone: Option<Key>, args: &mut Reader, out: &mut Writer) -> Result<Status, Rejected> {
         let Some(op) = Op::from_u8(op) else { return Ok(Status::Unsupported) };
         match op {
             Op::Info => {
@@ -317,40 +431,53 @@ impl<P: Platform> Node<P> {
             Op::Identify => self.platform.identify(),
             Op::Rename => {
                 let name = args.str()?;
-                if name.len() > 48 {
+                if name.len() > NAME {
                     return Err(Rejected);
                 }
                 self.config.name = name.into();
                 self.platform.save(&self.config, false);
             }
-            Op::WifiScan => self.platform.wifi_scan(),
+            Op::WifiScan => {
+                self.scan = None;
+                self.platform.wifi_scan();
+            }
             Op::WifiSet => {
                 let (ssid, password) = (args.str()?, args.str()?);
-                // An open network has no password, WPA2 needs 8 to 63 characters.
-                if ssid.is_empty() || ssid.len() > 32 || !matches!(password.len(), 0 | 8..=63) {
-                    return Err(Rejected);
-                }
-                self.config.wifi = Some(Wifi { ssid: ssid.into(), password: password.into() });
-                self.platform.save(&self.config, false);
-                self.platform.wifi_apply(self.config.wifi.as_ref());
+                self.try_wifi(ssid, password, None)?;
             }
             Op::WifiClear => {
+                self.trial = None;
                 self.config.wifi = None;
                 self.platform.save(&self.config, true);
                 self.platform.wifi_apply(None);
             }
-            Op::Reboot => self.reboot_at = Some(self.platform.now_ms() + 300),
-            Op::Unpair => self.reset(),
-            Op::WebKey => {
-                let key = match args.0 {
-                    [] => None,
-                    key => Some(key.try_into().map_err(|_| Rejected)?),
-                };
-                self.config.web = key;
-                // Whoever used the old key is out at once, and the key is gone from flash.
-                self.web = Default::default();
+            Op::Reboot => self.reboot_at = Some(self.platform.now_ms() + GOODBYE_MS),
+            Op::Unpair => self.leave(),
+            Op::Reset => self.reset(),
+            Op::Pin => {
+                self.config.pin = password(args.str()?)?;
+                // Whoever knew the old one is out at once, and the keys are gone from flash.
+                self.config.phones.retain(|k| Some(*k) == phone);
+                self.phones.keep_only(phone);
                 self.platform.save(&self.config, true);
                 self.last_net = None;
+            }
+            Op::Bluetooth => {
+                self.config.bluetooth = password(args.str()?)?;
+                self.platform.save(&self.config, true);
+                self.last_net = None;
+            }
+            Op::Setup => {
+                let (name, ssid, key) = (args.str()?, args.str()?, args.str()?);
+                let (pin, bluetooth) = (password(args.str()?)?, password(args.str()?)?);
+                let (Some(pin), Some(phone), true) = (pin, phone, name.len() <= NAME) else { return Err(Rejected) };
+                self.try_wifi(ssid, key, Some(Setup { name: name.into(), pin, bluetooth, phone }))?;
+            }
+            Op::Net => {
+                self.encode_net(&self.platform.net(), out);
+                if let Some(found) = &self.scan {
+                    encode_scan(found, out);
+                }
             }
             Op::Tunnel => {
                 self.config.tunnel = if args.0.is_empty() { None } else { Some(checked(Tunnel::read(args)?)?) };
@@ -376,6 +503,11 @@ impl<P: Platform> Node<P> {
             self.platform.reboot();
             return;
         }
+        if self.leave_at.is_some_and(|at| now >= at) {
+            self.leave_at = None;
+            self.links = Default::default();
+        }
+        self.watch_trial(now);
         let tired = self.config.power_save && self.reboot_at.is_none() && now >= self.awake_until;
         if tired && self.sleep_at.is_none() {
             self.sleep_at = Some(now + FAREWELL_MS);
@@ -393,25 +525,22 @@ impl<P: Platform> Node<P> {
             return;
         }
         let scan = self.platform.wifi_scan_result();
+        let scanned = scan.is_some();
+        self.scan = scan.or(self.scan.take());
         if !Link::ALL.iter().any(|l| self.is_live(*l)) {
             return;
         }
-        if let Some(found) = scan {
-            self.push(|w| {
-                w.u8(msg::SCAN).u8(found.len().min(24) as u8);
-                for ap in found.iter().take(24) {
-                    w.u8(ap.rssi as u8).u8(ap.secured as u8).bytes(ap.ssid.as_bytes());
-                }
-            });
+        if scanned && let Some(found) = self.scan.clone() {
+            self.push(|w| encode_scan(&found, w.u8(msg::SCAN)));
         }
         let net = self.platform.net();
         if self.last_net.as_ref() != Some(&net) {
-            let web = self.config.web.is_some();
-            let domain = self.config.tunnel.as_ref().map(|t| t.domain.clone()).unwrap_or_default();
+            let mut body = vec![0; MAX_PLAIN];
+            let mut w = Writer::new(&mut body);
+            self.encode_net(&net, w.u8(msg::NET));
+            let len = w.finish().unwrap_or(0);
             self.push(|w| {
-                w.u8(msg::NET).u8(net.state as u8).raw(&net.ip);
-                w.bytes(net.ssid.as_bytes()).bytes(net.detail.as_bytes()).u8(web as u8);
-                w.u8(net.tunnel as u8).bytes(domain.as_bytes()).bytes(net.tunnel_detail.as_bytes());
+                w.raw(&body[..len]);
             });
             self.last_net = Some(net);
         }
@@ -462,6 +591,26 @@ impl<P: Platform> Node<P> {
         {
             self.platform.send(link, &out[..len]);
         }
+    }
+}
+
+/// Bytes in the name of a device.
+const NAME: usize = 48;
+
+/// None for an empty one, which means "off".
+fn password(text: &str) -> Result<Option<Key>, Rejected> {
+    match text {
+        "" => Ok(None),
+        t if msg::is_good_password(t) => Ok(Some(login::verifier(t))),
+        _ => Err(Rejected),
+    }
+}
+
+fn encode_scan(found: &[AccessPoint], w: &mut Writer) {
+    let found = &found[..found.len().min(20)];
+    w.u8(found.len() as u8);
+    for ap in found {
+        w.u8(ap.rssi as u8).u8(ap.secured as u8).bytes(ap.ssid.as_bytes());
     }
 }
 

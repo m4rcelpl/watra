@@ -3,11 +3,12 @@ use alloc::{string::String, vec::Vec};
 
 /// What the device does with a request: the path it serves, the packet, or the status.
 fn outcome(input: &str) -> Option<(String, usize, bool)> {
-    let r = parse(input.as_bytes())?;
+    let r = parse(input.as_bytes(), false)?;
     let what = match r.content {
         Content::File(f) => Response::file(f).head(true).split("\r\n").nth(1).unwrap().into(),
         Content::Packet(p) => String::from_utf8(p.to_vec()).unwrap(),
         Content::Known => "known".into(),
+        Content::Elsewhere => "elsewhere".into(),
         Content::Refused(s) => s.into(),
     };
     Some((what, r.len, r.keep))
@@ -30,7 +31,7 @@ fn reads_requests_also_in_pieces() {
 
 #[test]
 fn a_browser_keeps_the_page_until_it_changes() {
-    let head = Response::file(match parse(b"GET /app.js HTTP/1.1\r\n\r\n").unwrap().content {
+    let head = Response::file(match parse(b"GET /app.js HTTP/1.1\r\n\r\n", false).unwrap().content {
         Content::File(f) => f,
         _ => panic!("the page has this file"),
     })
@@ -44,6 +45,20 @@ fn a_browser_keeps_the_page_until_it_changes() {
     assert_eq!(status(other), "Content-Type: text/javascript; charset=utf-8");
     assert!(!Response::known().head(true).contains("Length") && head.contains("gzip"));
     assert!(Response::packet(Some([1].into())).head(true).contains("no-store"));
+}
+
+#[test]
+fn leads_phones_on_its_own_network_to_the_page() {
+    let elsewhere = |host: &str, path: &str| {
+        let request = ["GET ", path, " HTTP/1.1\r\nHost: ", host, "\r\n\r\n"].concat();
+        matches!(parse(request.as_bytes(), true).unwrap().content, Content::Elsewhere)
+    };
+    assert!(elsewhere("captive.apple.com", "/hotspot-detect.html"));
+    assert!(elsewhere("connectivitycheck.gstatic.com", "/generate_204"));
+    assert!(elsewhere("example.com", "/"));
+    assert!(!elsewhere("192.168.4.1", "/") && !elsewhere("watra-01020304.local", "/app.js"));
+    let head = Response::elsewhere().head(true);
+    assert!(head.starts_with("HTTP/1.1 302 Found\r\n") && head.contains("\r\nLocation: http://192.168.4.1/\r\n"));
 }
 
 #[test]
@@ -75,6 +90,6 @@ fn garbage_never_panics() {
         };
         let len = next() % 60;
         let input: Vec<u8> = (0..len).map(|_| alphabet[next() % alphabet.len()]).collect();
-        let _ = parse(&input);
+        let _ = parse(&input, random & 1 == 0);
     }
 }

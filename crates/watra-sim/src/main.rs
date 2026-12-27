@@ -1,8 +1,8 @@
 //! `watra-sim <socket> [name]`: USB is a Unix socket, Wi-Fi is UDP on this computer.
 //!
-//! Wi-Fi works after a network is set in the front end, like on a real device. The web panel
-//! is at `http://127.0.0.1:8480`, over the TCP of this computer. The tunnel to Cloudflare is
-//! the real one.
+//! Wi-Fi works after a network is set in the front end, like on a real device: "Symulowana" takes
+//! only the password "symulacja". The web panel is at `http://127.0.0.1:8480`, over the TCP of this
+//! computer, also for the first setup. The tunnel to Cloudflare is the real one.
 
 use std::{
     io::{ErrorKind, Read, Write},
@@ -12,6 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use watra_node::Place;
 use watra_panel::http::{Content, Request, Response, parse};
 use watra_proto::{Link, MAX_PACKET, UDP_PORT, cobs, crypto::Key};
 use watra_sim::Sim;
@@ -25,7 +26,7 @@ type FromWeb = (Vec<u8>, Sender<Option<Vec<u8>>>);
 fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
     let mut input = Vec::new();
     loop {
-        let Some(Request { content, len, keep }) = parse(&input) else {
+        let Some(Request { content, len, keep }) = parse(&input, false) else {
             let mut buf = [0; 4096];
             match stream.read(&mut buf)? {
                 0 => return Ok(()),
@@ -36,6 +37,7 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
         let response = match content {
             Content::File(f) => Response::file(f),
             Content::Known => Response::known(),
+            Content::Elsewhere => Response::elsewhere(),
             Content::Refused(status) => Response::refusal(status),
             Content::Packet(p) => {
                 let (tx, rx) = channel();
@@ -165,19 +167,20 @@ fn main() -> std::io::Result<()> {
             }
         }
         while let Ok((mut packet, answer)) = web_rx.try_recv() {
-            let _ = answer.send(if online { node.receive_web(false, &mut packet) } else { None });
+            let reached = online || node.wants_setup_network();
+            let _ = answer.send(if reached { node.receive_web(Place::Home, &mut packet) } else { None });
         }
         let (settings, changed) = &mut node.platform.tunnel;
         if std::mem::take(changed) || !online {
             tunnel.stop(&mut internet);
         }
-        if let Some(t) = settings.clone().filter(|_| online && node.has_web()) {
+        if let Some(t) = settings.clone().filter(|_| online && node.serves(Place::Internet)) {
             let credentials = Credentials { account: &t.account, secret: &t.secret, id: &t.id };
             let now = start.elapsed().as_millis() as u64;
             for (stream, mut packet) in
                 watra_panel::tunnel::poll(&mut tunnel, now, credentials, &mut watra_sim::random, &mut internet)
             {
-                let answer = node.receive_web(true, &mut packet);
+                let answer = node.receive_web(Place::Internet, &mut packet);
                 watra_panel::tunnel::answer(&mut tunnel, stream, answer);
             }
         } else {
@@ -199,11 +202,9 @@ fn main() -> std::io::Result<()> {
                 _ => (),
             }
         }
-        if node.platform.rebooted {
-            return Ok(());
-        }
-        if let Some(seconds) = node.platform.asleep {
-            println!("asleep for {seconds} s");
+        let restart = node.platform.rebooted.then_some(1);
+        if let Some(seconds) = node.platform.asleep.or(restart) {
+            println!("off for {seconds} s");
             (cable, hub) = (None, None);
             thread::sleep(Duration::from_secs(seconds.into()));
             node = Sim::start(node.platform.saved.expect("a device always has settings"));

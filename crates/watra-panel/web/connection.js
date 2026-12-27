@@ -1,27 +1,34 @@
 // The connection of the front end to the device that serves it, without a hub.
 //
-// Same exports as web/connection.js. HTTP carries only sealed packets of the Watra protocol,
-// so neither the network nor another page can read or forge anything. The cryptography is
-// the code of the firmware, compiled to WebAssembly.
+// Same exports as web/connection.js. HTTP and Bluetooth carry only sealed packets of the Watra
+// protocol, so neither the network nor another page can read or forge anything. The cryptography
+// is the code of the firmware, compiled to WebAssembly.
 
-export const full = false;
+export const hub = false;
 export const PEER = "ze sterownikiem";
 
+const PACKET = { login: 5, proof: 7, refused: 9, ask: 10 };
 const MSG = { request: 1, response: 2 };
-const OP = { info: 1, set: 3, identify: 4, state: 12 };
+const OP = {
+  info: 1, set: 3, identify: 4, name: 5, "wifi-scan": 6, wifi: 7, reboot: 9, state: 12, tunnel: 13,
+  pin: 14, bluetooth: 15, net: 16, setup: 17, reset: 18,
+};
 const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
 const POWER_SAVE = 7;
 const UNKNOWN = -(2 ** 31);
 const STORAGE = "watra-key";
 const PERIOD = 1000;
 
-const fail = (code) => Object.assign(new Error(code), { code });
+const fail = (code, more = {}) => Object.assign(new Error(code), { code, ...more });
+const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
 const wasm = (async () => {
   const r = await fetch("/protocol.wasm");
   const { instance } = await WebAssembly.instantiate(await r.arrayBuffer());
   return instance.exports;
 })();
+// Whoever needs it learns about a failure. Until then it is not an error of its own.
+wasm.catch(() => {});
 
 /** Runs one function of the protocol: bytes in, bytes out. Null means refused. */
 async function run(name, input) {
@@ -38,11 +45,20 @@ const join = (...parts) => {
   parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
   return out;
 };
+/** `[length][bytes]` for each of them. */
+const fields = (...parts) => join(...parts.flatMap((p) => {
+  const bytes = typeof p === "string" ? new TextEncoder().encode(p) : p;
+  if (bytes.length > 255) throw fail("bad_request");
+  return [[bytes.length], bytes];
+}));
 
 class Reader {
   constructor(bytes) {
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.at = 0;
+  }
+  get empty() {
+    return this.at === this.view.byteLength;
   }
   u8() {
     return this.view.getUint8(this.at++);
@@ -61,49 +77,110 @@ class Reader {
 }
 
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0"));
+const unbase64 = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 
-// The key: our secret and the public key of the device, 32 bytes each.
+// The key: our secret and the public key of the device, 32 bytes each. The device gives it for
+// the PIN, once. Private windows may refuse to store it, then it lasts until the page is closed.
 
-function decodeKey(text) {
-  const base64 = text.trim().split("#").at(-1).replaceAll("-", "+").replaceAll("_", "/");
+function load() {
   try {
-    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const bytes = unbase64(localStorage.getItem(STORAGE));
     return bytes.length === 64 ? bytes : null;
   } catch {
     return null;
   }
 }
-
-// Private windows may refuse to store anything. The panel works there until it is closed.
-function load() {
+function store(bytes) {
   try {
-    return localStorage.getItem(STORAGE);
-  } catch {
-    return null;
-  }
-}
-function store(text) {
-  try {
-    if (text) localStorage.setItem(STORAGE, text);
-    else localStorage.removeItem(STORAGE);
+    localStorage.setItem(STORAGE, btoa(String.fromCharCode(...bytes)));
   } catch {}
 }
 
+// Ways to the device. Each takes one packet and returns the answer.
+
+const http = {
+  async exchange(packet) {
+    const r = await fetch("/packet", { method: "POST", body: packet, cache: "no-store", signal: AbortSignal.timeout(4000) });
+    if (r.status === 403) throw fail("refused");
+    if (!r.ok) throw fail("failed");
+    return new Uint8Array(await r.arrayBuffer());
+  },
+};
+
+const uuid = (n) => `77617472-610${n}-4b1d-8e5a-2f0c9d3ab7e1`;
+/** Every browser and phone takes a piece of this size. */
+const PIECE = 180;
+const [FIRST, LAST, SEQUENCE] = [0x80, 0x40, 0x3f];
+
+class Bluetooth {
+  constructor(peer) {
+    this.peer = peer;
+    this.parts = [];
+    this.waiting = null;
+  }
+  async open() {
+    if (this.peer.gatt.connected && this.rx) return;
+    const service = await (await this.peer.gatt.connect()).getPrimaryService(uuid(1));
+    this.rx = await service.getCharacteristic(uuid(2));
+    const tx = await service.getCharacteristic(uuid(3));
+    tx.addEventListener("characteristicvaluechanged", (e) => this.piece(e.target.value));
+    await tx.startNotifications();
+  }
+  piece(view) {
+    const head = view.getUint8(0);
+    if (head & FIRST) this.parts = [];
+    // A piece got lost, so the whole packet is.
+    if ((head & SEQUENCE) !== this.parts.length) return;
+    this.parts.push(new Uint8Array(view.buffer, view.byteOffset + 1, view.byteLength - 1).slice());
+    if (head & LAST) this.waiting?.(join(...this.parts));
+  }
+  async exchange(packet) {
+    await this.open();
+    const answer = new Promise((done, failed) => {
+      this.waiting = done;
+      setTimeout(() => failed(fail("silent")), 4000);
+    });
+    // Nobody may be listening yet when it fails.
+    answer.catch(() => {});
+    const count = Math.ceil(packet.length / PIECE);
+    for (let i = 0; i < count; i++) {
+      const head = i | (i ? 0 : FIRST) | (i + 1 === count ? LAST : 0);
+      await this.rx.writeValueWithoutResponse(join([head], packet.subarray(i * PIECE, (i + 1) * PIECE)));
+    }
+    return answer;
+  }
+}
+
+/** Browsers allow it only on a page with HTTPS, and Safari never. */
+export const canBluetooth = Boolean(navigator.bluetooth);
+
+let way = http;
 let key = null;
 let ready = false;
 let last = 0;
 
-async function exchange(packet) {
-  const r = await fetch("/packet", { method: "POST", body: packet, cache: "no-store", signal: AbortSignal.timeout(4000) });
-  if (r.status === 403) throw fail("refused");
-  if (!r.ok) throw fail("failed");
-  return new Uint8Array(await r.arrayBuffer());
+/** Proves that we know the password and leaves a new key of ours in the device. */
+async function register(password) {
+  const [secret, number] = [random(32), random(4)];
+  const point = await run("login", join(random(32), new TextEncoder().encode(password)));
+  const ask = async (kind, body) => {
+    const a = await way.exchange(join([kind], number, body));
+    if (a[0] === PACKET.refused) throw fail("wrong_pin", { seconds: new Reader(a.subarray(1)).i32() });
+    return a.subarray(5);
+  };
+  const proof = await run("prove", join(secret, await ask(PACKET.login, point)));
+  if (!proof) throw fail("refused");
+  const device = await run("finish", await ask(PACKET.proof, proof));
+  // It did not know the password: this is somebody else.
+  if (!device) throw fail("impostor");
+  [key, ready] = [join(secret, device), false];
+  store(key);
 }
 
 async function handshake() {
   ready = false;
-  const hello = await run("hello", join(key, crypto.getRandomValues(new Uint8Array(36))));
-  if (!hello || !(await run("answer", await exchange(hello)))) throw fail("refused");
+  const hello = await run("hello", join(key, random(36)));
+  if (!hello || !(await run("answer", await way.exchange(hello)))) throw fail("refused");
   [ready, last] = [true, 0];
 }
 
@@ -113,7 +190,7 @@ async function ask(op, args = []) {
   new DataView(id.buffer).setUint32(0, ++last, true);
   const sealed = await run("seal", join([MSG.request], id, [op], args));
   ready = false;
-  const plain = await run("open", await exchange(sealed));
+  const plain = await run("open", await way.exchange(sealed));
   if (!plain || plain[0] !== MSG.response || id.some((b, i) => plain[1 + i] !== b)) throw fail("failed");
   ready = true;
   if (plain[9]) throw fail(STATUS[plain[9]] ?? "failed");
@@ -133,6 +210,8 @@ let handlers = null;
 let timer = null;
 let refusals = 0;
 let generation = 0;
+/** Settings change seldom, so they are not part of every round. */
+let rounds = 0;
 
 async function describe() {
   const r = await ask(OP.info);
@@ -140,19 +219,32 @@ async function describe() {
   const mac = hex(r.bytes(6)).join(":").toUpperCase();
   const entities = Array.from({ length: r.u8() }, () => (
     { id: r.u8(), kind: r.u8(), unit: r.u8(), flags: r.u8(), name: r.text(), value: null }));
+  // Only the hub may change this one: a sleeping device has no panel.
+  const visible = entities.filter((e) => e.id !== POWER_SAVE);
   device = {
+    links: [], net: null, scan: null, ...device,
     id: hex(await run("identify", key.subarray(32))).join(""),
     name, model, firmware, mac, online: true, seen: null, wakes: null, power_save: null,
-    links: [], net: null, scan: null,
-    // Only the hub may change this one.
-    entities: entities.filter((e) => e.id !== POWER_SAVE),
+    entities: visible,
   };
+}
+
+async function settings() {
+  const r = await ask(OP.net);
+  const net = { state: r.u8(), ip: r.bytes(4).join("."), ssid: r.text(), detail: r.text(), web: r.u8() !== 0 };
+  net.tunnel = { state: r.u8(), domain: r.text(), detail: r.text() };
+  [net.bluetooth, net.trying] = [r.u8() !== 0, r.u8() !== 0];
+  net.failed = { ssid: r.text(), detail: r.text() };
+  device.net = net;
+  device.scan = r.empty ? null : Array.from({ length: r.u8() }, () => (
+    { rssi: (r.u8() << 24) >> 24, secured: r.u8() !== 0, ssid: r.text() }));
 }
 
 async function refresh() {
   if (!ready) {
     await handshake();
     await describe();
+    rounds = 0;
   }
   const r = await ask(OP.state);
   for (let n = r.u8(); n > 0; n--) {
@@ -160,6 +252,7 @@ async function refresh() {
     const e = device.entities.find((x) => x.id === id);
     if (e) e.value = value === UNKNOWN ? null : value;
   }
+  if (rounds++ % 3 === 0 || device.net?.trying) await settings();
   [device.online, device.seen] = [true, Date.now()];
 }
 
@@ -178,11 +271,14 @@ async function tick(mine) {
     if (mine === generation) show();
   } catch (e) {
     if (mine !== generation) return;
-    // The device takes a few handshakes a second, so one refusal says nothing about the key.
-    refusals = e.code === "refused" ? refusals + 1 : 0;
-    if (refusals >= 4) return handlers.locked();
-    pause = refusals ? 300 + Math.random() * 300 : 2000;
-    if (device) {
+    // The device takes a few handshakes a second, so one refusal says nothing about the key. Over
+    // Bluetooth it says nothing at all instead of refusing.
+    const refused = e.code === "refused" || e.code === "silent";
+    refusals = refused ? refusals + 1 : 0;
+    if (refusals >= (e.code === "silent" ? 2 : 4)) return begin();
+    pause = refused ? 300 + Math.random() * 300 : 2000;
+    // Without a description there is nothing to show yet.
+    if (device?.entities) {
       device.online = false;
       show();
     }
@@ -192,41 +288,97 @@ async function tick(mine) {
 }
 const again = () => tick(++generation);
 
+/** Asks who is there. A new device lets everybody in, any other one wants the PIN. */
+async function begin() {
+  const mine = ++generation;
+  [ready, refusals] = [false, 0];
+  try {
+    const about = await exclusive(() => way.exchange(new Uint8Array([PACKET.ask])));
+    if (mine !== generation) return;
+    // A new device is only on its own network. Anywhere else somebody pretends to be one.
+    if (about[5] && way === http && location.protocol === "http:") {
+      await exclusive(() => register(""));
+      device = { new: true };
+      return again();
+    }
+    handlers.locked();
+  } catch (e) {
+    if (mine !== generation) return;
+    // Bluetooth is off for phones, or this is not a device of ours.
+    if (e.code) return handlers.locked(e);
+    handlers.lost();
+    timer = setTimeout(begin, 2000);
+  }
+}
+
 document.addEventListener("visibilitychange", () => {
   if (handlers && key && !document.hidden) again();
 });
 
 export function connect(h) {
   handlers = h;
-  const link = location.hash.slice(1);
-  if (link) {
-    // Out of the address bar and the history at once.
-    history.replaceState(null, "", "/");
-    if (decodeKey(link)) store(link);
-  }
-  key = decodeKey(link) ?? decodeKey(load() ?? "");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/offline.js").catch(() => {});
+  key = load();
+  if (key) again();
+  else begin();
+}
+
+/** The PIN, or over Bluetooth its own password. */
+export async function login(password) {
+  await exclusive(() => register(password));
+  [device, refusals] = [null, 0];
+  again();
+}
+
+/** From now on everything goes over Bluetooth. The browser asks which device. */
+export async function useBluetooth() {
+  const peer = await navigator.bluetooth.requestDevice({ filters: [{ services: [uuid(1)] }] });
+  way = new Bluetooth(peer);
+  ready = false;
   if (key) again();
   else handlers.locked();
 }
+export const overBluetooth = () => way !== http;
 
-export async function login(text) {
-  const fresh = decodeKey(text);
-  if (!fresh) throw fail("wrong_key");
-  store(text.trim().split("#").at(-1));
-  [key, ready, device, refusals] = [fresh, false, null, 0];
-  again();
+/** Reads the token of Cloudflare: base64 of JSON. People copy it with the command around it. */
+function tunnel({ domain, token }) {
+  if (!token) return [];
+  try {
+    const t = JSON.parse(new TextDecoder().decode(unbase64(token.trim().split(/\s+/).at(-1))));
+    const id = t.t.replaceAll("-", "").match(/../g).map((b) => parseInt(b, 16));
+    if (id.length !== 16) throw new Error();
+    const name = domain.trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/$/, "");
+    return join(fields(name, t.a, unbase64(t.s)), id);
+  } catch {
+    throw fail("wrong_token");
+  }
 }
+
+function set({ entity, value }) {
+  const args = new DataView(new ArrayBuffer(5));
+  args.setUint8(0, entity);
+  args.setInt32(1, value, true);
+  return new Uint8Array(args.buffer);
+}
+
+const ARGS = {
+  set,
+  tunnel,
+  name: (b) => fields(b.name),
+  wifi: (b) => fields(b.ssid, b.password),
+  pin: (b) => fields(b.pin),
+  bluetooth: (b) => fields(b.password),
+  setup: (b) => fields(b.name, b.ssid, b.password, b.pin, b.bluetooth),
+};
 
 export async function request(path, body) {
   const what = path.split("/").at(-1);
   await exclusive(async () => {
     // Not repeated by itself: a lost answer does not mean that nothing happened.
     if (!ready) throw fail("offline");
-    if (what === "identify") return ask(OP.identify);
-    const args = new DataView(new ArrayBuffer(5));
-    args.setUint8(0, body.entity);
-    args.setInt32(1, body.value, true);
-    return ask(OP.set, new Uint8Array(args.buffer));
+    await ask(OP[what], ARGS[what]?.(body));
+    if (what === "name") device.name = body.name;
+    rounds = 0;
   });
   again();
 }

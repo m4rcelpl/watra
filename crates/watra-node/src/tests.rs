@@ -1,12 +1,23 @@
 use super::*;
 use core::cell::Cell;
-use watra_proto::noise::Initiator;
+use watra_proto::{PHONE_PROLOGUE, noise::Initiator};
 
 const ENTITIES: [Entity; 3] = [
     Entity { id: 1, kind: Kind::Sensor as u8, unit: 0, flags: 0, name: "t" },
     Entity { id: 2, kind: Kind::Light as u8, unit: 0, flags: 0, name: "l" },
     Entity { id: msg::POWER_SAVE, kind: Kind::Switch as u8, unit: 0, flags: 0, name: "p" },
 ];
+
+fn network(state: NetState, detail: &str) -> Net {
+    Net {
+        state,
+        ip: [0; 4],
+        ssid: String::new(),
+        detail: detail.into(),
+        tunnel: TunnelState::Off,
+        tunnel_detail: String::new(),
+    }
+}
 
 #[derive(Default)]
 struct Fake {
@@ -18,6 +29,8 @@ struct Fake {
     writes: u32,
     rebooted: bool,
     slept: u32,
+    net: Option<Net>,
+    applied: Vec<Option<String>>,
 }
 
 impl Platform for Fake {
@@ -58,16 +71,12 @@ impl Platform for Fake {
     }
     fn identify(&mut self) {}
     fn net(&self) -> Net {
-        Net {
-            state: NetState::Off,
-            ip: [0; 4],
-            ssid: String::new(),
-            detail: String::new(),
-            tunnel: TunnelState::Off,
-            tunnel_detail: String::new(),
-        }
+        self.net.clone().unwrap_or(network(NetState::Off, ""))
     }
-    fn wifi_apply(&mut self, _: Option<&Wifi>) {}
+    fn wifi_apply(&mut self, wifi: Option<&Wifi>) {
+        self.net = Some(network(NetState::Connecting, ""));
+        self.applied.push(wifi.map(|w| w.ssid.clone()));
+    }
     fn tunnel_apply(&mut self, _: Option<&Tunnel>) {}
     fn wifi_scan(&mut self) {}
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>> {
@@ -320,32 +329,71 @@ fn sleeps_even_without_a_hub() {
     assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
 }
 
-/// A browser with the key that the hub gave it.
-struct Browser {
+const PIN: &str = "284617";
+
+/// `[length][text]` for each of them.
+fn texts(parts: &[&str]) -> Vec<u8> {
+    parts.iter().flat_map(|p| [&[p.len() as u8], p.as_bytes()].concat()).collect()
+}
+
+/// A phone, or a browser.
+struct Phone {
     keys: Keypair,
     last_id: u32,
 }
 
-impl Browser {
-    fn new(r: &mut Rig, hub: &mut Session, id: u64) -> Self {
-        let keys = Keypair::from_secret([id as u8 + 50; 32]);
-        assert_eq!(r.request(Link::Usb, hub, id, Op::WebKey, &keys.public), Status::Ok);
-        Self { keys, last_id: 0 }
+/// Why a login did not work: nothing came back, or this many seconds to wait.
+#[derive(PartialEq, Debug)]
+enum No {
+    Answer,
+    Until(u32),
+}
+
+impl Phone {
+    fn new(n: u8) -> Self {
+        Self { keys: Keypair::from_secret([n; 32]), last_id: u32::from(n) * 1000 }
+    }
+    fn login(&mut self, r: &mut Rig, place: Place, password: &str) -> Result<(), No> {
+        r.tick(HELLO_INTERVAL_MS);
+        self.last_id += 1;
+        let id = self.last_id.to_le_bytes();
+        let phone = login::Phone::start(password, &[self.last_id as u8 | 1; 32]).unwrap();
+        let read = |a: Option<Vec<u8>>, kind: u8| match a {
+            None => Err(No::Answer),
+            Some(a) if a[0] == packet::LOGIN_REFUSED => Err(No::Until(u32::from_le_bytes(a[1..].try_into().unwrap()))),
+            Some(a) => {
+                assert_eq!((a[0], &a[1..5]), (kind, &id[..]));
+                Ok(a[5..].to_vec())
+            }
+        };
+        let mut ask = [&[packet::LOGIN], &id[..], phone.point()].concat();
+        let answer = read(r.node.receive_web(place, &mut ask), packet::LOGIN_ANSWER)?;
+        let (proof, waiting) = phone.prove(&answer.try_into().unwrap(), &self.keys.public).unwrap();
+        let mut ask = [&[packet::LOGIN_PROOF], &id[..], &proof].concat();
+        let done = read(r.node.receive_web(place, &mut ask), packet::LOGIN_DONE)?;
+        assert_eq!(waiting.finish(&done.try_into().unwrap()).unwrap(), r.node.keys.public);
+        // The same proof again is worthless.
+        assert!(r.node.receive_web(place, &mut ask).is_none());
+        Ok(())
     }
     fn hello(&mut self, r: &Rig, prologue: &[u8]) -> (Initiator, Vec<u8>) {
         self.last_id += 1;
-        let mut out = vec![0; 5 + noise::OVERHEAD];
-        out[0] = packet::HELLO;
+        let mut out = vec![0; 9 + noise::OVERHEAD];
+        out[0] = packet::PHONE_HELLO;
         out[1..5].copy_from_slice(&self.last_id.to_le_bytes());
-        let fresh = [self.last_id as u8 + 150; 32];
+        out[5..9].copy_from_slice(&device_id(&self.keys.public));
+        let fresh = [(self.last_id as u8).wrapping_add(150); 32];
         let device = &r.node.keys.public;
-        (Initiator::start(&self.keys, device, fresh, prologue, &[], &mut out[5..]).unwrap().0, out)
+        (Initiator::start(&self.keys, device, fresh, prologue, &[], &mut out[9..]).unwrap().0, out)
+    }
+    fn try_connect(&mut self, r: &mut Rig, place: Place) -> Option<Session> {
+        r.tick(HELLO_INTERVAL_MS);
+        let (i, mut m) = self.hello(r, &PHONE_PROLOGUE);
+        let mut a = r.node.receive_web(place, &mut m)?;
+        Some(Session::new(self.last_id, i.finish(&mut a[5..]).unwrap().0))
     }
     fn connect(&mut self, r: &mut Rig) -> Session {
-        r.tick(HELLO_INTERVAL_MS);
-        let (i, mut m) = self.hello(r, &watra_proto::WEB_PROLOGUE);
-        let mut a = r.node.receive_web(false, &mut m).unwrap();
-        Session::new(self.last_id, i.finish(&mut a[5..]).unwrap().0)
+        self.try_connect(r, Place::Home).unwrap()
     }
 }
 
@@ -356,120 +404,303 @@ fn web_packet(s: &mut Session, id: u64, op: Op, args: &[u8]) -> Vec<u8> {
     p
 }
 fn web(r: &mut Rig, s: &mut Session, id: u64, op: Op, args: &[u8]) -> Option<(u8, Vec<u8>)> {
-    let mut a = r.node.receive_web(false, &mut web_packet(s, id, op, args))?;
+    let mut a = r.node.receive_web(Place::Home, &mut web_packet(s, id, op, args))?;
     let a = s.open(&mut a).unwrap();
     assert_eq!((a[0], &a[1..9]), (msg::RESP, &id.to_le_bytes()[..]));
     Some((a[9], a[10..].to_vec()))
 }
 const LIGHT: [u8; 5] = [2, 9, 0, 0, 0];
 
+/// A device that works alone, and a phone that knows its PIN.
+fn alone() -> (Rig, Phone) {
+    let mut r = Rig::new();
+    r.node.config.pin = Some(login::verifier(PIN));
+    let mut p = Phone::new(1);
+    p.login(&mut r, Place::Home, PIN).unwrap();
+    (r, p)
+}
+
 #[test]
-fn a_browser_reads_and_switches_but_changes_no_settings() {
-    let mut r = Rig::paired();
-    let mut hub = r.connect(Link::Usb, 1);
-    let mut b = Browser::new(&mut r, &mut hub, 1);
-    let mut s = b.connect(&mut r);
+fn a_new_device_lets_a_phone_do_only_the_setup() {
+    let mut r = Rig::new();
+    assert!(r.node.is_new() && r.node.wants_setup_network() && !r.node.uses_bluetooth());
+    let (mut owner, mut stranger) = (Phone::new(1), Phone::new(2));
+    let about = |r: &mut Rig| r.node.receive_web(Place::Home, &mut [packet::ASK]).unwrap();
+    assert_eq!(about(&mut r), [&[packet::ABOUT], &r.node.id()[..], &[1]].concat());
+    for place in [Place::Internet, Place::Bluetooth] {
+        assert_eq!(owner.login(&mut r, place, ""), Err(No::Answer));
+    }
+    stranger.login(&mut r, Place::Home, "").unwrap();
+    owner.login(&mut r, Place::Home, "").unwrap();
+    let mut other = stranger.connect(&mut r);
+    assert!(web(&mut r, &mut other, 1, Op::Net, &[]).is_some());
+    let mut s = owner.connect(&mut r);
+    for (i, op) in [Op::Set, Op::Pin, Op::WifiSet, Op::Bluetooth, Op::Tunnel, Op::Reset].into_iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 1 + i as u64, op, &LIGHT).unwrap().0, Status::Unsupported as u8);
+    }
+    for (i, bad) in [
+        ["Brama", "dom", "haslo123", "123456", ""],
+        ["Brama", "dom", "haslo123", "", ""],
+        ["Brama", "dom", "haslo123", PIN, "abc"],
+        ["Brama", "dom", "short", PIN, ""],
+        ["Brama", "", "haslo123", PIN, ""],
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(web(&mut r, &mut s, 10 + i as u64, Op::Setup, &texts(bad)).unwrap().0, Status::BadRequest as u8);
+    }
+    assert!(r.node.platform.saved.is_none() && r.node.platform.applied.is_empty());
+
+    // A wrong password for the network: nothing is kept, and the phone learns why.
+    let setup = texts(&["Brama", "dom", "haslo123", PIN, "garaz-77"]);
+    assert_eq!(web(&mut r, &mut s, 20, Op::Setup, &setup).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    r.node.platform.net = Some(network(NetState::Failed, "HandshakeTimeout"));
+    r.node.poll();
+    assert!(r.node.trial.is_some(), "the first failure may be bad luck");
+    r.tick(TRIAL_MIN_MS);
+    r.node.poll();
+    assert!(r.node.is_new() && r.node.platform.saved.is_none());
+    assert_eq!(r.node.platform.applied, [Some("dom".into()), None]);
+    let mut s = owner.connect(&mut r);
+    let (_, net) = web(&mut r, &mut s, 1, Op::Net, &[]).unwrap();
+    assert!(net.ends_with(&[&[0, 0][..], &texts(&["dom", "HandshakeTimeout"])].concat()));
+
+    // The right one: everything is kept at once.
+    assert_eq!(web(&mut r, &mut s, 2, Op::Setup, &setup).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    r.node.platform.net = Some(network(NetState::Online, ""));
+    r.node.poll();
+    let (config, wipe) = r.node.platform.saved.take().unwrap();
+    assert!(wipe && config.name == "Brama" && config.wifi.is_some_and(|w| w.ssid == "dom" && w.password == "haslo123"));
+    assert!(config.pin == Some(login::verifier(PIN)) && config.bluetooth == Some(login::verifier("garaz-77")));
+    assert!(!r.node.is_new() && r.node.uses_bluetooth() && about(&mut r).last() == Some(&0));
+    // The same session goes on, so that the phone sees the new address. The other guest is out.
+    assert_eq!(web(&mut r, &mut s, 3, Op::Net, &[]).unwrap().0, 0);
+    assert!(web(&mut r, &mut other, 2, Op::Net, &[]).is_none());
+    assert!(stranger.try_connect(&mut r, Place::Home).is_none());
+    assert!(stranger.login(&mut r, Place::Home, "").is_err());
+    assert!(owner.try_connect(&mut r, Place::Bluetooth).is_some());
+    assert!(r.node.wants_setup_network());
+    r.tick(SETUP_LINGER_MS);
+    assert!(!r.node.wants_setup_network());
+}
+
+#[test]
+fn a_new_network_replaces_the_old_one_only_when_it_works() {
+    let (mut r, mut p) = alone();
+    r.node.config.wifi = Some(Wifi { ssid: "stara".into(), password: "haslo123".into() });
+    let mut s = p.connect(&mut r);
+    r.node.platform.saved = None;
+    assert_eq!(web(&mut r, &mut s, 1, Op::WifiSet, &texts(&["nowa", "haslo123"])).unwrap().0, 0);
+    r.node.poll();
+    assert!(r.node.platform.applied.is_empty(), "the answer has to get out first");
+    r.tick(GOODBYE_MS + TRIAL_MS - 1);
+    r.node.poll();
+    assert!(r.node.trial.is_some());
+    r.tick(1);
+    r.node.poll();
+    assert_eq!(r.node.platform.applied, [Some("nowa".into()), Some("stara".into())]);
+    assert_eq!(r.node.failed, ("nowa".into(), "NoAddress".into()));
+    assert!(r.node.platform.saved.is_none() && r.node.config.wifi.as_ref().unwrap().ssid == "stara");
+    let mut s = p.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::WifiSet, &texts(&["nowa", "haslo123"])).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    r.node.platform.net = Some(network(NetState::Online, ""));
+    r.node.poll();
+    assert_eq!(r.node.platform.saved.take().unwrap().0.wifi.unwrap().ssid, "nowa");
+}
+
+#[test]
+fn guessing_the_pin_takes_ages() {
+    let (mut r, mut owner) = alone();
+    let mut thief = Phone::new(9);
+    for _ in 1..5 {
+        assert_eq!(thief.login(&mut r, Place::Internet, "111112"), Err(No::Until(0)));
+    }
+    assert_eq!(thief.login(&mut r, Place::Internet, "111112"), Err(No::Until(30)));
+    // Now even the right one has to wait, but only for those who come the same way.
+    assert!(matches!(thief.login(&mut r, Place::Internet, PIN), Err(No::Until(1..=30))));
+    assert!(Phone::new(3).login(&mut r, Place::Home, PIN).is_ok());
+    assert!(owner.try_connect(&mut r, Place::Internet).is_some(), "a known phone needs no login");
+    for pause in [60, 120, 240, 480, 960, 1920, 3600, 3600] {
+        r.tick(LONGEST);
+        assert_eq!(thief.login(&mut r, Place::Internet, "111112"), Err(No::Until(pause)));
+    }
+    r.tick(LONGEST);
+    assert!(thief.login(&mut r, Place::Internet, PIN).is_ok());
+    assert_eq!(Phone::new(4).login(&mut r, Place::Internet, "111112"), Err(No::Until(0)));
+}
+const LONGEST: u64 = 3_600_000;
+
+#[test]
+fn many_logins_at_once_give_no_more_guesses() {
+    let (mut r, _) = alone();
+    let mut open = Vec::new();
+    for id in 0..10u32 {
+        r.tick(HELLO_INTERVAL_MS);
+        let phone = login::Phone::start("111112", &[id as u8 + 1; 32]).unwrap();
+        let mut ask = [&[packet::LOGIN], &id.to_le_bytes()[..], phone.point()].concat();
+        let a = r.node.receive_web(Place::Home, &mut ask.clone()).unwrap();
+        assert!(r.node.receive_web(Place::Home, &mut ask).is_none(), "not faster than that");
+        let (proof, _) = phone.prove(&a[5..].try_into().unwrap(), &[1; 32]).unwrap();
+        open.push([&[packet::LOGIN_PROOF], &id.to_le_bytes()[..], &proof].concat());
+    }
+    let checked = open.iter_mut().filter_map(|p| r.node.receive_web(Place::Home, p)).count();
+    assert_eq!(checked, 4);
+}
+
+#[test]
+fn a_phone_reads_switches_and_changes_settings() {
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
     assert_eq!(web(&mut r, &mut s, 1, Op::Set, &LIGHT), Some((0, vec![])));
     let (_, state) = web(&mut r, &mut s, 2, Op::State, &[]).unwrap();
     assert_eq!(state, [3, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
     assert_eq!(web(&mut r, &mut s, 3, Op::Info, &[]).unwrap().0, 0);
-    r.node.platform.saved = None;
-    let forbidden = [Op::Rename, Op::WifiScan, Op::WifiSet, Op::WifiClear, Op::Reboot, Op::Unpair, Op::WebKey];
-    for (i, op) in forbidden.into_iter().enumerate() {
-        assert_eq!(web(&mut r, &mut s, 4 + i as u64, op, b"\x01a\x00").unwrap().0, Status::Unsupported as u8);
-    }
+    assert_eq!(web(&mut r, &mut s, 4, Op::Rename, &texts(&["Brama"])).unwrap().0, 0);
+    assert_eq!(r.node.platform.saved.take().unwrap().0.name, "Brama");
+    // What would lock its owner out.
     let saving = [msg::POWER_SAVE, 1, 0, 0, 0];
-    assert_eq!(web(&mut r, &mut s, 20, Op::Set, &saving).unwrap().0, Status::Unsupported as u8);
-    assert!(r.node.platform.saved.is_none() && r.node.reboot_at.is_none());
-    // The hub's own numbers of requests are not touched.
-    assert_eq!(r.request(Link::Usb, &mut hub, 2, Op::Identify, &[]), Status::Ok);
+    for (i, (op, args)) in
+        [(Op::Set, &saving[..]), (Op::Pin, &[0]), (Op::WifiClear, &[]), (Op::Unpair, &[]), (Op::Setup, &[])]
+            .into_iter()
+            .enumerate()
+    {
+        assert_eq!(web(&mut r, &mut s, 5 + i as u64, op, args).unwrap().0, Status::Unsupported as u8);
+    }
+    assert!(r.node.platform.saved.is_none());
+    assert_eq!(web(&mut r, &mut s, 20, Op::Reset, &[]).unwrap().0, 0);
+    let (config, wipe) = r.node.platform.saved.take().unwrap();
+    assert!(wipe && config.pin.is_none() && config.phones.is_empty() && config.secret != [42; 32]);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    assert!(r.node.platform.rebooted);
 }
 
 #[test]
-fn the_panel_needs_the_current_key() {
+fn a_new_pin_throws_everybody_else_out() {
+    let (mut r, mut lost) = alone();
+    let mut mine = Phone::new(2);
+    mine.login(&mut r, Place::Home, PIN).unwrap();
+    let mut theirs = lost.connect(&mut r);
+    assert!(web(&mut r, &mut theirs, 1, Op::State, &[]).is_some());
+    let mut s = mine.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Pin, &texts(&["12345"])).unwrap().0, Status::BadRequest as u8);
+    assert_eq!(web(&mut r, &mut s, 2, Op::Pin, &texts(&["nowy-pin"])).unwrap().0, 0);
+    assert!(web(&mut r, &mut s, 3, Op::State, &[]).is_some());
+    assert!(web(&mut r, &mut theirs, 2, Op::State, &[]).is_none());
+    assert!(lost.try_connect(&mut r, Place::Home).is_none());
+    assert_eq!(lost.login(&mut r, Place::Home, PIN), Err(No::Until(0)));
+    assert!(lost.login(&mut r, Place::Home, "nowy-pin").is_ok());
+}
+
+#[test]
+fn bluetooth_has_a_password_of_its_own_and_can_be_off() {
+    let (mut r, mut p) = alone();
+    assert!(!r.node.uses_bluetooth() && p.try_connect(&mut r, Place::Bluetooth).is_none());
+    let mut s = p.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Bluetooth, &texts(&["garaz-77"])).unwrap().0, 0);
+    let mut new = Phone::new(2);
+    assert_eq!(new.login(&mut r, Place::Bluetooth, PIN), Err(No::Until(0)));
+    new.login(&mut r, Place::Bluetooth, "garaz-77").unwrap();
+    assert!(new.try_connect(&mut r, Place::Bluetooth).is_some());
+    let mut s = p.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Bluetooth, &[0]).unwrap().0, 0);
+    assert!(!r.node.uses_bluetooth() && new.try_connect(&mut r, Place::Bluetooth).is_none());
+}
+
+#[test]
+fn leaving_the_hub_keeps_a_device_with_a_pin() {
     let mut r = Rig::paired();
     let mut hub = r.connect(Link::Usb, 1);
-    let mut stranger = Browser { keys: Keypair::from_secret([1; 32]), last_id: 0 };
-    let refused = |r: &mut Rig, b: &mut Browser, prologue: &[u8]| {
-        r.tick(HELLO_INTERVAL_MS);
-        let (_, mut m) = b.hello(r, prologue);
-        r.node.receive_web(false, &mut m).is_none()
-    };
-    let web_only = watra_proto::WEB_PROLOGUE;
-    assert!(!r.node.has_web() && refused(&mut r, &mut stranger, &web_only));
-    let mut old = Browser::new(&mut r, &mut hub, 1);
-    assert!(r.node.has_web() && refused(&mut r, &mut stranger, &web_only));
-    // The key of a browser opens no other link, and the one of the hub not the panel.
-    assert!(refused(&mut r, &mut old, &Link::Wifi.prologue()));
-    let mut hub_key = Browser { keys: r.hub.clone(), last_id: 0 };
-    assert!(refused(&mut r, &mut hub_key, &web_only));
-    let (_, mut m) = old.hello(&r, &Link::Wifi.prologue());
-    assert!(!r.node.receive(Link::Wifi, &mut m));
+    assert_eq!(r.request(Link::Usb, &mut hub, 1, Op::Pin, &texts(&[PIN])), Status::Ok);
+    let mut p = Phone::new(1);
+    p.login(&mut r, Place::Home, PIN).unwrap();
+    assert_eq!(r.request(Link::Usb, &mut hub, 2, Op::Unpair, &[]), Status::Ok);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    assert!(!r.node.platform.rebooted && !r.node.is_paired() && !r.node.is_new());
+    // The hub is out, also with the session that it had.
+    let mut ping = vec![0; 64];
+    let n = hub.seal(&[msg::PING, 0, 0, 0, 0], &mut ping).unwrap();
+    assert!(!r.node.receive(Link::Usb, &mut ping[..n]));
+    assert!(p.try_connect(&mut r, Place::Home).is_some());
+}
 
-    // A new link takes the access away from the old one, in the middle of a session.
-    let mut s = old.connect(&mut r);
-    assert!(web(&mut r, &mut s, 1, Op::Set, &LIGHT).is_some());
-    let mut new = Browser::new(&mut r, &mut hub, 2);
-    assert!(web(&mut r, &mut s, 2, Op::Set, &LIGHT).is_none());
-    assert!(refused(&mut r, &mut old, &web_only));
-    let mut s = new.connect(&mut r);
-    assert!(web(&mut r, &mut s, 1, Op::Set, &LIGHT).is_some());
-    assert_eq!(r.request(Link::Usb, &mut hub, 3, Op::WebKey, &[1, 2]), Status::BadRequest);
-    assert_eq!(r.request(Link::Usb, &mut hub, 4, Op::WebKey, &[]), Status::Ok);
-    assert!(!r.node.has_web() && web(&mut r, &mut s, 2, Op::Set, &LIGHT).is_none());
+#[test]
+fn the_panel_needs_a_known_key() {
+    let (mut r, mut p) = alone();
+    let mut refused = |b: &mut Phone, prologue: &[u8]| {
+        r.tick(HELLO_INTERVAL_MS);
+        let (_, mut m) = b.hello(&r, prologue);
+        r.node.receive_web(Place::Home, &mut m).is_none()
+    };
+    assert!(refused(&mut Phone::new(5), &PHONE_PROLOGUE));
+    assert!(refused(&mut p, &Link::Wifi.prologue()));
+    assert!(!refused(&mut p, &PHONE_PROLOGUE));
+    // Somebody who knows the public name of a phone still has no key.
+    let (_, mut m) = Phone::new(5).hello(&r, &PHONE_PROLOGUE);
+    m[5..9].copy_from_slice(&device_id(&p.keys.public));
+    r.tick(HELLO_INTERVAL_MS);
+    assert!(r.node.receive_web(Place::Home, &mut m).is_none());
 }
 
 #[test]
 fn web_commands_cannot_be_repeated_or_held_back() {
-    let mut r = Rig::paired();
-    let mut hub = r.connect(Link::Usb, 1);
-    let mut b = Browser::new(&mut r, &mut hub, 1);
-    let mut s = b.connect(&mut r);
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
     let once = web_packet(&mut s, 1, Op::Set, &LIGHT);
-    assert!(r.node.receive_web(false, &mut once.clone()).is_some());
-    assert!(r.node.receive_web(false, &mut once.clone()).is_none());
+    assert!(r.node.receive_web(Place::Home, &mut once.clone()).is_some());
+    assert!(r.node.receive_web(Place::Home, &mut once.clone()).is_none());
     // Overtaken by a later request: too old.
     let late = web_packet(&mut s, 2, Op::Set, &LIGHT);
     assert!(web(&mut r, &mut s, 3, Op::State, &[]).is_some());
-    r.node.receive_web(false, &mut late.clone());
+    r.node.receive_web(Place::Home, &mut late.clone());
     assert_eq!(r.node.platform.writes, 1);
-    // The browser gave up and left, somebody delivers its command later.
+    // The phone gave up and left, somebody delivers its command later.
     let held = web_packet(&mut s, 4, Op::Set, &LIGHT);
     r.tick(web::QUIET_MS);
-    assert!(r.node.receive_web(false, &mut held.clone()).is_none());
+    assert!(r.node.receive_web(Place::Home, &mut held.clone()).is_none());
     assert_eq!(r.node.platform.writes, 1);
 
     // A recorded hello gets an answer that nobody can use, and disturbs no session.
-    let mut s = b.connect(&mut r);
+    let mut s = p.connect(&mut r);
     assert!(web(&mut r, &mut s, 1, Op::State, &[]).is_some());
-    let (_, m) = b.hello(&r, &watra_proto::WEB_PROLOGUE);
+    let (_, m) = p.hello(&r, &PHONE_PROLOGUE);
     for _ in 0..10 {
         r.tick(HELLO_INTERVAL_MS);
-        assert!(r.node.receive_web(false, &mut m.clone()).is_some());
-        assert!(r.node.receive_web(false, &mut m.clone()).is_none(), "not faster than that");
+        assert!(r.node.receive_web(Place::Home, &mut m.clone()).is_some());
+        assert!(r.node.receive_web(Place::Home, &mut m.clone()).is_none(), "not faster than that");
     }
     assert!(web(&mut r, &mut s, 2, Op::State, &[]).is_some());
 }
 
 #[test]
-fn several_browsers_share_the_key() {
-    let mut r = Rig::paired();
-    let mut hub = r.connect(Link::Usb, 1);
-    let mut b = Browser::new(&mut r, &mut hub, 1);
-    let mut all: Vec<Session> = (0..5).map(|_| b.connect(&mut r)).collect();
-    assert!(web(&mut r, &mut all[4], 1, Op::State, &[]).is_some());
+fn the_quietest_session_and_the_oldest_phone_go_first() {
+    let (mut r, mut p) = alone();
+    let mut first = p.connect(&mut r);
+    assert!(web(&mut r, &mut first, 1, Op::State, &[]).is_some());
     let mut four: Vec<Session> = (0..4)
         .map(|_| {
-            let mut s = b.connect(&mut r);
+            let mut s = p.connect(&mut r);
             assert!(web(&mut r, &mut s, 1, Op::State, &[]).is_some());
             s
         })
         .collect();
-    // The one that was quiet for the longest time had to go. It can come back.
-    assert!(web(&mut r, &mut all[4], 2, Op::State, &[]).is_none());
+    assert!(web(&mut r, &mut first, 2, Op::State, &[]).is_none());
     for s in &mut four {
         assert!(web(&mut r, s, 2, Op::State, &[]).is_some());
     }
+    for n in 0..config::PHONES as u8 {
+        Phone::new(20 + n).login(&mut r, Place::Home, PIN).unwrap();
+    }
+    assert!(p.try_connect(&mut r, Place::Home).is_none());
+    assert!(Phone::new(20).try_connect(&mut r, Place::Home).is_some());
 }
 
 #[test]
@@ -485,10 +716,11 @@ fn garbage_never_panics() {
         }
     }
     r.node.receive(Link::Usb, &mut []);
-    r.node.config.web = Some([3; 32]);
+    r.node.config.phones = vec![[3; 32]];
+    r.node.config.pin = Some([3; 32]);
     for kind in 0..=255u8 {
-        for len in [0, 1, 4, 5, 12, 30, 61, 100] {
-            assert!(r.node.receive_web(false, &mut vec![kind; len]).is_none());
+        for len in [0, 1, 4, 5, 9, 12, 30, 61, 70, 85, 100].into_iter().filter(|_| kind != packet::ASK) {
+            assert_eq!(r.node.receive_web(Place::Home, &mut vec![kind; len]), None, "{kind} {len}");
             r.tick(300);
         }
     }
@@ -511,7 +743,7 @@ fn tunnel_settings_are_checked_and_erased() {
     };
     let mut run = |args: &[u8]| {
         let mut out = [0; 16];
-        r.node.execute(Op::Tunnel as u8, &mut Reader(args), &mut Writer::new(&mut out))
+        r.node.execute(Op::Tunnel as u8, None, &mut Reader(args), &mut Writer::new(&mut out))
     };
     let good = args("gate.example.com", "0a", &[9; 32]);
     for bad in [
@@ -528,6 +760,6 @@ fn tunnel_settings_are_checked_and_erased() {
     assert_eq!(run(&good), Ok(Status::Ok));
     assert!(r.node.config.tunnel.as_ref().is_some_and(|t| t.secret == [9; 32]));
     let mut out = [0; 16];
-    assert_eq!(r.node.execute(Op::Tunnel as u8, &mut Reader(&[]), &mut Writer::new(&mut out)), Ok(Status::Ok));
+    assert_eq!(r.node.execute(Op::Tunnel as u8, None, &mut Reader(&[]), &mut Writer::new(&mut out)), Ok(Status::Ok));
     assert!(r.node.config.tunnel.is_none());
 }

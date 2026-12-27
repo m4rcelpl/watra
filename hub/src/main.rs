@@ -2,6 +2,7 @@
 
 mod ble;
 mod core;
+mod flash;
 mod http;
 mod json;
 mod store;
@@ -15,6 +16,7 @@ Usage: watra [options]
   --port <n>        port of the front end on this computer (8420)
   --data <dir>      keys and settings (~/.watra)
   --web <dir>       serve the front end from a directory instead of the built-in copy
+  --firmware <dir>  source of the firmware, for writing it to new boards (firmware)
   --bridge <app>    Bluetooth helper (bridge/macos/build/WatraBluetooth.app)
   --simulator <s>   also connect to a simulated device on a Unix socket";
 
@@ -22,6 +24,7 @@ struct Options {
     port: u16,
     data: PathBuf,
     web: Option<PathBuf>,
+    firmware: PathBuf,
     bridge: PathBuf,
     simulator: Option<PathBuf>,
 }
@@ -32,6 +35,7 @@ fn options() -> Result<Options, String> {
         port: 8420,
         data: home.join(".watra"),
         web: None,
+        firmware: "firmware".into(),
         bridge: "bridge/macos/build/WatraBluetooth.app".into(),
         simulator: None,
     };
@@ -45,6 +49,7 @@ fn options() -> Result<Options, String> {
             "--port" => o.port = value.parse().map_err(|_| "--port needs a number")?,
             "--data" => o.data = value.into(),
             "--web" => o.web = Some(value.into()),
+            "--firmware" => o.firmware = value.into(),
             "--bridge" => o.bridge = value.into(),
             "--simulator" => o.simulator = Some(value.into()),
             _ => return Err(HELP.into()),
@@ -80,7 +85,7 @@ fn run(o: Options) -> std::io::Result<()> {
 
     // The key is behind '#', so the browser never sends it in an address.
     println!("Watra: http://127.0.0.1:{}/#key={}", o.port, store::hex(&key));
-    http::run(http::Server { hub, key, port: o.port, web: o.web })
+    http::run(http::Server { hub, key, port: o.port, firmware: o.firmware, web: o.web })
 }
 
 fn main() -> ExitCode {

@@ -23,8 +23,9 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use platform::Esp;
+use watra_net::Endpoint;
 use watra_node::{
-    Node,
+    Node, Place,
     config::{Config, Store},
 };
 use watra_proto::Link;
@@ -36,6 +37,13 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // Safety: nothing else runs any more, the chip restarts right after this.
     unsafe { usb::panic_message(format_args!("{info}")) };
     esp_hal::system::software_reset()
+}
+
+/// Where a packet came from, and where its answer goes.
+enum From {
+    Usb,
+    Wifi(Endpoint),
+    Ble(u16),
 }
 
 #[esp_hal::main]
@@ -100,47 +108,79 @@ fn main() -> ! {
     let mut node =
         Node::new(Esp { usb, wifi, ble, board, store, trng, watchdog, power: LowPower::new(p.LPWR) }, config);
     let id = u32::from_be_bytes(node.id());
-    node.platform.ble.set_name(&format!("Watra-{id:08x}"));
+    let name = format!("Watra-{id:08x}");
+    node.platform.ble.set_name(&name);
     node.platform.wifi.set_name(format!("watra-{id:08x}"));
-    node.platform.usb.log(&format!("id {id:08x}, paired: {}, heap free: {}", node.is_paired(), esp_alloc::HEAP.free()));
+    node.platform.usb.log(&format!(
+        "id {id:08x}, new: {}, paired: {}, heap free: {}",
+        node.is_new(),
+        node.is_paired(),
+        esp_alloc::HEAP.free()
+    ));
 
     let thread = esp_rtos::CurrentThreadHandle::get();
-    let mut packets: Vec<(Link, Option<watra_net::Endpoint>, Vec<u8>)> = Vec::new();
+    let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
     loop {
         node.platform.watchdog.feed();
         let now = platform::now_ms();
 
+        let hosting = node.wants_setup_network();
+        // A device that nobody uses over Bluetooth stays silent there.
+        let bluetooth = node.uses_bluetooth();
         let esp = &mut node.platform;
-        esp.usb.poll(&mut |p| packets.push((Link::Usb, None, p.to_vec())));
-        esp.wifi.poll(now, &mut |from, p| packets.push((Link::Wifi, Some(from), p.to_vec())));
+        esp.wifi.host(hosting, &name);
+        esp.usb.poll(&mut |p| packets.push((From::Usb, p.to_vec())));
+        esp.wifi.poll(now, &mut |from, p| packets.push((From::Wifi(from), p.to_vec())));
+        esp.ble.poll(now, bluetooth, &mut |conn, p| packets.push((From::Ble(conn), p.to_vec())));
         esp.board.poll(now);
-
-        // A device that belongs to nobody stays silent on the air.
-        let (paired, live) = (node.is_paired(), node.is_live(Link::Ble));
-        if paired {
-            node.platform.ble.poll(now, live, &mut |p| packets.push((Link::Ble, None, p.to_vec())));
+        if esp.board.wants_reset() {
+            node.reset();
         }
 
-        for (link, from, mut packet) in packets.drain(..) {
-            node.platform.wifi.answer_to = from;
-            if node.receive(link, &mut packet) && from.is_some() {
-                node.platform.wifi.hub = from;
+        for (from, mut packet) in packets.drain(..) {
+            match from {
+                From::Usb => {
+                    node.receive(Link::Usb, &mut packet);
+                }
+                From::Wifi(address) => {
+                    node.platform.wifi.answer_to = Some(address);
+                    if node.receive(Link::Wifi, &mut packet) {
+                        node.platform.wifi.hub = Some(address);
+                    }
+                    node.platform.wifi.answer_to = None;
+                }
+                From::Ble(conn) => {
+                    node.platform.ble.answer_to = Some(conn);
+                    let hub = node.receive(Link::Ble, &mut packet);
+                    let answer = if hub { None } else { node.receive_web(Place::Bluetooth, &mut packet) };
+                    let ble = &mut node.platform.ble;
+                    ble.answer_to = None;
+                    if hub {
+                        ble.hub = Some(conn);
+                    }
+                    if let Some(a) = &answer {
+                        ble.send_to(conn, a);
+                    }
+                    if hub || answer.is_some_and(|a| watra_node::is_proof(&a)) {
+                        ble.trust(conn);
+                    }
+                }
             }
         }
-        node.platform.wifi.answer_to = None;
-        let web = node.has_web();
-        for mut packet in node.platform.wifi.poll_web(web) {
-            let answer = node.receive_web(false, &mut packet.data);
-            node.platform.wifi.answer_web(&packet, answer);
+        let home = node.serves(Place::Home);
+        for mut from in node.platform.wifi.poll_web(home) {
+            let answer = node.receive_web(Place::Home, &mut from.packet.data);
+            node.platform.wifi.answer_web(&from, answer);
         }
+        let internet = node.serves(Place::Internet);
         let Esp { wifi, trng, .. } = &mut node.platform;
         let mut random = || {
             let mut key = [0; 32];
             trng.read(&mut key);
             key
         };
-        for (stream, mut packet) in wifi.poll_tunnel(now, web, &mut random) {
-            let answer = node.receive_web(true, &mut packet);
+        for (stream, mut packet) in wifi.poll_tunnel(now, internet, &mut random) {
+            let answer = node.receive_web(Place::Internet, &mut packet);
             node.platform.wifi.answer_tunnel(stream, answer);
         }
         node.poll();

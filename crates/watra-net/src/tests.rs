@@ -552,3 +552,73 @@ fn dial_gives_up_when_nobody_answers() {
     let sent = run(|mut tx| (10..11_000).for_each(|now| s.poll(now, &mut tx)));
     assert!(sent.len() == 15 && !s.dial.is_looking() && s.dial.connection(&mut s.tcp).is_none());
 }
+
+/// Both sides of the setup network are ours, so they can talk to each other.
+#[test]
+fn a_network_of_its_own_gives_addresses_and_leads_every_name_here() {
+    let mut host = Stack::new(US, 40404, 80);
+    host.host_up(1);
+    host.serve(true);
+    assert_eq!(host.ip(), Some(host::IP));
+    let mut join = |mac: Mac| {
+        let mut phone = Stack::new(mac, 1, 80);
+        phone.link_up(0, 7);
+        let mut frames = run(|mut tx| phone.poll(0, &mut tx));
+        for _ in 0..2 {
+            let answers: Vec<_> =
+                frames.iter().flat_map(|f| run(|mut tx| assert!(host.receive(1, f, &mut tx).is_none()))).collect();
+            frames =
+                answers.iter().flat_map(|f| run(|mut tx| assert!(phone.receive(2, f, &mut tx).is_none()))).collect();
+        }
+        phone.dhcp.lease().unwrap()
+    };
+    let (a, b, again) = (join(PEER), join([2, 0, 0, 0, 0, 9]), join(PEER));
+    assert_eq!((a.ip, b.ip, again.ip), ([192, 168, 4, 2], [192, 168, 4, 3], a.ip));
+    assert_eq!((a.router, a.dns, a.mask), (Some(host::IP), Some(host::IP), [255, 255, 255, 0]));
+
+    let mut ask = |question: &[u8]| {
+        let mut f = Vec::new();
+        wire::udp(PEER, a.ip, 5555, Endpoint { mac: US, ip: host::IP, port: 53 }, question, &mut |x: &[u8]| {
+            f = x.to_vec();
+            true
+        });
+        run(|mut tx| assert!(host.receive(5, &f, &mut tx).is_none())).pop().map(|f| f[HEADERS..].to_vec())
+    };
+    let question = dns::query(77, "captive.apple.com");
+    assert_eq!(dns::answer(&ask(&question).unwrap(), &question), Some(host::IP));
+    // An IPv6 address does not exist, which is an answer too.
+    let mut v6 = question.clone();
+    let at = v6.len() - 3;
+    v6[at] = 28;
+    let answer = ask(&v6).unwrap();
+    assert_eq!((answer.len(), &answer[6..8]), (v6.len(), &[0, 0][..]));
+    for cut in 0..question.len() {
+        ask(&question[..cut]);
+        assert!(host::dns(&question[..cut]).is_none());
+    }
+}
+
+#[test]
+fn garbage_for_the_setup_network_never_panics() {
+    let mut h = host::Host::default();
+    let mut m = vec![0u8; 240];
+    m[..3].copy_from_slice(&[1, 1, 6]);
+    m[236..].copy_from_slice(&[99, 130, 83, 99]);
+    for code in 0..=255u8 {
+        for len in 0..=6u8 {
+            for tail in 0..=len {
+                let bad = [&m[..], &[53, 1, 3, code, len], &vec![7; tail.into()]].concat();
+                h.dhcp(US, &bad, &mut |_: &[u8]| true);
+            }
+        }
+    }
+    // More clients than addresses.
+    for i in 0..=255u8 {
+        m[33] = i;
+        let discover = [&m[..], &[53, 1, 1, 255]].concat();
+        let answered = run(|mut tx| {
+            h.dhcp(US, &discover, &mut tx);
+        });
+        assert_eq!(answered.len(), usize::from(i < 100), "{i}");
+    }
+}

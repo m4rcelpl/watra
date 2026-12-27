@@ -1,6 +1,7 @@
 //! The smallest BLE host that Watra needs: a peripheral with one GATT service.
 //!
-//! The service is a pipe: the hub writes pieces to RX, the device notifies pieces on TX.
+//! The service is a pipe: the hub or a phone writes pieces to RX, the device notifies pieces on
+//! TX. Several of them may be connected at the same time, so that the hub does not keep phones out.
 //! There is no BLE pairing on purpose. Nothing is trusted here: every packet is
 //! authenticated and encrypted by the Watra session above, the same way on all links.
 #![no_std]
@@ -22,8 +23,10 @@ pub const TX: [u8; 16] = uuid(3);
 
 /// ATT MTU we offer. With the L2CAP header it fills one 251 byte link layer packet.
 const MTU: usize = 247;
-/// A connection that does not complete a Watra handshake in this time is dropped, so a
-/// stranger cannot occupy the only slot.
+/// The hub and two phones.
+pub const CONNECTIONS: usize = 3;
+/// A connection without an authenticated Watra packet for this long is dropped, so that
+/// strangers cannot occupy all slots.
 const AUTH_TIMEOUT_MS: u64 = 15_000;
 const QUEUE: usize = 32;
 
@@ -69,10 +72,13 @@ impl<F: FnMut(&[u8])> Controller for F {
 
 struct Conn {
     handle: u16,
-    since: u64,
+    /// When its last authenticated packet came, or the connection itself.
+    trusted_at: u64,
     mtu: usize,
     subscribed: bool,
     closing: bool,
+    /// Packets in the controller.
+    in_flight: usize,
     /// L2CAP PDU being put together from ACL fragments.
     rx: Vec<u8>,
 }
@@ -83,9 +89,9 @@ pub struct Peripheral {
     step: usize,
     acl_len: usize,
     acl_total: usize,
-    in_flight: usize,
-    conn: Option<Conn>,
-    queue: VecDeque<Vec<u8>>,
+    conns: Vec<Conn>,
+    /// Packets for the controller, each with its connection.
+    queue: VecDeque<(u16, Vec<u8>)>,
 }
 
 impl Peripheral {
@@ -96,8 +102,7 @@ impl Peripheral {
             step: 0,
             acl_len: 27,
             acl_total: 1,
-            in_flight: 0,
-            conn: None,
+            conns: Vec::new(),
             queue: VecDeque::new(),
         }
     }
@@ -112,13 +117,30 @@ impl Peripheral {
         self.enabled
     }
 
-    pub fn is_connected(&self) -> bool {
-        self.conn.is_some()
+    /// Ends all connections and disappears from the air.
+    pub fn stop(&mut self, hci: &mut impl Controller) {
+        *self = Self { name: core::mem::take(&mut self.name), ..Self::new("") };
+        self.command(op::RESET, hci);
     }
 
-    /// Size of one piece for [`Peripheral::notify`], or `None` when nobody is subscribed.
-    pub fn piece_len(&self) -> Option<usize> {
-        self.conn.as_ref().filter(|c| c.subscribed && !c.closing).map(|c| c.mtu - 3)
+    pub fn is_connected(&self, conn: u16) -> bool {
+        self.conns.iter().any(|c| c.handle == conn)
+    }
+
+    fn conn(&mut self, handle: u16) -> Option<&mut Conn> {
+        self.conns.iter_mut().find(|c| c.handle == handle)
+    }
+
+    /// Size of one piece for [`Peripheral::notify`], or `None` when nobody is subscribed there.
+    pub fn piece_len(&self, conn: u16) -> Option<usize> {
+        self.conns.iter().find(|c| c.handle == conn && c.subscribed && !c.closing).map(|c| c.mtu - 3)
+    }
+
+    /// Call after every authenticated packet from there.
+    pub fn trust(&mut self, conn: u16, now: u64) {
+        if let Some(c) = self.conn(conn) {
+            c.trusted_at = now;
+        }
     }
 
     /// Room in the queue, in pieces. Check it first so that packets are never cut in half.
@@ -127,8 +149,8 @@ impl Peripheral {
     }
 
     /// Queues one notification: `head` followed by `data`.
-    pub fn notify(&mut self, head: u8, data: &[u8], hci: &mut impl Controller) {
-        if self.piece_len().is_none_or(|n| n < data.len() + 1) || self.room() == 0 {
+    pub fn notify(&mut self, conn: u16, head: u8, data: &[u8], hci: &mut impl Controller) {
+        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || self.room() == 0 {
             return;
         }
         let mut pdu = Vec::with_capacity(4 + data.len());
@@ -136,24 +158,28 @@ impl Peripheral {
         pdu.extend(att::TX_VALUE.to_le_bytes());
         pdu.push(head);
         pdu.extend(data);
-        self.l2cap(att::CID, &pdu, hci);
+        self.l2cap(conn, att::CID, &pdu, hci);
     }
 
     /// Drops connections that stay unauthenticated.
-    pub fn poll(&mut self, now: u64, authenticated: bool, hci: &mut impl Controller) {
-        if let Some(c) = &mut self.conn
-            && !authenticated
-            && !c.closing
-            && now.saturating_sub(c.since) > AUTH_TIMEOUT_MS
-        {
+    pub fn poll(&mut self, now: u64, hci: &mut impl Controller) {
+        let late = |c: &&mut Conn| !c.closing && now.saturating_sub(c.trusted_at) > AUTH_TIMEOUT_MS;
+        if let Some(c) = self.conns.iter_mut().find(late) {
             c.closing = true;
             let [a, b] = c.handle.to_le_bytes();
             self.send_command(op::DISCONNECT, &[a, b, 0x13], hci);
         }
     }
 
-    /// Handles one packet from the controller. `written` gets every piece written to RX.
-    pub fn receive(&mut self, now: u64, packet: &[u8], hci: &mut impl Controller, written: &mut impl FnMut(&[u8])) {
+    /// Handles one packet from the controller. `written` gets every piece written to RX, with
+    /// the connection that it came from.
+    pub fn receive(
+        &mut self,
+        now: u64,
+        packet: &[u8],
+        hci: &mut impl Controller,
+        written: &mut impl FnMut(u16, &[u8]),
+    ) {
         match packet {
             [EVENT, code, _, params @ ..] => self.event(now, *code, params, hci),
             [ACL, a, b, _, _, data @ ..] => self.acl(u16::from_le_bytes([*a, *b]), data, hci, written),
@@ -233,31 +259,39 @@ impl Peripheral {
                 }
             }
             // Disconnected: forget everything about the peer and advertise again.
-            (0x05, [0, a, b, ..]) if self.owns(*a, *b) => {
-                self.conn = None;
-                self.queue.clear();
-                self.in_flight = 0;
+            (0x05, [0, a, b, ..]) => {
+                let gone = handle(*a, *b);
+                self.conns.retain(|c| c.handle != gone);
+                self.queue.retain(|p| p.0 != gone);
                 self.command(op::LE_SET_ADV_ENABLE, hci);
+                self.flush(hci);
             }
             // Number of completed packets.
             (0x13, [_, entries @ ..]) => {
                 for e in entries.as_chunks::<4>().0 {
-                    if self.owns(e[0], e[1]) {
-                        self.in_flight = self.in_flight.saturating_sub(u16::from_le_bytes([e[2], e[3]]) as usize);
+                    if let Some(c) = self.conn(handle(e[0], e[1])) {
+                        c.in_flight = c.in_flight.saturating_sub(u16::from_le_bytes([e[2], e[3]]) as usize);
                     }
                 }
                 self.flush(hci);
             }
             // LE connection complete.
             (0x3e, [1, 0, a, b, ..]) => {
-                self.conn = Some(Conn {
-                    handle: u16::from_le_bytes([*a, *b]) & 0xfff,
-                    since: now,
+                let new = handle(*a, *b);
+                self.conns.retain(|c| c.handle != new);
+                self.conns.push(Conn {
+                    handle: new,
+                    trusted_at: now,
                     mtu: 23,
                     subscribed: false,
                     closing: false,
+                    in_flight: 0,
                     rx: Vec::new(),
                 });
+                // A connection ends the advertising.
+                if self.conns.len() < CONNECTIONS {
+                    self.command(op::LE_SET_ADV_ENABLE, hci);
+                }
             }
             // Connection failed, for example advertising ended: start again.
             (0x3e, [1, _, ..]) => self.command(op::LE_SET_ADV_ENABLE, hci),
@@ -265,12 +299,9 @@ impl Peripheral {
         }
     }
 
-    fn owns(&self, a: u8, b: u8) -> bool {
-        self.conn.as_ref().is_some_and(|c| c.handle == u16::from_le_bytes([a, b]) & 0xfff)
-    }
-
-    fn acl(&mut self, head: u16, data: &[u8], hci: &mut impl Controller, written: &mut impl FnMut(&[u8])) {
-        let Some(c) = self.conn.as_mut().filter(|c| c.handle == head & 0xfff) else { return };
+    fn acl(&mut self, head: u16, data: &[u8], hci: &mut impl Controller, written: &mut impl FnMut(u16, &[u8])) {
+        let conn = head & 0xfff;
+        let Some(c) = self.conns.iter_mut().find(|c| c.handle == conn) else { return };
         let continuation = head >> 12 & 3 == 1;
         if !continuation {
             c.rx.clear();
@@ -292,49 +323,54 @@ impl Peripheral {
         match u16::from_le_bytes([c0, c1]) {
             att::CID => {
                 let mut client = att::Client { mtu: c.mtu, subscribed: c.subscribed };
-                let answer = att::handle(body, &self.name, &mut client, written);
+                let answer = att::handle(body, &self.name, &mut client, &mut |piece: &[u8]| written(conn, piece));
                 (c.mtu, c.subscribed) = (client.mtu, client.subscribed);
                 if let Some(answer) = answer {
-                    self.l2cap(att::CID, &answer, hci);
+                    self.l2cap(conn, att::CID, &answer, hci);
                 }
             }
             // Signalling: refuse every request, ignore answers.
             5 if matches!(body.first(), Some(0x12 | 0x14 | 0x16 | 0x17)) && body.len() > 1 => {
-                self.l2cap(5, &[1, body[1], 2, 0, 0, 0], hci);
+                self.l2cap(conn, 5, &[1, body[1], 2, 0, 0, 0], hci);
             }
             // Security manager: pairing is not supported.
-            6 if body.first() == Some(&1) => self.l2cap(6, &[5, 5], hci),
+            6 if body.first() == Some(&1) => self.l2cap(conn, 6, &[5, 5], hci),
             _ => (),
         }
     }
 
-    fn l2cap(&mut self, cid: u16, body: &[u8], hci: &mut impl Controller) {
-        let Some(c) = &self.conn else { return };
+    fn l2cap(&mut self, conn: u16, cid: u16, body: &[u8], hci: &mut impl Controller) {
         let mut pdu = Vec::with_capacity(4 + body.len());
         pdu.extend((body.len() as u16).to_le_bytes());
         pdu.extend(cid.to_le_bytes());
         pdu.extend(body);
         for (i, part) in pdu.chunks(self.acl_len).enumerate() {
-            let head = c.handle | if i > 0 { 1 << 12 } else { 0 };
+            let head = conn | if i > 0 { 1 << 12 } else { 0 };
             let mut p = Vec::with_capacity(5 + part.len());
             p.push(ACL);
             p.extend(head.to_le_bytes());
             p.extend((part.len() as u16).to_le_bytes());
             p.extend(part);
-            self.queue.push_back(p);
+            self.queue.push_back((conn, p));
         }
         self.flush(hci);
     }
 
     /// Hands over as many packets as the controller has buffers for.
     fn flush(&mut self, hci: &mut impl Controller) {
-        while self.in_flight < self.acl_total
-            && let Some(p) = self.queue.pop_front()
+        while self.conns.iter().map(|c| c.in_flight).sum::<usize>() < self.acl_total
+            && let Some((conn, p)) = self.queue.pop_front()
         {
-            self.in_flight += 1;
-            hci.write(&p);
+            if let Some(c) = self.conn(conn) {
+                c.in_flight += 1;
+                hci.write(&p);
+            }
         }
     }
+}
+
+fn handle(a: u8, b: u8) -> u16 {
+    u16::from_le_bytes([a, b]) & 0xfff
 }
 
 #[cfg(test)]

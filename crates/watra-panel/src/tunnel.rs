@@ -29,6 +29,8 @@ pub fn poll(
             }
             Content::File(f) => Response::file(f),
             Content::Known => Response::known(),
+            // Only on the network of the device.
+            Content::Elsewhere => Response::refusal("404 Not Found"),
             Content::Refused(status) => Response::refusal(status),
         };
         respond(client, r.stream, response);

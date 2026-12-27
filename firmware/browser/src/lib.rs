@@ -8,9 +8,10 @@
 
 use std::cell::RefCell;
 use watra_proto::{
-    MAX_PACKET, WEB_PROLOGUE,
+    MAX_PACKET, PHONE_PROLOGUE,
     codec::Reader,
-    crypto::{Key, Rejected, device_id},
+    crypto::{Key, Rejected, device_id, public_key},
+    login,
     noise::{self, Initiator, Keypair},
     packet,
     session::{HEADER, OVERHEAD, Session},
@@ -18,12 +19,14 @@ use watra_proto::{
 
 struct Panel {
     buf: [u8; MAX_PACKET],
+    login: Option<login::Phone>,
+    proven: Option<login::Waiting>,
     handshake: Option<(u32, Initiator)>,
     session: Option<Session>,
 }
 
 thread_local! {
-    static PANEL: RefCell<Panel> = const { RefCell::new(Panel { buf: [0; MAX_PACKET], handshake: None, session: None }) };
+    static PANEL: RefCell<Panel> = const { RefCell::new(Panel { buf: [0; MAX_PACKET], login: None, proven: None, handshake: None, session: None }) };
 }
 
 fn run(f: impl FnOnce(&mut Panel) -> Result<usize, Rejected>) -> usize {
@@ -38,6 +41,43 @@ pub extern "C" fn buffer() -> *mut u8 {
     PANEL.with_borrow_mut(|p| p.buf.as_mut_ptr())
 }
 
+/// `[random 32][password]` to the point for the device.
+#[unsafe(no_mangle)]
+pub extern "C" fn login(len: usize) -> usize {
+    run(|p| {
+        let mut r = Reader(p.buf.get(..len).ok_or(Rejected)?);
+        let random = r.array()?;
+        let phone = login::Phone::start(str::from_utf8(r.0).map_err(|_| Rejected)?, &random)?;
+        p.buf[..len].fill(0);
+        p.buf[..login::POINT].copy_from_slice(phone.point());
+        p.login = Some(phone);
+        Ok(login::POINT)
+    })
+}
+
+/// `[our secret 32][point of the device]` to the proof.
+#[unsafe(no_mangle)]
+pub extern "C" fn prove() -> usize {
+    run(|p| {
+        let mut r = Reader(&p.buf);
+        let (secret, theirs): (Key, _) = (r.array()?, r.array()?);
+        let (proof, waiting) = p.login.take().ok_or(Rejected)?.prove(&theirs, &public_key(&secret))?;
+        p.buf[..login::PROOF].copy_from_slice(&proof);
+        p.proven = Some(waiting);
+        Ok(login::PROOF)
+    })
+}
+
+/// The proof of the device to its key.
+#[unsafe(no_mangle)]
+pub extern "C" fn finish() -> usize {
+    run(|p| {
+        let key = p.proven.take().ok_or(Rejected)?.finish(&Reader(&p.buf).array()?)?;
+        p.buf[..32].copy_from_slice(&key);
+        Ok(32)
+    })
+}
+
 /// `[our secret 32][device key 32][random 32][random 4]` to the first packet.
 #[unsafe(no_mangle)]
 pub extern "C" fn hello() -> usize {
@@ -45,12 +85,13 @@ pub extern "C" fn hello() -> usize {
         let mut r = Reader(&p.buf);
         let (secret, device, fresh, id): (Key, Key, Key, [u8; 4]) = (r.array()?, r.array()?, r.array()?, r.array()?);
         p.buf.fill(0);
-        p.buf[0] = packet::HELLO;
+        p.buf[0] = packet::PHONE_HELLO;
         p.buf[1..5].copy_from_slice(&id);
         let us = Keypair::from_secret(secret);
-        let (state, len) = Initiator::start(&us, &device, fresh, &WEB_PROLOGUE, &[], &mut p.buf[5..])?;
+        p.buf[5..9].copy_from_slice(&device_id(&us.public));
+        let (state, len) = Initiator::start(&us, &device, fresh, &PHONE_PROLOGUE, &[], &mut p.buf[9..])?;
         p.handshake = Some((u32::from_le_bytes(id), state));
-        Ok(5 + len)
+        Ok(9 + len)
     })
 }
 

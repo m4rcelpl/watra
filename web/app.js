@@ -37,7 +37,13 @@ const ERROR = {
   timeout: "Sterownik nie odpowiedział na czas.",
   bad_request: "Sterownik odrzucił te dane.",
   unsupported: "Ten sterownik tego nie potrafi.",
-  wrong_key: connection.full ? "Klucz jest nieprawidłowy." : "To nie jest link do panelu.",
+  wrong_key: "Klucz jest nieprawidłowy.",
+  refused: "Sterownik nie przyjmuje teraz logowania. Jeśli nie ma jeszcze PIN-u, ustaw go w hubie.",
+  impostor: "To nie jest Twój sterownik. Nie podawaj tu żadnych haseł.",
+  silent: "Sterownik nie odpowiada przez Bluetooth. Czy Bluetooth dla telefonów jest włączony?",
+  no_tool: "Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash.",
+  no_firmware: "Brakuje zbudowanego firmware'u. Uruchom: cd firmware && cargo build --release.",
+  flash_failed: "Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie.",
   wrong_token: "To nie jest token tunelu Cloudflare.",
   already_paired: "Sterownik jest już sparowany z innym hubem.",
 };
@@ -47,6 +53,7 @@ const WIFI_FAILURE = {
   FourWayHandshakeTimeout: "złe hasło",
   HandshakeTimeout: "złe hasło",
   Timeout: "przekroczono czas",
+  NoAddress: "sieć nie przydzieliła adresu",
 };
 
 const TUNNEL_FAILURE = {
@@ -88,6 +95,7 @@ function toast(text) {
 function explain(e) {
   // A request that did not get through has no code.
   if (e instanceof TypeError || e.name === "TimeoutError") return `Brak połączenia ${connection.PEER}.`;
+  if (e.code === "wrong_pin") return e.seconds ? `Za dużo błędnych prób. Spróbuj za ${duration(e.seconds)}.` : "To nie jest właściwe hasło.";
   return "code" in e ? ERROR[e.code] ?? "Coś poszło nie tak. Spróbuj ponownie." : e.message;
 }
 async function post(path, body = {}) {
@@ -119,6 +127,19 @@ function confirm(title, text, yes) {
   d.showModal();
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true }));
 }
+
+/** The same rule as in the device, to say it before anything is sent. */
+function checkPassword(text, what) {
+  const steps = [...text].slice(1).map((c, i) => c.charCodeAt(0) - text.charCodeAt(i));
+  const pattern = Math.abs(steps[0]) <= 1 && steps.every((s) => s === steps[0]);
+  if (text.length < 6 || pattern) throw new Error(`${what}: co najmniej 6 znaków, bez powtórzeń i kolejnych cyfr.`);
+}
+function checkWifi(password) {
+  if (password && password.length < 8) throw new Error("Hasło Wi-Fi ma co najmniej 8 znaków.");
+}
+/** A labelled input of a form. */
+const field = (text, name, props = {}) => h("label", {}, text, h("input", { name, autocomplete: "off", spellcheck: false, autocapitalize: "off", ...props }));
+const secret = (text, name, props = {}) => field(text, name, { type: "password", autocomplete: "new-password", maxLength: 63, ...props });
 
 const number = (v, digits = 0) => v.toLocaleString("pl", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
@@ -313,7 +334,6 @@ function wifiCard(device) {
   const status = h("p");
   const scan = h("button", { type: "button" }, "Szukaj sieci");
   const forget = h("button.danger", { type: "button" }, "Usuń sieć");
-  const networks = h("div.networks", { hidden: true });
   const ssid = h("input", { name: "ssid", required: true, maxLength: 32, autocomplete: "off", spellcheck: false });
   const password = h("input", { name: "password", type: "password", maxLength: 63, autocomplete: "off" });
   const save = h("button.primary", {}, "Połącz");
@@ -323,7 +343,10 @@ function wifiCard(device) {
     h("div.row", {}, save));
   form.children[0].htmlFor = ssid.id = `ssid-${device.id}`;
   form.children[2].htmlFor = password.id = `password-${device.id}`;
-  let shown;
+  const list = networkList((name) => {
+    ssid.value = name;
+    password.focus();
+  });
   scan.addEventListener("click", () => act(scan, async () => {
     await post(`${path}/wifi-scan`);
     scan.textContent = "Szukam…";
@@ -335,75 +358,125 @@ function wifiCard(device) {
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     act(save, async () => {
-      if (password.value && password.value.length < 8) throw new Error("Hasło Wi-Fi ma co najmniej 8 znaków.");
+      checkWifi(password.value);
       await post(`${path}/wifi`, { ssid: ssid.value, password: password.value });
       form.reset();
-      toast("Zapisano. Sterownik łączy się z siecią.");
+      toast("Sterownik sprawdza połączenie. Zapisze sieć, gdy się uda.");
     });
   });
+  const failed = h("p", { role: "status" });
   return {
-    root: h("section.card", {}, h("h2", {}, "Sieć Wi-Fi"), status, networks, form, h("div.row", {}, scan, forget)),
+    root: h("section.card", {}, h("h2", {}, "Sieć Wi-Fi"), status, failed, list.root, form, h("div.row", {}, scan, forget)),
     update(d) {
       const n = d.net;
       put(status, !n || n.state === 0 ? "Sieć nie jest ustawiona."
+        : n.trying ? `Sprawdzam połączenie z „${n.ssid}”…`
         : n.state === 2 ? `Połączono z „${n.ssid}”, adres ${n.ip}.`
         : n.state === 3 ? `Nie można połączyć z „${n.ssid}”: ${WIFI_FAILURE[n.detail] ?? n.detail}. Próbuję dalej.`
         : `Łączenie z „${n.ssid}”…`);
-      forget.hidden = !n || n.state === 0;
+      failed.hidden = !n?.failed?.ssid;
+      if (!failed.hidden) put(failed, `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zmienione.`);
+      // Without the hub nobody could reach a device without a network.
+      forget.hidden = !connection.hub || !n || n.state === 0;
       scan.disabled = save.disabled = forget.disabled = !d.online;
-      const key = JSON.stringify(d.scan);
+      list.update(d.scan);
+      if (d.scan) scan.textContent = "Szukaj ponownie";
+    },
+  };
+}
+
+/** The networks that a device hears. Calls `pick` with the name of the chosen one. */
+function networkList(pick) {
+  const root = h("div.networks", { hidden: true });
+  let shown;
+  return {
+    root,
+    update(found) {
+      const key = JSON.stringify(found);
       if (key === shown) return;
       shown = key;
-      networks.hidden = !d.scan;
-      if (!d.scan) return;
-      scan.textContent = "Szukaj ponownie";
-      networks.replaceChildren(...(d.scan.length ? d.scan.map((ap) => {
+      root.hidden = !found;
+      if (!found) return;
+      root.replaceChildren(...(found.length ? found.map((ap) => {
         const b = h("button", { type: "button" }, h("span", {}, ap.ssid), h("span.muted.small", {}, `${ap.secured ? "" : "otwarta, "}${ap.rssi} dBm`));
-        b.addEventListener("click", () => {
-          ssid.value = ap.ssid;
-          password.focus();
-        });
+        b.addEventListener("click", () => pick(ap.ssid));
         return b;
       }) : [h("p.muted", {}, "Nie znaleziono żadnej sieci.")]));
     },
   };
 }
 
-/** Access to the page that the device serves by itself, for phones without the hub. */
-function panelCard(device) {
-  const path = `/api/devices/${device.id}/web`;
-  const note = h("p");
-  const make = h("button", { type: "button" });
-  const off = h("button.danger", { type: "button" }, "Wyłącz panel");
-  const link = h("div.panel-link", { hidden: true });
-  const tunnel = tunnelPart(device);
-  const root = h("section.card", {}, h("h2", {}, "Panel na telefonie"), note, link, h("div.row.actions", {}, make, off), tunnel.root);
-  let on = false;
-  make.addEventListener("click", async () => {
-    if (on && !(await confirm("Utworzyć nowy link?", "Poprzedni przestanie działać na wszystkich urządzeniach.", "Utwórz nowy link"))) return;
-    act(make, async () => {
-      const r = await post(path, { on: true });
-      link.replaceChildren(...(await linkParts(r)));
-      link.hidden = false;
+/** A password that the device keeps: shows whether there is one, sets and changes it. */
+function passwordPart({ path, name, label, set, change, saved, off }) {
+  const input = secret(label, "password", { required: true });
+  const save = h("button", {});
+  const remove = h("button.danger", { type: "button" }, off ?? "");
+  const form = h("form.lines", {}, input, h("div.row", {}, save, remove));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(save, async () => {
+      checkPassword(form.password.value, label);
+      await post(path, { [name]: form.password.value });
+      form.reset();
+      toast(saved);
     });
   });
-  off.addEventListener("click", () => act(off, async () => {
-    await post(path, { on: false });
-    link.hidden = true;
-    link.replaceChildren();
-  }));
+  remove.addEventListener("click", () => act(remove, () => post(path, { [name]: "" })));
   return {
-    root,
+    root: form,
+    update(on, online) {
+      put(save, on ? change : set);
+      remove.hidden = !off || !on;
+      save.disabled = remove.disabled = !online;
+    },
+  };
+}
+
+/** The page that the device serves by itself, for phones without the hub. */
+function panelCard(device) {
+  const note = h("p");
+  const link = h("div.panel-link", { hidden: true });
+  const pin = passwordPart({
+    path: `/api/devices/${device.id}/pin`, name: "pin", label: "PIN", set: "Ustaw PIN i włącz panel", change: "Zmień PIN",
+    saved: "PIN zapisany. Inne telefony muszą zalogować się od nowa.", off: connection.hub ? "Wyłącz panel" : null,
+  });
+  const tunnel = tunnelPart(device);
+  let shown;
+  return {
+    root: h("section.card", {}, h("h2", {}, connection.hub ? "Panel na telefonie" : "Dostęp do panelu"), note, link, pin.root, tunnel.root),
     update(d) {
       // Older firmware says nothing about a panel.
-      root.hidden = d.net?.web == null;
-      on = Boolean(d.net?.web);
-      put(note, on ? "Sterownik udostępnia swój panel w sieci domowej. Działa bez huba."
-        : "Sterownik może sam pokazywać swój panel w sieci domowej, bez huba. Otworzy go tylko ten, kto ma link.");
-      put(make, on ? "Utwórz nowy link" : "Włącz i utwórz link");
-      off.hidden = !on;
-      make.disabled = off.disabled = !d.online;
+      this.root.hidden = d.net?.web == null;
+      const on = Boolean(d.net?.web);
+      put(note, on ? "Sterownik pokazuje swój panel sam, bez huba. Telefon podaje PIN tylko raz."
+        : "Sterownik może sam pokazywać swój panel, bez huba. Otworzy go ten, kto zna PIN.");
+      pin.update(on, d.online);
       tunnel.update(d);
+      const domain = d.net?.tunnel?.domain;
+      const address = domain ? `https://${domain}/` : d.net?.state === 2 ? `http://${d.net.ip}/` : null;
+      link.hidden = !on || !address || !connection.hub;
+      if (link.hidden || shown === address) return;
+      shown = address;
+      linkParts(address, d).then((parts) => link.replaceChildren(...parts));
+    },
+  };
+}
+
+/** Phones over Bluetooth, with a password of its own. */
+function bluetoothCard(device) {
+  const note = h("p");
+  const part = passwordPart({
+    path: `/api/devices/${device.id}/bluetooth`, name: "password", label: "Hasło Bluetooth", set: "Włącz Bluetooth", change: "Zmień hasło",
+    saved: "Hasło Bluetooth zapisane.", off: "Wyłącz Bluetooth",
+  });
+  return {
+    root: h("section.card", {}, h("h2", {}, "Bluetooth dla telefonu"), note,
+      h("p.muted.small", {}, "Działa w Chrome na Androidzie i komputerze, ze strony otwartej przez HTTPS, czyli po włączeniu dostępu z internetu. Otwarta raz działa potem bez sieci. Safari na iPhonie nie obsługuje Bluetooth."), part.root),
+    update(d) {
+      this.root.hidden = d.net?.bluetooth == null;
+      const on = Boolean(d.net?.bluetooth);
+      put(note, on ? "Włączony. Telefon może sterować bez sieci Wi-Fi i bez internetu." : "Wyłączony. Możesz sterować z telefonu także wtedy, gdy nie działa sieć.");
+      part.update(on, d.online);
     },
   };
 }
@@ -416,7 +489,7 @@ function tunnelPart(device) {
   const token = h("input", { name: "token", type: "password", required: true, autocomplete: "off" });
   const save = h("button", {}, "Włącz dostęp z internetu");
   const off = h("button.danger", { type: "button" }, "Wyłącz dostęp z internetu");
-  const form = h("form.tunnel-form", {},
+  const form = h("form.lines", {},
     h("label", {}, "Domena", domain),
     h("label", {}, "Token tunelu z Cloudflare", token),
     h("p.muted.small", {}, "Token trafia tylko do sterownika. Hub go nie zapamiętuje."),
@@ -426,7 +499,7 @@ function tunnelPart(device) {
     act(save, async () => {
       await post(path, { domain: domain.value, token: token.value });
       token.value = "";
-      toast("Zapisano. Utwórz nowy link, żeby otworzyć panel z internetu.");
+      toast("Zapisano. Sterownik łączy się z Cloudflare.");
     });
   });
   off.addEventListener("click", () => act(off, () => post(path, { domain: "", token: "" })));
@@ -450,37 +523,21 @@ function tunnelPart(device) {
   };
 }
 
-async function linkParts({ name, ip, domain, key }) {
+async function linkParts(address, d) {
   // Only the hub has this file.
   const { qr } = await import("./qr.js");
-  const local = `http://${name}/#${key}`;
-  const everywhere = domain && `https://${domain}/#${key}`;
-  // A very long domain does not fit into the code.
-  const best = everywhere?.length <= 134 ? everywhere : local;
-  const copy = (text, label) => {
-    const b = h("button", { type: "button" }, label);
-    b.addEventListener("click", () => act(b, async () => {
-      await navigator.clipboard.writeText(text);
-      toast("Skopiowano link.");
-    }));
-    return b;
-  };
   return [
-    picture(qr(best)),
+    picture(qr(address)),
     h("div", {},
-      h("p", {}, best === local ? "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi." : "Zeskanuj kod telefonem. Link działa z każdego miejsca."),
-      h("p.muted.small", {}, "Link jest kluczem do sterownika. Hub go nie zapamiętuje, więc zniknie po odświeżeniu strony."),
-      h("div.row", {},
-        ...(everywhere ? [copy(everywhere, "Kopiuj link internetowy")] : []),
-        copy(local, everywhere ? "Kopiuj link domowy" : "Kopiuj link"),
-        ...(ip ? [copy(`http://${ip}/#${key}`, "Kopiuj link z adresem IP")] : [])),
-      h("p.muted.small", {}, `Adres w sieci domowej: ${name}. Gdy telefon go nie znajduje, użyj linku z adresem IP.`)),
+      h("a", { href: address, target: "_blank", rel: "noreferrer" }, address),
+      h("p", {}, address.startsWith("https") ? "Zeskanuj kod telefonem. Adres działa z każdego miejsca." : "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi."),
+      h("p.muted.small", {}, `W sieci domowej działa też http://watra-${d.id}.local.`)),
   ];
 }
 
 /** A QR code needs a bright margin, also in the dark theme. */
 function picture(modules) {
-  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z linkiem do panelu" });
+  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z adresem panelu" });
   canvas.width = canvas.height = modules.length + 8;
   const c = canvas.getContext("2d");
   c.fillStyle = "#fff";
@@ -525,7 +582,8 @@ class DevicePage {
     const rename = h("button", { type: "button" }, "Zmień nazwę");
     const reboot = h("button", { type: "button" }, "Uruchom ponownie");
     const forget = h("button.danger", { type: "button" }, "Usuń");
-    this.online = [this.identify, rename, reboot];
+    const reset = h("button.danger", { type: "button" }, "Ustawienia fabryczne");
+    this.online = [this.identify, rename, reboot, reset];
     this.identify.addEventListener("click", () => act(this.identify, () => post(`${path}/identify`)));
     reboot.addEventListener("click", () => act(reboot, async () => {
       await post(`${path}/reboot`);
@@ -533,10 +591,18 @@ class DevicePage {
     }));
     rename.addEventListener("click", () => this.rename(path, rename));
     forget.addEventListener("click", async () => {
-      const ok = await confirm("Usunąć sterownik?", "Hub zapomni jego klucze, a sterownik wróci do ustawień początkowych. Ponowne parowanie wymaga kabla USB.", "Usuń sterownik");
+      const ok = await confirm("Usunąć sterownik z huba?", "Sterownik z ustawionym PIN-em działa dalej samodzielnie. Bez PIN-u wróci do ustawień fabrycznych. Ponowne dodanie wymaga kabla USB.", "Usuń z huba");
       if (ok) act(forget, async () => {
         const r = await post(`${path}/forget`);
         if (!r.erased) toast("Usunięto z huba. Sterownik był niedostępny, więc trzeba go wyczyścić przez USB.");
+      });
+    });
+
+    reset.addEventListener("click", async () => {
+      const ok = await confirm("Przywrócić ustawienia fabryczne?", "Sterownik zapomni nazwę, sieć, PIN, telefony i hub. Potem utworzy własną sieć Wi-Fi i będzie czekał na konfigurację.", "Przywróć");
+      if (ok) act(reset, async () => {
+        await post(`${path}/reset`);
+        toast(`Sterownik uruchamia się od nowa. ${SETUP_HINT}`);
       });
     });
 
@@ -548,17 +614,16 @@ class DevicePage {
       return p.root;
     });
     this.links = linksRow();
-    this.whole = connection.full ? [panelCard(device), wifiCard(device), factsCard()] : [factsCard()];
+    this.whole = [panelCard(device), bluetoothCard(device), wifiCard(device), factsCard()];
     const pins = of(KIND.gpio, pinRow);
     this.head = h("div", {}, this.name, this.sub);
     this.root = h("div.device", {},
-      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, ...(connection.full ? [rename, reboot, forget] : []))),
-      ...(connection.full ? [this.links.root] : []),
+      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, rename, reboot, reset, ...(connection.hub ? [forget] : []))),
+      ...(connection.hub ? [this.links.root] : []),
       h("div.pair", {}, ...of(KIND.sensor, sensorCard), ...of(KIND.light, lightCard)),
       ...of(KIND.switch, switchCard),
       ...(pins.length ? [h("section.card.live", {}, h("h2", {}, "Piny"), h("div.pins", {}, ...pins))] : []),
-      ...(connection.full ? [this.whole[0].root] : []),
-      h("div.pair", {}, ...this.whole.slice(connection.full ? 1 : 0).map((p) => p.root)));
+      h("div.pair.even", {}, ...this.whole.map((p) => p.root)));
   }
 
   rename(path, button) {
@@ -591,9 +656,78 @@ class DevicePage {
     this.root.classList.toggle("offline", !d.online && !d.wakes);
     if (this.wasOnline !== d.online) for (const b of this.online) b.disabled = !d.online;
     this.wasOnline = d.online;
-    if (connection.full) this.links.update(d, state.hub);
+    if (connection.hub) this.links.update(d, state.hub);
     for (const [id, part] of this.parts) part.update(d.entities.find((e) => e.id === id), state.now, d.online, d);
     for (const p of this.whole) p.update(d);
+  }
+}
+
+const SETUP_HINT = "Połącz telefon z siecią Wi-Fi, której nazwa zaczyna się od „Watra-”, i otwórz http://192.168.4.1.";
+
+/** Everything that a new device needs. Without `required` every part may stay empty. */
+function setupFields(required) {
+  const name = field("Nazwa sterownika", "name", { maxLength: 24, placeholder: "Brama" });
+  const ssid = field("Sieć Wi-Fi (2,4 GHz)", "ssid", { maxLength: 32, required });
+  const password = secret("Hasło sieci", "password");
+  const pin = secret("PIN do panelu, co najmniej 6 znaków", "pin", { required });
+  const bluetooth = secret("Hasło Bluetooth, jeśli chcesz go używać", "bluetooth");
+  return {
+    all: [name, ssid, password, pin, bluetooth],
+    read(form) {
+      const value = Object.fromEntries(["name", "ssid", "password", "pin", "bluetooth"].map((k) => [k, form[k].value]));
+      checkWifi(value.password);
+      if (value.pin) checkPassword(value.pin, "PIN");
+      if (value.bluetooth) checkPassword(value.bluetooth, "Hasło Bluetooth");
+      return value;
+    },
+  };
+}
+
+/** The first page of a new device, on the network that it makes itself. */
+class SetupPage {
+  constructor(device) {
+    const path = `/api/devices/${device.id}`;
+    const fields = setupFields(true);
+    this.status = h("p", { role: "status" });
+    this.save = h("button.primary", {}, "Sprawdź i zapisz");
+    this.scan = h("button", { type: "button" }, "Szukaj sieci");
+    this.list = networkList((name) => {
+      this.form.ssid.value = name;
+      this.form.password.focus();
+    });
+    const [name, ssid, ...rest] = fields.all;
+    this.form = h("form.card.lines", {}, name, ssid, h("div.row", {}, this.scan), this.list.root, ...rest, h("div.row", {}, this.save));
+    this.done = h("section.card.lines", { hidden: true });
+    const search = () => act(this.scan, () => post(`${path}/wifi-scan`));
+    this.scan.addEventListener("click", search);
+    this.form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      act(this.save, async () => {
+        await post(`${path}/setup`, fields.read(this.form));
+      });
+    });
+    this.root = h("div.device.setup", {},
+      h("h1", {}, "Nowy sterownik"),
+      h("p", {}, "Podaj sieć domową i ustal PIN. Sterownik zapisze wszystko dopiero wtedy, gdy uda mu się połączyć."),
+      this.status, this.form, this.done);
+    search();
+  }
+
+  update(d) {
+    this.list.update(d.scan);
+    const n = d.net;
+    this.form.hidden = Boolean(n?.web);
+    this.done.hidden = !n?.web;
+    this.status.hidden = !n?.trying && !n?.failed?.ssid;
+    if (n?.trying) put(this.status, "Sprawdzam połączenie z siecią. Sieć sterownika może na chwilę zniknąć, zostań na tej stronie.");
+    else if (n?.failed?.ssid) put(this.status, `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zapisane.`);
+    this.save.disabled = n?.trying || !d.online;
+    if (!n?.web || this.done.childElementCount) return;
+    this.done.append(
+      h("h2", {}, "Gotowe, sterownik jest w sieci"),
+      h("p", {}, `Połącz telefon z siecią „${n.ssid}”, otwórz ten adres i podaj PIN:`),
+      h("a.big", { href: `http://${n.ip}/` }, `http://${n.ip}/`),
+      h("p.muted.small", {}, `Działa też http://watra-${d.id}.local/. Zapisz adres, bo ta sieć zniknie za dwie minuty.`));
   }
 }
 
@@ -605,10 +739,10 @@ let selected = null;
 let foundKey = "";
 
 function render(state) {
-  if (connection.full) renderHub(state);
+  if (connection.hub) renderHub(state);
   else {
     $("hub").className = "hub";
-    put($("hub"), "Połączono bezpośrednio");
+    put($("hub"), connection.overBluetooth() ? "Połączono przez Bluetooth" : "Połączono bezpośrednio");
     selected = state.devices[0].id;
   }
   renderDevice(state);
@@ -649,7 +783,6 @@ function renderHub({ hub, devices, found }) {
     const up = d.links.filter((l) => l.up).map((l) => LINK[l.name]);
     put(b.children[2], up.length ? up.join(" + ") : d.wakes ? `śpi do około ${clock(d.wakes)}` : "niedostępny");
   });
-
 }
 
 function renderDevice(state) {
@@ -659,10 +792,17 @@ function renderDevice(state) {
       page = "empty";
       $("device").replaceChildren(h("div.empty", {},
         h("h1", {}, "Podłącz pierwszy sterownik"),
-        h("p", {}, "Podłącz ESP32-C6 z firmwarem Watra kablem USB do tego komputera. Pojawi się tutaj i poprosi o sparowanie."),
-        h("p.muted", {}, "Parowanie działa tylko przez kabel. Potem sterownik może pracować przez Wi-Fi i Bluetooth.")));
+        h("p", {}, "Podłącz ESP32-C6 kablem USB do tego komputera. Pojawi się tutaj, także nowe, prosto z pudełka, i stąd wgrasz na nie Watrę."),
+        h("p.muted", {}, "Sterownik działa potem sam. Do huba dodasz go, jeśli chcesz.")));
     }
     return;
+  }
+  if (device.new) {
+    if (!(page instanceof SetupPage)) {
+      page = new SetupPage(device);
+      $("device").replaceChildren(page.root);
+    }
+    return page.update(device);
   }
   if (!(page instanceof DevicePage) || page.id !== device.id || page.shape !== shape(device)) {
     page = new DevicePage(device);
@@ -672,20 +812,45 @@ function renderDevice(state) {
 }
 
 function foundCard(f) {
-  if (!f.paired) {
-    const b = h("button.primary", { type: "button" }, "Sparuj");
-    b.addEventListener("click", () => act(b, async () => {
-      await post("/api/pair", { port: f.port });
-      selected = f.id;
-    }));
-    return h("section.found", {}, h("h2", {}, "Nowy sterownik na USB"), h("p.small", {}, `Identyfikator ${f.id}`), b);
-  }
-  const b = h("button.danger", { type: "button" }, "Wyczyść sterownik");
-  b.addEventListener("click", async () => {
-    if (await confirm("Wyczyścić sterownik?", "Straci nazwę, sieć Wi-Fi i parowanie z poprzednim hubem.", "Wyczyść"))
-      act(b, () => post("/api/factory-reset", { port: f.port }));
+  if (f.flashing) return h("section.found", {}, h("h2", {}, "Wgrywam oprogramowanie"), h("p.small", { role: "status" }, "Trwa to kilkanaście sekund. Nie odłączaj kabla."));
+  const pair = h("button.primary", { type: "button" }, "Dodaj do huba");
+  pair.addEventListener("click", () => act(pair, async () => {
+    await post("/api/pair", { port: f.port });
+    selected = f.id;
+  }));
+  const erase = h("button.danger", { type: "button" }, "Wyczyść sterownik");
+  erase.addEventListener("click", async () => {
+    if (await confirm("Wyczyścić sterownik?", "Straci wszystkie ustawienia i parowanie z poprzednim hubem.", "Wyczyść"))
+      act(erase, () => post("/api/factory-reset", { port: f.port }));
   });
-  return h("section.found", {}, h("h2", {}, "Sterownik innego huba"), h("p.small", {}, `${f.id} jest sparowany gdzie indziej. Możesz go wyczyścić i sparować tutaj.`), b);
+  if (!f.firmware) return h("section.found", {}, h("h2", {}, "Nowe ESP na USB"), h("p.small", {}, `Na ${f.name} nie ma jeszcze Watry.`), flashForm(f, true));
+  if (f.paired) return h("section.found", {}, h("h2", {}, "Sterownik innego huba"), h("p.small", {}, `${f.id} jest sparowany gdzie indziej. Możesz go wyczyścić i użyć tutaj.`), erase);
+  return h("section.found", {},
+    h("h2", {}, f.new ? "Sterownik czeka na konfigurację" : "Sterownik działa samodzielnie"),
+    h("p.small", {}, f.new ? `Połącz telefon z siecią Wi-Fi „Watra-${f.id}” i otwórz http://192.168.4.1. Możesz też dodać go do huba i ustawić tutaj.`
+      : `${f.id} jest ustawiony i nie potrzebuje huba. Możesz go dodać, żeby widzieć go także tutaj.`),
+    pair, flashForm(f, f.new));
+}
+
+/** Writes our firmware. The settings are optional: the device asks for them on its own page later. */
+function flashForm(f, settings) {
+  const fields = setupFields(false);
+  const save = h(f.firmware ? "button" : "button.primary", {}, f.firmware ? "Wgraj oprogramowanie ponownie" : "Wgraj Watrę");
+  const form = h("form.lines", {},
+    ...(settings ? [h("details", {}, h("summary", {}, "Ustaw od razu sieć i PIN"), h("div.lines", {}, ...fields.all))] : []), save);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(save, async () => {
+      const value = settings ? fields.read(form) : {};
+      if (value.password && !value.ssid) throw new Error("Podaj nazwę sieci.");
+      const r = await post("/api/flash", { port: f.port, ...value });
+      if (r.id) selected = r.id;
+      toast(!r.id ? `Wgrano. ${SETUP_HINT}`
+        : r.failed ? `Wgrano, ale nie udało się połączyć z siecią: ${WIFI_FAILURE[r.failed] ?? r.failed}. Sieć nie została zapisana.`
+        : "Wgrano, ustawienia zapisane.");
+    });
+  });
+  return form;
 }
 
 // Session.
@@ -695,12 +860,36 @@ let latest = null;
 function showLogin() {
   $("home").hidden = true;
   $("login").hidden = false;
-  put($("hub"), connection.full ? "Wymagane logowanie" : "Brak dostępu");
+  put($("hub"), connection.hub ? "Wymagane logowanie" : "Podaj PIN");
+  if (!connection.hub) {
+    const radio = connection.overBluetooth();
+    put($("key-label"), radio ? "Hasło Bluetooth" : "PIN");
+    put($("login-hint"), radio ? "Hasło Bluetooth ustala się w panelu sterownika. Telefon zapamięta dostęp."
+      : "PIN ustala się przy pierwszej konfiguracji. Telefon zapamięta dostęp.");
+  }
+}
+
+// Only the page of a device has this button.
+const radio = $("bluetooth");
+if (radio && connection.canBluetooth) {
+  radio.hidden = false;
+  radio.addEventListener("click", () => act(radio, async () => {
+    try {
+      await connection.useBluetooth();
+      radio.hidden = true;
+    } catch (e) {
+      // Closing the list of devices is no error.
+      if (e.name !== "NotFoundError") throw e;
+    }
+  }));
 }
 
 $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  act(e.submitter, () => connection.login($("key").value));
+  act(e.submitter, async () => {
+    await connection.login($("key").value);
+    e.target.reset();
+  });
 });
 
 connection.connect({

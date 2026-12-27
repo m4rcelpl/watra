@@ -3,6 +3,7 @@
 //! Layers, bottom up:
 //! - [`cobs`] and [`frag`] turn a byte stream (USB) or small writes (BLE) into packets,
 //! - [`packet`] is the outer packet: pairing, handshake, sealed data,
+//! - [`login`] turns a password into a key for a new phone,
 //! - [`noise`] is the `Noise_KK_25519_ChaChaPoly_SHA256` handshake,
 //! - [`session`] seals and opens packets after the handshake, with replay protection,
 //! - [`msg`] is the plaintext inside a sealed packet.
@@ -16,6 +17,7 @@ pub mod cobs;
 pub mod codec;
 pub mod crypto;
 pub mod frag;
+pub mod login;
 pub mod msg;
 pub mod noise;
 pub mod packet;
@@ -25,8 +27,8 @@ pub mod session;
 pub const MAX_PACKET: usize = 1200;
 /// Largest plaintext message.
 pub const MAX_PLAIN: usize = MAX_PACKET - session::OVERHEAD;
-/// Binds the handshake of a browser that talks to the device without a hub.
-pub const WEB_PROLOGUE: [u8; 8] = *b"watra1/h";
+/// Binds the handshake of a phone that talks to the device without a hub.
+pub const PHONE_PROLOGUE: [u8; 8] = *b"watra2/h";
 /// UDP port the device listens on.
 pub const UDP_PORT: u16 = 40404;
 

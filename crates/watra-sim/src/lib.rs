@@ -24,6 +24,10 @@ static ENTITIES: &[Entity<'static>] = &[
     entity(118, Kind::Gpio, Unit::None, 0, "GPIO18"),
 ];
 
+/// The only network that checks its password. All others work at once.
+pub const NETWORK: &str = "Symulowana";
+pub const PASSWORD: &str = "symulacja";
+
 pub struct Sim {
     start: Instant,
     /// Packets to deliver.
@@ -67,7 +71,7 @@ impl Sim {
     }
 
     pub fn start(config: Config) -> Node<Sim> {
-        let sim = Sim {
+        let mut sim = Sim {
             start: Instant::now(),
             out: Vec::new(),
             values: HashMap::new(),
@@ -79,6 +83,7 @@ impl Sim {
             saved: Some(config.clone()),
             scan: false,
         };
+        sim.wifi_apply(config.wifi.as_ref());
         Node::new(sim, config)
     }
 }
@@ -138,6 +143,12 @@ impl Platform for Sim {
     fn wifi_apply(&mut self, wifi: Option<&Wifi>) {
         self.net = match wifi {
             None => offline(),
+            Some(w) if w.ssid == NETWORK && w.password != PASSWORD => Net {
+                state: NetState::Failed,
+                ssid: w.ssid.clone(),
+                detail: "AuthenticationExpired".into(),
+                ..offline()
+            },
             Some(w) => Net { state: NetState::Online, ip: [127, 0, 0, 1], ssid: w.ssid.clone(), ..offline() },
         };
     }
@@ -149,6 +160,6 @@ impl Platform for Sim {
     }
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>> {
         let network = |ssid: &str, rssi, secured| AccessPoint { ssid: ssid.into(), rssi, secured };
-        std::mem::take(&mut self.scan).then(|| vec![network("Symulowana", -48, true), network("Otwarta", -71, false)])
+        std::mem::take(&mut self.scan).then(|| vec![network(NETWORK, -48, true), network("Otwarta", -71, false)])
     }
 }

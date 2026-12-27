@@ -18,11 +18,12 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `esp-hal`, `esp-rtos`, `esp-alloc` | firmware | Wymaga ich `esp-radio`: rejestry, przełączanie zadań sterownika, pamięć. Skoro są, używamy też sterowników peryferiów z `esp-hal` |
 | `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
-| `p256`, `aes-gcm` | tunel | Też prymitywy. Cloudflare nie przyjmuje połączenia TLS bez nich |
+| `p256` | protokół, tunel | Prymityw: logowanie PIN-em (SPAKE2) i TLS do Cloudflare |
+| `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
 
-Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash`, Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
+Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash` (używa go też hub do wgrywania), Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
 
-Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, klienta TLS 1.3 i serwer HTTP/2 dla tunelu, JSON, kod QR i wykres.
+Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SPAKE2, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, serwer DHCP i DNS sieci konfiguracyjnej, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, klienta TLS 1.3 i serwer HTTP/2 dla tunelu, JSON, kod QR i wykres.
 
 ## Układ
 
@@ -57,10 +58,12 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 ## Zasady bezpieczeństwa
 
 - Klucze, hasła i `~/.watra` nie trafiają do repo, logów ani komunikatów błędów.
-- Parowanie i czyszczenie sterownika działa tylko przez kabel USB.
-- Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi.
+- Parowanie z hubem działa tylko przez kabel USB. Ustawienia zmienia hub albo telefon zalogowany PIN-em, zawsze w zaszyfrowanej sesji.
+- PIN i hasło Bluetooth nigdy nie idą przez łącze ani nie leżą w pamięci sterownika: tylko dowód (SPAKE2) i weryfikator. Każda droga logowania ma limit prób.
+- Nową sieć zapisujemy dopiero wtedy, gdy działa.
+- Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi. Wyjątkiem są pytanie `ASK` i odmowa logowania, bo człowiek musi wiedzieć, co zrobić.
 - Hub nasłuchuje tylko na `127.0.0.1`, dopóki nie ma TLS.
-- Panel sterownika jest domyślnie wyłączony, tunel też. Przez ich HTTP idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
+- Panel działa, gdy ustawiono PIN, a wcześniej tylko w sieci, którą nowy sterownik tworzy sam. Bluetooth dla telefonów i tunel są domyślnie wyłączone. Przez ich HTTP idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
 - Zmiana w protokole wymaga testu, który próbuje go oszukać, a zmiana niezgodna wstecz nowej wartości w `Link::prologue`.
 - Nie palimy eFuse'ów (Secure Boot, Flash Encryption) bez wyraźnej zgody właściciela. Tego nie da się cofnąć.
 

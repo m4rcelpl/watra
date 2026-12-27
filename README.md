@@ -13,22 +13,41 @@ Własny, niezależny system smart home. Bez chmury, bez cudzych platform.
 Potrzebujesz Rusta z celami `riscv32imac-unknown-none-elf` i `wasm32-unknown-unknown`, `espflash`, `gzip`, a na macOS także Xcode Command Line Tools.
 
 ```sh
-tools/flash.sh                       # wgraj firmware na podłączoną płytkę
-tools/build-bridge.sh                # pomocnik Bluetooth (macOS)
-cargo run --release -p watra-hub     # uruchom hub
+(cd firmware && cargo build --release)   # przygotuj oprogramowanie sterownika
+tools/build-bridge.sh                    # pomocnik Bluetooth (macOS)
+cargo run --release -p watra-hub         # uruchom panel na komputerze
 ```
 
-Hub wypisze adres z kluczem dostępu. Otwórz go, kliknij **Sparuj**, a potem ustaw sieć Wi-Fi na stronie sterownika. Od tej chwili kabel jest potrzebny tylko do zasilania.
+Hub wypisze adres z kluczem dostępu. Uruchamiaj go w katalogu repozytorium albo wskaż oprogramowanie opcją `--firmware`.
 
 Przy pierwszym uruchomieniu macOS zapyta, czy „Watra Bluetooth” może używać Bluetooth. Bez zgody działa USB i Wi-Fi.
 
-Hub trzyma klucze i listę sterowników w `~/.watra`. **Zrób kopię tego katalogu**: bez `hub.key` każdy sterownik trzeba sparować od nowa.
+## Nowy sterownik
 
-## Panel bez huba
+1. Podłącz ESP32-C6 kablem USB. Panel na komputerze pokaże **Nowe ESP na USB**. Kliknij **Wgraj Watrę**.
+2. Możesz od razu podać nazwę, sieć Wi-Fi, PIN i hasło Bluetooth. Sterownik trafi wtedy także do huba.
+3. Jeśli tego nie zrobisz, sterownik utworzy otwartą sieć `Watra-xxxxxxxx`. Połącz z nią telefon. Strona konfiguracji powinna otworzyć się sama, a jeśli nie, wejdź na `http://192.168.4.1`.
+4. Podaj sieć domową i ustal PIN. Sterownik najpierw sprawdza połączenie i dopiero wtedy zapisuje. Na końcu pokaże swój adres w sieci domowej.
 
-Sterownik może sam podawać swój panel w sieci domowej. Na stronie sterownika w hubie kliknij **Włącz i utwórz link**, a potem zeskanuj kod telefonem w tej samej sieci Wi-Fi. Od tej chwili telefon rozmawia ze sterownikiem bezpośrednio, także przy wyłączonym komputerze.
+Od tej chwili sterownik działa sam, bez komputera i bez huba. Zrób konfigurację od razu po podłączeniu: do tego momentu może ją zrobić każdy w zasięgu.
 
-Link jest kluczem: kto go ma, ten steruje. Nowy link unieważnia poprzedni. Panel pokazuje stan i przełącza wyjścia, a ustawienia zostają w hubie.
+## Panel sterownika
+
+Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. Telefon robi to tylko raz. W panelu są też wszystkie ustawienia: nazwa, sieć, PIN, Bluetooth, dostęp z internetu, ponowne uruchomienie i ustawienia fabryczne.
+
+- PIN ma co najmniej 6 znaków, mogą to być też litery. Oczywiste, jak `123456`, są odrzucane. Zmiana PIN-u wylogowuje wszystkie inne telefony.
+- Po 5 błędnych próbach logowanie zamyka się na 30 s, a każda następna wydłuża przerwę, najwyżej do godziny.
+- Nie pamiętasz PIN-u albo zmieniłeś router? Przytrzymaj przycisk BOOT przez 10 sekund. Dioda miga na czerwono, a potem sterownik wraca do ustawień fabrycznych. Ustawienia zmienisz też przez Bluetooth albo z huba po kablu.
+
+## Bluetooth z telefonu
+
+Po ustawieniu osobnego hasła Bluetooth można sterować także bez sieci Wi-Fi. Przeglądarki pozwalają na to tylko na stronie z HTTPS, więc panel trzeba raz otworzyć przez dostęp z internetu. Potem działa też bez sieci. Obsługuje to Chrome na Androidzie i na komputerze. Safari na iPhonie nie obsługuje Bluetooth na stronach.
+
+## Hub
+
+Hub jest dodatkiem: zbiera wiele sterowników w jednym miejscu. Kliknij **Dodaj do huba**, gdy sterownik jest na kablu. Usunięcie z huba nie kasuje ustawień sterownika, który ma PIN.
+
+Hub trzyma klucze i listę sterowników w `~/.watra`. **Zrób kopię tego katalogu**: bez `hub.key` każdy sterownik trzeba dodać od nowa.
 
 ## Panel z internetu
 
@@ -36,8 +55,8 @@ Ten sam panel może działać spoza domu, przez Cloudflare Tunnel, bez otwierani
 
 1. W panelu Cloudflare (Zero Trust, Networks, Tunnels) utwórz tunel typu Cloudflared i skopiuj jego token.
 2. W tunelu dodaj publiczną nazwę, na przykład `brama.example.com`, z usługą `http://localhost`. Watra nie używa tego adresu, ale Cloudflare go wymaga.
-3. Na stronie sterownika w hubie, w karcie **Panel na telefonie**, wpisz domenę i token.
-4. Utwórz nowy link i zeskanuj kod. Domena dłuższa niż 38 znaków nie mieści się w kodzie QR, wtedy skopiuj link internetowy.
+3. Na stronie sterownika, w części **Dostęp z internetu**, wpisz domenę i token.
+4. Otwórz domenę w telefonie i podaj PIN. Przy dostępie z internetu wybierz dłuższy, na przykład z kilku słów.
 
 Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).
 

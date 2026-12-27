@@ -167,12 +167,25 @@ impl Voltmeter {
     }
 }
 
+/// Holding BOOT restores the factory settings, when nobody knows the PIN any more.
+#[derive(Clone, Copy)]
+enum Press {
+    /// Since before the start, or already used.
+    Ignored,
+    None,
+    Since(u64),
+}
+const HOLD_MS: u64 = 10_000;
+/// From here on the light warns.
+const WARN_MS: u64 = 3_000;
+
 pub struct Board {
     led: TxChannel<'static, Blocking>,
     light: u32,
     shown: Option<u32>,
     identify_until: u64,
     button: Input<'static>,
+    pressed: Press,
     sensor: Option<TemperatureSensor<'static>>,
     temperature: i32,
     slots: Vec<Slot>,
@@ -202,6 +215,7 @@ impl Board {
             shown: None,
             identify_until: 0,
             button: Input::new(p.button, InputConfig::default().with_pull(Pull::Up)),
+            pressed: Press::Ignored,
             sensor: TemperatureSensor::new(p.tsens, tsens::Config::default()).ok(),
             temperature: UNKNOWN,
             slots,
@@ -227,7 +241,15 @@ impl Board {
                 }
             }
         }
-        let color = if now < self.identify_until {
+        self.pressed = match self.pressed {
+            _ if self.button.is_high() => Press::None,
+            Press::None => Press::Since(now),
+            same => same,
+        };
+        let warning = matches!(self.pressed, Press::Since(t) if now - t >= WARN_MS);
+        let color = if warning {
+            if (now / 125).is_multiple_of(2) { 0x60ff_0000 } else { 0 }
+        } else if now < self.identify_until {
             if (now / 250).is_multiple_of(2) { 0x60ff_5a14 } else { 0 }
         } else {
             self.light
@@ -236,6 +258,15 @@ impl Board {
             self.shown = Some(color);
             self.show(color);
         }
+    }
+
+    /// Whether the button was held long enough to erase everything. Says so once.
+    pub fn wants_reset(&mut self) -> bool {
+        let held = matches!(self.pressed, Press::Since(t) if self.now - t >= HOLD_MS);
+        if held {
+            self.pressed = Press::Ignored;
+        }
+        held
     }
 
     pub fn identify(&mut self, now: u64) {

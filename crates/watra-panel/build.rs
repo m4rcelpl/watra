@@ -35,6 +35,7 @@ fn main() {
     for source in [
         "web/index.html",
         "web/connection.js",
+        "web/offline.js",
         "../../web/style.css",
         "../../web/app.js",
         "../../web/chart.js",

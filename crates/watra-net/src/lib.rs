@@ -1,6 +1,6 @@
 //! The smallest IPv4 host that Watra needs.
 //!
-//! It answers ARP and ping, gets an address with DHCP, and exchanges UDP datagrams on one
+//! It answers ARP and ping, gets an address with DHCP or makes a network of its own, and exchanges UDP datagrams on one
 //! port. Optionally it accepts TCP connections on one more port and answers to a name in
 //! `.local`. Answers go back to the address (MAC, IP and port) that the question came from. For
 //! the only connection that it opens itself it looks for the addresses anew every time, so there
@@ -15,6 +15,7 @@ extern crate std;
 mod dhcp;
 pub mod dial;
 mod dns;
+pub mod host;
 mod mdns;
 pub mod tcp;
 mod wire;
@@ -46,6 +47,8 @@ pub struct Stack {
     mac: Mac,
     port: u16,
     dhcp: dhcp::Client,
+    /// Set while the device makes the network itself.
+    host: Option<host::Host>,
     /// While this is off, TCP and the name do not exist for the network.
     serving: bool,
     pub tcp: Tcp,
@@ -73,6 +76,7 @@ impl Stack {
             mac,
             port,
             dhcp,
+            host: None,
             serving: false,
             tcp: Tcp::new(tcp_port),
             dial: Default::default(),
@@ -96,13 +100,21 @@ impl Stack {
         self.next_announcement = 0;
     }
 
+    /// Call instead of [`Stack::link_up`] when this device is the access point.
+    pub fn host_up(&mut self, seed: u32) {
+        self.host = Some(Default::default());
+        self.tcp.start(seed);
+        self.next_announcement = 0;
+    }
+
     pub fn link_down(&mut self) {
+        self.host = None;
         self.dhcp.stop();
         self.tcp.clear();
     }
 
     pub fn ip(&self) -> Option<Ip> {
-        self.dhcp.lease().map(|l| l.ip)
+        if self.host.is_some() { Some(host::IP) } else { self.dhcp.lease().map(|l| l.ip) }
     }
 
     /// Drives the timers and sends what TCP has to send. Call often.
@@ -212,6 +224,17 @@ impl Stack {
                 if (sport, dport) == (67, 68) {
                     self.dhcp.receive(now_ms, data, tx);
                     return None;
+                }
+                if let Some(host) = &mut self.host {
+                    if (sport, dport) == (68, 67) {
+                        host.dhcp(self.mac, data, tx);
+                        return None;
+                    }
+                    if to_us && dport == dns::PORT {
+                        let to = Endpoint { mac: src_mac, ip: src, port: sport };
+                        wire::udp(self.mac, host::IP, dns::PORT, to, &host::dns(data)?, tx);
+                        return None;
+                    }
                 }
                 if to_us && sport == dns::PORT {
                     self.dial.answer(self.dhcp.lease()?.dns, src, dport, data);

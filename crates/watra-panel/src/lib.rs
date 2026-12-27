@@ -1,7 +1,7 @@
 //! The web panel that a device serves by itself.
 //!
 //! Over HTTP goes only the page, which is no secret, and sealed packets, which HTTP cannot
-//! read. There are no cookies and nothing to log in to, so a foreign page in the same browser
+//! read. There are no cookies, and the PIN never leaves the browser, so a foreign page in the same browser
 //! has nothing to abuse. What a packet may do is decided by `watra-node`.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -42,12 +42,12 @@ fn send(c: &mut Connection, r: Response, keep: bool) {
 }
 
 /// Answers what it can and returns the packets for the device, which must answer each of them
-/// before the next call. Call often.
-pub fn poll(tcp: &mut Tcp) -> Vec<Packet> {
+/// before the next call. `portal` means the network of the device itself. Call often.
+pub fn poll(tcp: &mut Tcp, portal: bool) -> Vec<Packet> {
     let mut packets = Vec::new();
     // One request at a time: the next one waits until the previous answer has arrived.
     for c in tcp.connections().filter(|c| c.is_idle()) {
-        let Some(Request { content, len, keep }) = http::parse(c.input()) else {
+        let Some(Request { content, len, keep }) = http::parse(c.input(), portal) else {
             if c.input().len() == WINDOW {
                 send(c, Response::refusal("413 Content Too Large"), false);
             } else if c.peer_done() {
@@ -59,6 +59,7 @@ pub fn poll(tcp: &mut Tcp) -> Vec<Packet> {
         match content {
             Content::File(f) => send(c, Response::file(f), keep),
             Content::Known => send(c, Response::known(), keep),
+            Content::Elsewhere => send(c, Response::elsewhere(), keep),
             Content::Refused(status) => send(c, Response::refusal(status), keep),
             Content::Packet(data) => {
                 packets.push(Packet { data: data.to_vec(), connection: c.id(), keep });

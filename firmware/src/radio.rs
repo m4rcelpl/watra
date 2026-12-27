@@ -12,9 +12,10 @@ use esp_hal::{
     rng::Rng,
 };
 use esp_radio::{
-    ble::controller::BleConnector,
+    ble::{self, controller::BleConnector},
     wifi::{
         AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, Interface, WifiController,
+        ap::AccessPointConfig,
         scan::ScanConfig,
         sta::{ScanMethod, StationConfig},
     },
@@ -33,6 +34,8 @@ struct Shared {
     wanted: Option<config::Wifi>,
     /// Grows with every change of `wanted`.
     version: u32,
+    /// Name of the network that the device makes itself, for the first setup.
+    own: Option<String>,
     linked: bool,
     failure: String,
     rssi: Option<i32>,
@@ -40,9 +43,48 @@ struct Shared {
     scan: Option<Vec<AccessPoint>>,
 }
 
-pub struct Wifi {
+/// One side of the radio, with an address of its own.
+struct Side {
     port: Interface,
     stack: Stack,
+}
+
+impl Side {
+    fn new(port: Interface) -> Self {
+        Self { stack: Stack::new(port.mac_address(), UDP_PORT, watra_panel::PORT), port }
+    }
+
+    fn poll(&mut self, now: u64, received: &mut dyn FnMut(Endpoint, &[u8])) {
+        let Self { port, stack } = self;
+        stack.poll(now, &mut |f: &[u8]| transmit(port, f));
+        // Leave the rest for the next round, so a flood cannot stop the other links.
+        for _ in 0..16 {
+            let Some((rx, _)) = port.receive() else { break };
+            let frame = rx.consume_token(|f| f.to_vec());
+            if let Some((from, data)) = stack.receive(now, &frame, &mut |f: &[u8]| transmit(port, f)) {
+                received(from, data);
+            }
+        }
+    }
+
+    fn poll_web(&mut self, on: bool, portal: bool) -> Vec<FromWeb> {
+        self.stack.serve(on);
+        let packets = watra_panel::poll(&mut self.stack.tcp, portal);
+        packets.into_iter().map(|packet| FromWeb { packet, portal }).collect()
+    }
+}
+
+/// A packet from a browser, and on which side it came.
+pub struct FromWeb {
+    pub packet: watra_panel::Packet,
+    portal: bool,
+}
+
+pub struct Wifi {
+    /// In the network of the house.
+    home: Side,
+    /// In the network that the device makes itself.
+    own: Side,
     shared: Rc<RefCell<Shared>>,
     task: Pin<Box<dyn Future<Output = ()>>>,
     linked: bool,
@@ -62,12 +104,12 @@ fn transmit(port: &mut Interface, frame: &[u8]) -> bool {
 
 impl Wifi {
     pub fn new(device: WIFI<'static>) -> Self {
-        let port = Interface::station();
+        let (home, own) = (Side::new(Interface::station()), Side::new(Interface::access_point()));
         let controller = WifiController::new(device, Default::default()).expect("Wi-Fi starts");
         let shared = Rc::new(RefCell::new(Shared::default()));
         Self {
-            stack: Stack::new(port.mac_address(), UDP_PORT, watra_panel::PORT),
-            port,
+            home,
+            own,
             task: Box::pin(connection(controller, shared.clone())),
             shared,
             linked: false,
@@ -79,23 +121,40 @@ impl Wifi {
     }
 
     pub fn mac(&self) -> [u8; 6] {
-        self.port.mac_address()
+        self.home.port.mac_address()
     }
 
     /// The device is found under this name in `.local`.
     pub fn set_name(&mut self, name: String) {
-        self.stack.name = name;
+        self.home.stack.name = name;
+    }
+
+    /// Makes a network with this name, or ends it.
+    pub fn host(&mut self, on: bool, name: &str) {
+        let mut s = self.shared.borrow_mut();
+        if on == s.own.is_some() {
+            return;
+        }
+        s.own = on.then(|| name.into());
+        if on {
+            self.own.stack.host_up(Rng::new().random());
+        } else {
+            self.own.stack.link_down();
+        }
     }
 
     /// Serves the web panel and returns the packets of the browsers. Each of them needs
     /// an answer before the next call.
-    pub fn poll_web(&mut self, on: bool) -> Vec<watra_panel::Packet> {
-        self.stack.serve(on);
-        watra_panel::poll(&mut self.stack.tcp)
+    pub fn poll_web(&mut self, on: bool) -> Vec<FromWeb> {
+        let hosting = self.shared.borrow().own.is_some();
+        let mut packets = self.home.poll_web(on, false);
+        packets.extend(self.own.poll_web(on && hosting, true));
+        packets
     }
 
-    pub fn answer_web(&mut self, to: &watra_panel::Packet, answer: Option<Vec<u8>>) {
-        to.answer(&mut self.stack.tcp, answer);
+    pub fn answer_web(&mut self, to: &FromWeb, answer: Option<Vec<u8>>) {
+        let side = if to.portal { &mut self.own } else { &mut self.home };
+        to.packet.answer(&mut side.stack.tcp, answer);
     }
 
     /// Starts anew with these settings.
@@ -105,14 +164,14 @@ impl Wifi {
     }
 
     fn stop_tunnel(&mut self) {
-        let Self { port, stack, tunnel, .. } = self;
+        let Self { home: Side { port, stack }, tunnel, .. } = self;
         tunnel.stop(&mut Line { stack, now: now_ms(), tx: |f: &[u8]| transmit(port, f) });
     }
 
     /// The same for browsers that come from the internet. Every packet comes with the number
     /// for [`Wifi::answer_tunnel`].
     pub fn poll_tunnel(&mut self, now: u64, on: bool, random: &mut dyn FnMut() -> Key) -> Vec<(u32, Vec<u8>)> {
-        let Self { port, stack, tunnel, tunnel_to, .. } = self;
+        let Self { home: Side { port, stack }, tunnel, tunnel_to, .. } = self;
         let Some(to) = tunnel_to.as_ref().filter(|_| on && stack.ip().is_some()) else {
             self.stop_tunnel();
             return Vec::new();
@@ -130,6 +189,10 @@ impl Wifi {
         s.wanted = wifi.cloned();
         s.version += 1;
         s.failure.clear();
+        // Nobody may take the old address for a success of the new settings.
+        (s.linked, self.linked) = (false, false);
+        self.home.stack.link_down();
+        self.hub = None;
     }
 
     pub fn scan(&mut self) {
@@ -146,7 +209,7 @@ impl Wifi {
 
     pub fn net(&self) -> Net {
         let s = self.shared.borrow();
-        let ip = self.stack.ip();
+        let ip = self.home.stack.ip();
         let state = match (&s.wanted, ip) {
             (None, _) => NetState::Off,
             (_, Some(_)) => NetState::Online,
@@ -165,7 +228,8 @@ impl Wifi {
 
     pub fn send(&mut self, packet: &[u8]) {
         if let Some(to) = self.answer_to.or(self.hub) {
-            self.stack.send(to, packet, &mut |f: &[u8]| transmit(&mut self.port, f));
+            let Side { port, stack } = &mut self.home;
+            stack.send(to, packet, &mut |f: &[u8]| transmit(port, f));
         }
     }
 
@@ -177,23 +241,16 @@ impl Wifi {
         if linked != self.linked {
             self.linked = linked;
             if linked {
-                self.stack.link_up(now, Rng::new().random());
+                self.home.stack.link_up(now, Rng::new().random());
             } else {
-                self.stack.link_down();
+                self.home.stack.link_down();
                 self.hub = None;
             }
         }
 
-        let port = &mut self.port;
-        self.stack.poll(now, &mut |f: &[u8]| transmit(port, f));
-        // Leave the rest for the next round, so a flood cannot stop the other links.
-        for _ in 0..16 {
-            let Some((rx, _)) = port.receive() else { break };
-            let frame = rx.consume_token(|f| f.to_vec());
-            if let Some((from, data)) = self.stack.receive(now, &frame, &mut |f: &[u8]| transmit(port, f)) {
-                received(from, data);
-            }
-        }
+        self.home.poll(now, received);
+        // No hub lives there.
+        self.own.poll(now, &mut |_, _| ());
     }
 }
 
@@ -214,9 +271,11 @@ async fn timeout<T>(ms: u64, f: impl Future<Output = T>) -> Option<T> {
     .await
 }
 
-/// Keeps the station connected to the wanted network.
+/// Keeps the station connected to the wanted network, and makes the own one when asked to.
 async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared>>) {
-    let mut applied = 0;
+    // None after a change that ended the connection.
+    let mut applied = Some(0);
+    let mut hosting = None;
     let (mut retry_at, mut retry_ms) = (0, 1000);
     let mut next_rssi = 0;
     loop {
@@ -229,11 +288,20 @@ async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared
             continue;
         }
 
-        let (wanted, version) = {
+        let (wanted, version, own) = {
             let s = shared.borrow();
-            (s.wanted.clone(), s.version)
+            (s.wanted.clone(), s.version, s.own.clone())
         };
-        if wifi.is_connected() && version == applied {
+        if own != hosting {
+            // This starts the radio anew.
+            let done = wifi.set_config(&radio_config(StationConfig::default(), own.as_deref()));
+            if let Err(e) = done {
+                shared.borrow_mut().failure = alloc::format!("{e:?}");
+            }
+            (applied, hosting) = (None, own);
+            continue;
+        }
+        if wifi.is_connected() && Some(version) == applied {
             if now >= next_rssi {
                 next_rssi = now + 2000;
                 shared.borrow_mut().rssi = wifi.rssi().ok();
@@ -248,8 +316,8 @@ async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared
             }
             (s.linked, s.rssi) = (false, None);
         }
-        if version != applied {
-            applied = version;
+        if Some(version) != applied {
+            applied = Some(version);
             (retry_at, retry_ms) = (0, 1000);
             let _ = timeout(3000, wifi.disconnect_async()).await;
         }
@@ -257,7 +325,7 @@ async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared
         if now < retry_at {
             continue;
         }
-        let result = connect(&mut wifi, &wanted).await;
+        let result = connect(&mut wifi, &wanted, hosting.as_deref()).await;
         let mut s = shared.borrow_mut();
         if s.version != version {
             continue;
@@ -276,7 +344,18 @@ async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared
     }
 }
 
-async fn connect(wifi: &mut WifiController<'static>, to: &config::Wifi) -> Result<(), String> {
+fn radio_config(station: StationConfig, own: Option<&str>) -> Config {
+    match own.and_then(|name| name.try_into().ok()) {
+        // Open on purpose: there is no place on the device to show a password.
+        Some(name) => {
+            let own = AccessPointConfig::default().with_ssid(name).with_max_connections(4);
+            Config::AccessPointStation(station, own)
+        }
+        None => Config::Station(station),
+    }
+}
+
+async fn connect(wifi: &mut WifiController<'static>, to: &config::Wifi, own: Option<&str>) -> Result<(), String> {
     let invalid = |_| String::from("InvalidSettings");
     // At least WPA2: a fake access point with weaker security is refused.
     let authentication = if to.password.is_empty() {
@@ -290,7 +369,7 @@ async fn connect(wifi: &mut WifiController<'static>, to: &config::Wifi) -> Resul
         .with_scan_method(ScanMethod::AllChannels)
         .with_ssid(to.ssid.as_str().try_into().map_err(|_| String::from("InvalidSettings"))?)
         .with_authentication(authentication);
-    wifi.set_config(&Config::Station(station)).map_err(|e| alloc::format!("{e:?}"))?;
+    wifi.set_config(&radio_config(station, own)).map_err(|e| alloc::format!("{e:?}"))?;
     match timeout(20_000, wifi.connect_async()).await {
         Some(Ok(_)) => Ok(()),
         Some(Err(ConnectionError::Failed(info))) => Err(alloc::format!("{:?}", info.reason)),
@@ -315,17 +394,25 @@ fn access_points<E>(found: Option<Result<Vec<esp_radio::wifi::scan::AccessPointI
 pub struct Ble {
     hci: BleConnector<'static>,
     host: watra_ble::Peripheral,
-    joiner: Box<frag::Joiner>,
+    /// Packets being put together, one for each connection.
+    joiners: Vec<(u16, Box<frag::Joiner>)>,
     buf: Vec<u8>,
+    /// The connection of the hub.
+    pub hub: Option<u16>,
+    /// Source of the packet being handled right now.
+    pub answer_to: Option<u16>,
 }
 
 impl Ble {
     pub fn new(device: BT<'static>) -> Self {
+        let config = ble::Config::default().with_max_connections(watra_ble::CONNECTIONS as u16);
         Self {
-            hci: BleConnector::new(device, Default::default()).expect("Bluetooth starts"),
+            hci: BleConnector::new(device, config).expect("Bluetooth starts"),
             host: watra_ble::Peripheral::new("Watra"),
-            joiner: Box::default(),
+            joiners: Vec::new(),
             buf: vec![0; 300],
+            hub: None,
+            answer_to: None,
         }
     }
 
@@ -334,28 +421,46 @@ impl Ble {
     }
 
     pub fn send(&mut self, packet: &[u8]) {
-        let Some(size) = self.host.piece_len() else { return };
+        if let Some(to) = self.answer_to.or(self.hub) {
+            self.send_to(to, packet);
+        }
+    }
+
+    pub fn send_to(&mut self, conn: u16, packet: &[u8]) {
+        let Some(size) = self.host.piece_len(conn) else { return };
         if packet.len().div_ceil(size - 1) > self.host.room() {
             return;
         }
         let Self { hci, host, .. } = self;
-        frag::split(packet, size, |head, data| host.notify(head, data, &mut write(hci)));
+        frag::split(packet, size, |head, data| host.notify(conn, head, data, &mut write(hci)));
     }
 
-    pub fn poll(&mut self, now: u64, authenticated: bool, received: &mut dyn FnMut(&[u8])) {
-        let Self { hci, host, joiner, buf } = self;
-        if !host.is_started() {
-            host.start(&mut write(hci));
+    /// Call after a packet that proved who sent it.
+    pub fn trust(&mut self, conn: u16) {
+        self.host.trust(conn, now_ms());
+    }
+
+    pub fn poll(&mut self, now: u64, on: bool, received: &mut dyn FnMut(u16, &[u8])) {
+        let Self { hci, host, joiners, buf, .. } = self;
+        match (on, host.is_started()) {
+            (true, false) => host.start(&mut write(hci)),
+            (false, true) => host.stop(&mut write(hci)),
+            _ => (),
         }
-        host.poll(now, authenticated, &mut write(hci));
+        host.poll(now, &mut write(hci));
+        joiners.retain(|(conn, _)| host.is_connected(*conn));
         for _ in 0..16 {
             let Ok(len) = hci.next(buf) else { continue };
             if len == 0 {
                 break;
             }
-            host.receive(now, &buf[..len], &mut write(hci), &mut |piece: &[u8]| {
-                if let Some(packet) = joiner.feed(piece) {
-                    received(packet);
+            host.receive(now, &buf[..len], &mut write(hci), &mut |conn, piece: &[u8]| {
+                let at = joiners.iter().position(|j| j.0 == conn).unwrap_or_else(|| {
+                    joiners.push((conn, Box::default()));
+                    joiners.len() - 1
+                });
+                if let Some(packet) = joiners[at].1.feed(piece) {
+                    received(conn, packet);
                 }
             });
         }

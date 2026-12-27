@@ -4,7 +4,7 @@ Sterownik sam łączy się z Cloudflare i przez to połączenie wystawia ten sam
 
 ## Co już jest
 
-Panel i jego szyfrowanie nie zmieniają się. Telefon otwiera `https://<domena>/#<klucz>` z tym samym kluczem co w linku lokalnym. Część adresu po `#` nie jest wysyłana do serwera, a `POST /packet` niesie zaszyfrowane pakiety Noise. Cloudflare widzi pliki strony, adresy i czas ruchu, ale nie widzi klucza, stanu ani poleceń.
+Panel i jego szyfrowanie nie zmieniają się. Telefon otwiera `https://<domena>/` i loguje się tym samym PIN-em co w domu. PIN nie jest wysyłany, a `POST /packet` niesie zaszyfrowane pakiety. Cloudflare widzi pliki strony, adresy i czas ruchu, ale nie widzi PIN-u, klucza, stanu ani poleceń.
 
 ## Jak działa tunel
 
@@ -48,7 +48,7 @@ Dlatego doszły `p256` (wymiana kluczy i podpisy) i `aes-gcm` (rekordy TLS), z t
 
 Cała logika działa bez sprzętu, więc symulator łączy się z prawdziwym Cloudflare tak samo jak płytka.
 
-Tunel działa tylko wtedy, gdy panel ma klucz. Jedno połączenie zamiast czterech, które utrzymuje `cloudflared`. Po zerwaniu próbujemy od nowa, z przerwą od 2 do 60 s. Sterownik zawsze przedstawia się tym samym numerem, żeby po restarcie nowe połączenie zastąpiło stare.
+Tunel działa tylko wtedy, gdy ustawiono PIN. Jedno połączenie zamiast czterech, które utrzymuje `cloudflared`. Po zerwaniu próbujemy od nowa, z przerwą od 2 do 60 s. Sterownik zawsze przedstawia się tym samym numerem, żeby po restarcie nowe połączenie zastąpiło stare.
 
 ## Zmierzone na płytce
 
@@ -68,9 +68,9 @@ Mierzone przy połączonym Bluetooth, który dzieli radio z Wi-Fi. Bez niego pob
 
 - **Certyfikat serwera sprawdzamy zawsze**, zanim wyślemy sekret tunelu: podpis zapisanego w firmwarze CA, nazwę `*.cftunnel.com` i podpis handshake'u. Bez zgodności zamykamy połączenie.
 - Sterownik nie zna godziny, więc nie sprawdza dat ważności. Skutek: wycofanego certyfikatu nie rozpozna. Tak samo zmiana CA przez Cloudflare wymaga nowego firmware'u.
-- Token podaje hub przez szyfrowaną sesję i go nie zapisuje. Na płytce leży we flashu tak jak hasło Wi-Fi: kto ma płytkę w ręku, może go odczytać. Sam token nie steruje bramą, ale pozwala podstawić pod domeną fałszywą stronę, dlatego po utracie płytki trzeba go unieważnić w Cloudflare.
-- **Cloudflare może podmienić stronę**, a podmieniona strona mogłaby wykraść klucz z telefonu. Tego szyfrowanie pakietów nie zatrzyma. To cena za zwykłą przeglądarkę zamiast aplikacji.
-- Panel staje się widoczny dla całego internetu. Pakiety bez klucza są odrzucane. Każda próba kosztuje obliczenia, więc sterownik przyjmuje z internetu najwyżej cztery na sekundę, a sieć domowa ma osobny limit. Kto zalewa panel, może więc utrudnić logowanie z internetu, ale nie z domu. Dodatkową zaporą może być Cloudflare Access przed domeną.
+- Token podaje hub albo zalogowany telefon przez szyfrowaną sesję. Hub go nie zapisuje. Na płytce leży we flashu tak jak hasło Wi-Fi: kto ma płytkę w ręku, może go odczytać. Sam token nie steruje bramą, ale pozwala podstawić pod domeną fałszywą stronę, dlatego po utracie płytki trzeba go unieważnić w Cloudflare.
+- **Cloudflare może podmienić stronę**, a podmieniona strona mogłaby wykraść PIN lub klucz z telefonu. Tego szyfrowanie pakietów nie zatrzyma. To cena za zwykłą przeglądarkę zamiast aplikacji.
+- Panel staje się widoczny dla całego internetu. Pakiety bez klucza są odrzucane, a po pięciu błędnych PIN-ach logowanie z internetu zamyka się na coraz dłużej. Każda próba kosztuje obliczenia, więc sterownik przyjmuje z internetu najwyżej cztery na sekundę, a sieć domowa ma osobny limit. Kto zalewa panel, może więc utrudnić logowanie z internetu, ale nie z domu. Dodatkową zaporą może być Cloudflare Access przed domeną.
 - Z jednego żądania sterownik przyjmuje najwyżej 1536 bajtów treści. Żądania bez końca ustępują miejsca nowym.
 - Protokół jest nieoficjalny. Cloudflare może go zmienić bez zapowiedzi, dlatego brama nie może mieć tunelu jako jedynego sposobu otwarcia.
 

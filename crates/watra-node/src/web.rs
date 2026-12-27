@@ -1,8 +1,11 @@
-//! The web panel: a browser talks to the device directly, without a hub.
+//! Phones and browsers: they talk to the device directly, without a hub.
 //!
-//! HTTP only carries the same sealed packets as the other links, so whoever listens or sends
-//! forged requests gets nothing. The browser holds a key of its own, which the hub made, and
-//! may do less than the hub: read, switch and blink.
+//! HTTP and Bluetooth only carry the same sealed packets as the other links, so whoever listens or
+//! sends forged requests gets nothing. A phone proves once that its owner knows the password, see
+//! [`watra_proto::login`], and leaves a key of its own. That key opens every later session.
+//!
+//! A new device has no password yet. It then takes an empty one, but only on the network that it
+//! makes itself, and lets the phone do nothing else than the first setup.
 //!
 //! There is no clock to compare here, so instead of a growing timestamp the limits are these:
 //! a repeated hello never becomes a session, requests in a session have growing numbers, and
@@ -11,127 +14,275 @@
 
 use alloc::{vec, vec::Vec};
 use watra_proto::{
-    MAX_PACKET, WEB_PROLOGUE,
+    MAX_PACKET, PHONE_PROLOGUE,
     codec::Reader,
-    crypto::Rejected,
+    crypto::{Key, Rejected, device_id},
+    login,
     msg::{self, Op, Status},
     noise::Responder,
     packet,
     session::{Session, session_id},
 };
 
-use crate::{ANSWER_LEN, COMMAND_MS, HELLO_INTERVAL_MS, Node, Platform, respond};
+use crate::{ANSWER_LEN, COMMAND_MS, HELLO_INTERVAL_MS, Node, Platform, config::PHONES, respond};
 
 pub const QUIET_MS: u64 = 10_000;
-/// Browsers at the same time.
+/// Phones at the same time.
 const SESSIONS: usize = 4;
+/// Logins at the same time, and how long one may take.
+const LOGINS: usize = 4;
+const LOGIN_MS: u64 = 10_000;
+/// This many wrong passwords cost nothing. After that each one closes the login for longer.
+const FREE_FAILURES: u32 = 5;
+const FIRST_PAUSE_MS: u64 = 30_000;
+const LONGEST_PAUSE_MS: u64 = 3_600_000;
 
-struct Browser {
+/// Where a phone comes from. Each place has limits of its own, so that strangers on the internet
+/// cannot lock the people at home out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Home = 0,
+    Internet = 1,
+    Bluetooth = 2,
+}
+
+struct Phone {
+    key: Key,
     session: Session,
     newest_request: u64,
     last_rx: u64,
 }
 
 #[derive(Default)]
-pub struct Sessions {
-    active: Vec<Browser>,
-    /// Answered, but the browser has not proven yet that it received the answer.
-    pending: Option<Session>,
-    /// For the home network and for the internet, so that strangers there cannot lock the
-    /// people at home out.
-    next_hello_at: [u64; 2],
+struct Logins {
+    next_at: u64,
+    pending: Vec<(u32, u64, login::Device)>,
+    failures: u32,
+    closed_until: u64,
+}
+
+#[derive(Default)]
+pub struct Phones {
+    active: Vec<Phone>,
+    /// Answered, but the phone has not proven yet that it received the answer.
+    pending: Option<(Key, Session)>,
+    next_hello_at: [u64; 3],
+    logins: [Logins; 3],
+    /// Phones that may set a new device up. They are forgotten when that is done.
+    guests: Vec<Key>,
+}
+
+impl Phones {
+    /// Everybody but this one has to log in again.
+    pub fn keep_only(&mut self, key: Option<Key>) {
+        self.active.retain(|p| Some(p.key) == key);
+        self.pending = None;
+        self.guests.clear();
+    }
+}
+
+/// The number that connects the packets of one login, and the rest.
+fn numbered<const N: usize>(packet: &[u8]) -> Result<(u32, [u8; N]), Rejected> {
+    let mut r = Reader(packet.get(1..).ok_or(Rejected)?);
+    let parts = (r.u32()?, r.array()?);
+    if r.0.is_empty() { Ok(parts) } else { Err(Rejected) }
+}
+
+/// Whether this answer goes only to somebody who proved to be a phone of the owner.
+pub fn is_proof(answer: &[u8]) -> bool {
+    matches!(answer.first(), Some(&(packet::DATA | packet::LOGIN_DONE)))
+}
+
+fn refused(ms: u64) -> Vec<u8> {
+    let mut out = vec![packet::LOGIN_REFUSED];
+    out.extend((ms.div_ceil(1000) as u32).to_le_bytes());
+    out
 }
 
 impl<P: Platform> Node<P> {
-    /// Whether the device should serve the panel at all.
-    pub fn has_web(&self) -> bool {
-        self.config.web.is_some() && self.sleep_at.is_none()
+    /// Nobody has set this device up yet.
+    pub fn is_new(&self) -> bool {
+        self.config.hub.is_none() && self.config.pin.is_none() && self.config.phones.is_empty()
     }
 
-    /// Handles one packet from a browser and returns the answer. None means refused.
-    pub fn receive_web(&mut self, internet: bool, packet: &mut [u8]) -> Option<Vec<u8>> {
-        if !self.has_web() {
+    /// Whether phones may come from there at all.
+    pub fn serves(&self, place: Place) -> bool {
+        self.sleep_at.is_none()
+            && match place {
+                Place::Bluetooth => self.config.bluetooth.is_some(),
+                Place::Internet => self.has_panel(),
+                Place::Home => self.has_panel() || self.is_new(),
+            }
+    }
+
+    pub(crate) fn has_panel(&self) -> bool {
+        self.config.pin.is_some() || !self.config.phones.is_empty()
+    }
+
+    /// Handles one packet from a phone and returns the answer. None means refused.
+    pub fn receive_web(&mut self, place: Place, packet: &mut [u8]) -> Option<Vec<u8>> {
+        if !self.serves(place) {
             return None;
         }
         match packet.first() {
-            Some(&packet::HELLO) => self.web_hello(internet, packet).ok(),
-            Some(&packet::DATA) => self.web_data(packet).ok(),
+            Some(&packet::ASK) => Some([&[packet::ABOUT], &self.id()[..], &[self.is_new() as u8]].concat()),
+            Some(&packet::LOGIN) => self.login(place, packet).ok(),
+            Some(&packet::LOGIN_PROOF) => self.login_proof(place, packet).ok(),
+            Some(&packet::PHONE_HELLO) => self.phone_hello(place, packet).ok(),
+            Some(&packet::DATA) => self.phone_data(packet).ok(),
             _ => None,
         }
     }
 
-    fn web_hello(&mut self, internet: bool, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
-        let browser = self.config.web.ok_or(Rejected)?;
+    fn login(&mut self, place: Place, packet: &[u8]) -> Result<Vec<u8>, Rejected> {
+        let password = match place {
+            Place::Bluetooth => self.config.bluetooth,
+            Place::Home if self.is_new() => Some(login::verifier("")),
+            _ => self.config.pin,
+        }
+        .ok_or(Rejected)?;
+        let (number, point) = numbered(packet)?;
         let now = self.platform.now_ms();
-        let next_at = &mut self.web.next_hello_at[usize::from(internet)];
+        let l = &mut self.phones.logins[place as usize];
+        if now < l.closed_until {
+            return Ok(refused(l.closed_until - now));
+        }
+        // An answer takes a tenth of a second of work.
+        if now < l.next_at {
+            return Err(Rejected);
+        }
+        l.next_at = now + HELLO_INTERVAL_MS;
+        let device = login::Device::answer(&password, &self.platform.random(), &point)?;
+        let mut out = vec![packet::LOGIN_ANSWER];
+        out.extend(number.to_le_bytes());
+        out.extend(device.point());
+        l.pending.retain(|p| p.1 > now && p.0 != number);
+        if l.pending.len() == LOGINS {
+            l.pending.remove(0);
+        }
+        l.pending.push((number, now + LOGIN_MS, device));
+        Ok(out)
+    }
+
+    fn login_proof(&mut self, place: Place, packet: &[u8]) -> Result<Vec<u8>, Rejected> {
+        let (number, proof) = numbered(packet)?;
+        let now = self.platform.now_ms();
+        let l = &mut self.phones.logins[place as usize];
+        if now < l.closed_until {
+            return Ok(refused(l.closed_until - now));
+        }
+        let at = l.pending.iter().position(|p| p.0 == number && p.1 > now).ok_or(Rejected)?;
+        let (_, _, device) = l.pending.remove(at);
+        let Ok((phone, done)) = device.finish(&proof, &self.keys.public) else {
+            l.failures = l.failures.saturating_add(1);
+            let pause = match l.failures.checked_sub(FREE_FAILURES) {
+                None => 0,
+                Some(n) => (FIRST_PAUSE_MS << n.min(10)).min(LONGEST_PAUSE_MS),
+            };
+            l.closed_until = now + pause;
+            return Ok(refused(pause));
+        };
+        l.failures = 0;
+        self.remember(phone);
+        let mut out = vec![packet::LOGIN_DONE];
+        out.extend(number.to_le_bytes());
+        out.extend(done);
+        Ok(out)
+    }
+
+    fn remember(&mut self, phone: Key) {
+        let new = self.is_new();
+        let (list, most) = if new { (&mut self.phones.guests, LOGINS) } else { (&mut self.config.phones, PHONES) };
+        list.retain(|k| *k != phone);
+        if list.len() == most {
+            list.remove(0);
+        }
+        list.push(phone);
+        if !new {
+            self.platform.save(&self.config, false);
+        }
+    }
+
+    fn phone_hello(&mut self, place: Place, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
+        let now = self.platform.now_ms();
+        let next_at = &mut self.phones.next_hello_at[place as usize];
         if now < *next_at {
             return Err(Rejected);
         }
         *next_at = now + HELLO_INTERVAL_MS;
-        let id: [u8; 4] = *packet.get(1..5).and_then(|b| b.first_chunk()).ok_or(Rejected)?;
-        let (responder, _) = Responder::read(&self.keys, &browser, &WEB_PROLOGUE, &mut packet[5..])?;
+        let (head, noise) = packet.split_first_chunk_mut::<9>().ok_or(Rejected)?;
+        let [_, a, b, c, d, who @ ..] = *head;
+        let known = if self.is_new() { &self.phones.guests } else { &self.config.phones };
+        let phone = *known.iter().find(|k| device_id(k) == who).ok_or(Rejected)?;
+        let (responder, _) = Responder::read(&self.keys, &phone, &PHONE_PROLOGUE, noise)?;
         let mut out = vec![0; ANSWER_LEN];
         out[0] = packet::ANSWER;
-        out[1..5].copy_from_slice(&id);
+        out[1..5].copy_from_slice(&[a, b, c, d]);
         let (keys, _) = responder.answer(self.platform.random(), &[], &mut out[5..])?;
-        self.web.pending = Some(Session::new(u32::from_le_bytes(id), keys));
+        self.phones.pending = Some((phone, Session::new(u32::from_le_bytes([a, b, c, d]), keys)));
         Ok(out)
     }
 
-    fn web_data(&mut self, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
+    fn phone_data(&mut self, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
         let now = self.platform.now_ms();
         let id = session_id(packet).ok_or(Rejected)?;
-        self.web.active.retain(|b| now - b.last_rx < QUIET_MS);
-        let plain = match &mut self.web.pending {
-            Some(s) if s.id == id => {
+        let phones = &mut self.phones;
+        phones.active.retain(|p| now - p.last_rx < QUIET_MS);
+        let plain = match &mut phones.pending {
+            Some((_, s)) if s.id == id => {
                 let plain = s.open(packet)?;
                 // A second session with the same number would never be found.
-                self.web.active.retain(|b| b.session.id != id);
-                if self.web.active.len() == SESSIONS {
-                    self.web.active.remove(0);
+                phones.active.retain(|p| p.session.id != id);
+                if phones.active.len() == SESSIONS {
+                    phones.active.remove(0);
                 }
-                let session = self.web.pending.take().ok_or(Rejected)?;
-                self.web.active.push(Browser { session, newest_request: 0, last_rx: now });
+                let (key, session) = phones.pending.take().ok_or(Rejected)?;
+                phones.active.push(Phone { key, session, newest_request: 0, last_rx: now });
                 plain
             }
-            _ => self.web.active.iter_mut().find(|b| b.session.id == id).ok_or(Rejected)?.session.open(packet)?,
+            _ => phones.active.iter_mut().find(|p| p.session.id == id).ok_or(Rejected)?.session.open(packet)?,
         };
-        let at = self.web.active.iter().position(|b| b.session.id == id).ok_or(Rejected)?;
+        let at = phones.active.iter().position(|p| p.session.id == id).ok_or(Rejected)?;
         // The most recently used one is the last to go.
-        let mut browser = self.web.active.remove(at);
-        browser.last_rx = now;
+        let mut phone = phones.active.remove(at);
+        phone.last_rx = now;
         // An open panel keeps a saving device awake: its owner is looking at it.
         self.awake_until = self.awake_until.max(now + COMMAND_MS);
 
-        let answer = self.web_request(&mut browser, plain);
+        let answer = self.phone_request(&mut phone, plain);
         let mut out = vec![0; MAX_PACKET];
-        let sealed = answer.and_then(|a| browser.session.seal(&a, &mut out));
-        self.web.active.push(browser);
+        let sealed = answer.and_then(|a| phone.session.seal(&a, &mut out));
+        self.phones.active.push(phone);
         out.truncate(sealed?);
         Ok(out)
     }
 
-    fn web_request(&mut self, browser: &mut Browser, plain: &[u8]) -> Result<Vec<u8>, Rejected> {
+    fn phone_request(&mut self, phone: &mut Phone, plain: &[u8]) -> Result<Vec<u8>, Rejected> {
         let mut r = Reader(plain);
         if r.u8()? != msg::REQ {
             return Err(Rejected);
         }
         let (id, op) = (r.u64()?, r.u8()?);
         Ok(respond(id, |w| {
-            if id <= browser.newest_request {
+            if id <= phone.newest_request {
                 return Status::Stale;
             }
-            browser.newest_request = id;
-            // Settings stay with the hub. That includes power saving, which would end the panel.
+            phone.newest_request = id;
             let allowed = match Op::from_u8(op) {
-                Some(Op::Info | Op::State | Op::Identify) => true,
+                None => false,
+                Some(Op::Info | Op::State | Op::Net | Op::Identify | Op::WifiScan) => true,
+                Some(op) if self.is_new() => op == Op::Setup,
+                // These only make sense for a hub, or would lock the owner out: a device asleep, or
+                // without a network, or without a PIN.
+                Some(Op::Setup | Op::Refresh | Op::Unpair | Op::WifiClear) => false,
                 Some(Op::Set) => r.0.first() != Some(&msg::POWER_SAVE),
-                _ => false,
+                Some(Op::Pin) => r.0.first() != Some(&0),
+                Some(_) => true,
             };
             if !allowed {
                 return Status::Unsupported;
             }
-            self.execute(op, &mut r, w).unwrap_or(Status::BadRequest)
+            self.execute(op, Some(phone.key), &mut r, w).unwrap_or(Status::BadRequest)
         }))
     }
 }

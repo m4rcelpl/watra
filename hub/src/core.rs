@@ -36,6 +36,8 @@ const LINK_TIMEOUT: Duration = Duration::from_millis(6500);
 const RENEW: Duration = Duration::from_secs(30 * 60);
 const RETRY: Duration = Duration::from_millis(400);
 const ATTEMPTS: u32 = 12;
+/// A Watra device answers on the cable at once, and starts in two seconds.
+const SILENT: Duration = Duration::from_secs(5);
 const HISTORY_STEP_MS: u64 = 5_000;
 const HISTORY_MS: u64 = 3_600_000;
 /// A sleeping device may come back this much too early or too late: its clock is not exact, and
@@ -77,6 +79,10 @@ struct Port {
     tx: SyncSender<Vec<u8>>,
     info: Option<PairInfo>,
     asked: Option<Instant>,
+    /// When a Watra device was last heard here, or had no time yet to say anything.
+    heard: Instant,
+    /// Nobody answers: an ESP without our firmware.
+    silent: bool,
 }
 
 struct Handshake {
@@ -127,6 +133,12 @@ struct Network {
     detail: String,
     /// Whether the device serves its own web panel. None for firmware that cannot.
     web: Option<bool>,
+    /// Whether phones may use Bluetooth. None for firmware that cannot let them.
+    bluetooth: Option<bool>,
+    /// The device tries a new network, and keeps it only if it works.
+    trying: bool,
+    /// The last one that did not work, and why.
+    failed: (String, String),
     /// The way to that panel from the internet: state, domain, and what went wrong.
     tunnel: Option<(u8, String, String)>,
 }
@@ -159,6 +171,8 @@ struct Inner {
     store: Store,
     devices: Vec<Device>,
     ports: Vec<Port>,
+    /// Names of ports that belong to espflash now.
+    flashing: Vec<String>,
     next_port: u64,
     udp: Option<UdpSocket>,
     ble: Option<Sender<BleCommand>>,
@@ -211,19 +225,6 @@ fn unbase64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Without padding, for links.
-fn base64url(data: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for three in data.chunks(3) {
-        let word = three.iter().fold(0u32, |w, b| w << 8 | u32::from(*b)) << (8 * (3 - three.len()));
-        for i in 0..=three.len() {
-            out.push(LETTERS[(word >> (18 - 6 * i) & 63) as usize].into());
-        }
-    }
-    out
-}
-
 fn older(t: Option<Instant>, d: Duration) -> bool {
     t.is_none_or(|t| t.elapsed() >= d)
 }
@@ -237,6 +238,7 @@ impl Hub {
                 store,
                 devices,
                 ports: Vec::new(),
+                flashing: Vec::new(),
                 next_port: 0,
                 udp: None,
                 ble: None,
@@ -288,7 +290,16 @@ impl Hub {
     pub fn port_opened(&self, name: &str, tx: SyncSender<Vec<u8>>) -> u64 {
         self.update(|i| {
             i.next_port += 1;
-            i.ports.push(Port { id: i.next_port, name: name.into(), tx, info: None, asked: None });
+            let heard = Instant::now();
+            i.ports.push(Port {
+                id: i.next_port,
+                name: name.into(),
+                tx,
+                info: None,
+                asked: None,
+                heard,
+                silent: false,
+            });
             i.next_port
         })
     }
@@ -388,10 +399,7 @@ impl Hub {
     }
 
     pub fn rename(&self, device: &str, name: &str) -> Result<(), String> {
-        let mut args = vec![0; 64];
-        let len = Writer::new(&mut args).bytes(name.as_bytes()).finish().map_err(|_| "bad_request")?;
-        args.truncate(len);
-        self.request(device, Op::Rename, args)?;
+        self.texts(device, Op::Rename, &[name])?;
         self.update(|i| {
             if let Some(d) = i.device_mut(device) {
                 d.saved.name = name.into();
@@ -400,24 +408,16 @@ impl Hub {
         })
     }
 
-    /// Turns the web panel of a device on with a new key, or off. The key is returned once and
-    /// not kept: it opens the panel to anybody who has it.
-    pub fn web(&self, device: &str, on: bool) -> Result<Json, String> {
-        if !on {
-            self.request(device, Op::WebKey, Vec::new())?;
-            return Ok(map! { "ok": true });
+    /// A request whose arguments are texts.
+    pub fn texts(&self, device: &str, op: Op, texts: &[&str]) -> Result<(), String> {
+        let mut args = vec![0; 256];
+        let mut w = Writer::new(&mut args);
+        for t in texts {
+            w.bytes(t.as_bytes());
         }
-        let browser = Keypair::from_secret(random());
-        self.request(device, Op::WebKey, browser.public.to_vec())?;
-        let inner = self.lock();
-        let d = inner.device(device).ok_or("unknown_device")?;
-        let ip = d.net.as_ref().map(|n| n.ip).filter(|ip| *ip != [0; 4]);
-        Ok(map! {
-            "name": format!("watra-{}.local", hex(&d.id)),
-            "ip": ip.map(|ip| Ipv4Addr::from(ip).to_string()),
-            "domain": d.net.as_ref().and_then(|n| n.tunnel.as_ref()).map(|t| t.1.as_str()).filter(|d| !d.is_empty()),
-            "key": base64url(&[browser.secret, d.saved.public].concat()),
-        })
+        let len = w.finish().map_err(|_| "bad_request")?;
+        args.truncate(len);
+        self.request(device, op, args).map(|_| ())
     }
 
     /// Lets the web panel of a device out to the internet through Cloudflare Tunnel, or with an
@@ -463,18 +463,83 @@ impl Hub {
         Err("timeout".into())
     }
 
+    pub fn is_flashing(&self, name: &str) -> bool {
+        self.lock().flashing.iter().any(|n| n == name)
+    }
+
+    /// Takes a port away from the hub, so that another program can use it. Returns its name.
+    pub fn lend_port(&self, port: u64) -> Result<String, String> {
+        let name = self.update(|i| {
+            let p = i.ports.iter().find(|p| p.id == port).ok_or("unknown_port")?;
+            i.flashing.push(p.name.clone());
+            Ok::<_, String>(p.name.clone())
+        })?;
+        for _ in 0..30 {
+            if !self.lock().ports.iter().any(|p| p.id == port) {
+                return Ok(name);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.take_port_back(&name);
+        Err("busy".into())
+    }
+
+    pub fn take_port_back(&self, name: &str) {
+        self.update(|i| i.flashing.retain(|n| n != name));
+    }
+
+    /// Waits until a Watra device answers on the port with this name.
+    pub fn answers(&self, name: &str, timeout: Duration) -> Option<(u64, PairInfo)> {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            let found = self.lock().ports.iter().find(|p| p.name == name).and_then(|p| Some((p.id, p.info?)));
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+
+    /// Lets a device try a network and waits for the result: None, or why it did not work.
+    pub fn try_wifi(&self, device: &str, ssid: &str, password: &str) -> Result<Option<String>, String> {
+        self.texts(device, Op::WifiSet, &[ssid, password])?;
+        for _ in 0..80 {
+            std::thread::sleep(Duration::from_millis(500));
+            let inner = self.lock();
+            let net = inner.device(device).ok_or("unknown_device")?.net.as_ref();
+            match net {
+                Some(n) if !n.trying && n.failed.0 == ssid => return Ok(Some(n.failed.1.clone())),
+                Some(n) if !n.trying && n.ssid == ssid && n.state == NetState::Online as u8 => return Ok(None),
+                _ => (),
+            }
+        }
+        Err("timeout".into())
+    }
+
     /// Erases a device on the cable that belongs to another hub.
     pub fn factory_reset(&self, port: u64) -> Result<(), String> {
         self.update(|i| {
             let p = i.ports.iter_mut().find(|p| p.id == port).ok_or("unknown_port")?;
-            p.info = None;
+            (p.info, p.heard) = (None, Instant::now());
             p.tx.try_send([&[packet::FACTORY_RESET], packet::RESET_MAGIC].concat()).map_err(|_| "busy".into())
         })
     }
 
-    /// Removes a device. Its own copy of the keys is erased too, if it can be reached.
+    /// Removes a device. It forgets this hub too, if it can be reached.
     pub fn forget(&self, device: &str) -> Result<bool, String> {
         let erased = self.request(device, Op::Unpair, Vec::new()).is_ok();
+        self.remove(device)?;
+        Ok(erased)
+    }
+
+    /// Restores the factory settings. The device then has a new identity, so it is gone from here.
+    pub fn reset(&self, device: &str) -> Result<(), String> {
+        self.request(device, Op::Reset, Vec::new())?;
+        self.remove(device)
+    }
+
+    fn remove(&self, device: &str) -> Result<(), String> {
         self.update(|i| {
             let d = i.device(device).ok_or("unknown_device")?;
             let id = d.id;
@@ -483,11 +548,10 @@ impl Hub {
             }
             i.devices.retain(|d| d.id != id);
             for p in &mut i.ports {
-                p.info = None;
+                (p.info, p.heard) = (None, Instant::now());
             }
             i.save()
-        })?;
-        Ok(erased)
+        })
     }
 }
 
@@ -546,7 +610,7 @@ impl Inner {
                 let Path::Usb(id) = from else { return Err(Rejected) };
                 let info = PairInfo::decode(&packet[1..])?;
                 if let Some(p) = self.ports.iter_mut().find(|p| p.id == id) {
-                    p.info = Some(info);
+                    (p.info, p.heard, p.silent) = (Some(info), Instant::now(), false);
                 }
                 self.version += 1;
             }
@@ -559,7 +623,7 @@ impl Inner {
                     if let Path::Usb(id) = from
                         && let Some(p) = self.ports.iter_mut().find(|p| p.id == id)
                     {
-                        (p.asked, p.info) = (None, None);
+                        (p.asked, p.info, p.heard) = (None, None, Instant::now());
                     }
                 }
             }
@@ -576,6 +640,11 @@ impl Inner {
             if older(p.asked, Duration::from_secs(pause)) {
                 p.asked = Some(Instant::now());
                 let _ = p.tx.try_send(vec![packet::PAIR_QUERY]);
+            }
+            let silent = p.info.is_none() && p.heard.elapsed() > SILENT;
+            if p.silent != silent {
+                p.silent = silent;
+                self.version += 1;
             }
             if let Some(info) = p.info.filter(|i| i.paired) {
                 attach.push((info.public, Path::Usb(p.id)));
@@ -599,13 +668,20 @@ impl Inner {
             .ports
             .iter()
             .filter_map(|p| {
+                if p.silent {
+                    return Some(map! { "port": p.id, "name": p.name.as_str(), "firmware": false });
+                }
                 let info = p.info?;
                 // Paired with us: it is on the list of devices already.
                 if info.paired && self.devices.iter().any(|d| d.saved.public == info.public) {
                     return None;
                 }
-                Some(map! { "port": p.id, "name": p.name.as_str(), "id": hex(&device_id(&info.public)), "paired": info.paired })
+                Some(map! {
+                    "port": p.id, "name": p.name.as_str(), "id": hex(&device_id(&info.public)),
+                    "firmware": true, "paired": info.paired, "new": info.new,
+                })
             })
+            .chain(self.flashing.iter().map(|name| map! { "name": name.as_str(), "flashing": true }))
             .collect();
         map! {
             "now": unix_ms(),
@@ -884,7 +960,7 @@ impl Device {
                 self.scan = Some(list.into());
             }
             msg::NET => {
-                let net = Network {
+                let mut net = Network {
                     state: r.u8()?,
                     ip: r.array()?,
                     ssid: r.str()?.into(),
@@ -894,7 +970,14 @@ impl Device {
                         Ok(state) => Some((state, r.str()?.into(), r.str()?.into())),
                         Err(_) => None,
                     },
+                    bluetooth: None,
+                    trying: false,
+                    failed: Default::default(),
                 };
+                if let Ok(on) = r.u8() {
+                    (net.bluetooth, net.trying) = (Some(on != 0), r.u8()? != 0);
+                    net.failed = (r.str()?.into(), r.str()?.into());
+                }
                 let wifi = &mut self.links[Link::Wifi as usize];
                 if net.ip != [0; 4] && wifi.session.is_none() {
                     self.saved.ip = Some(net.ip);
@@ -988,6 +1071,9 @@ impl Device {
                 "ssid": n.ssid.as_str(),
                 "detail": n.detail.as_str(),
                 "web": n.web,
+                "bluetooth": n.bluetooth,
+                "trying": n.trying,
+                "failed": map! { "ssid": n.failed.0.as_str(), "detail": n.failed.1.as_str() },
                 "tunnel": n.tunnel.as_ref().map(|(state, domain, detail)| map! {
                     "state": *state,
                     "domain": domain.as_str(),

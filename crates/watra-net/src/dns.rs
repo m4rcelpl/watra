@@ -7,8 +7,8 @@ use crate::Ip;
 use crate::wire::be16;
 
 pub const PORT: u16 = 53;
-const A: u16 = 1;
-const IN: u16 = 1;
+pub const A: u16 = 1;
+pub const IN: u16 = 1;
 
 pub fn query(id: u16, name: &str) -> Vec<u8> {
     let mut m = Vec::new();
@@ -44,7 +44,7 @@ pub fn answer(m: &[u8], question: &[u8]) -> Option<Ip> {
     None
 }
 
-fn name_end(m: &[u8], mut at: usize) -> Option<usize> {
+pub fn name_end(m: &[u8], mut at: usize) -> Option<usize> {
     loop {
         match *m.get(at)? {
             0 => return Some(at + 1),

@@ -9,8 +9,12 @@
 
 ## Dostęp bez huba
 
-- [x] Panel WWW na sterowniku w sieci domowej: własny TCP, HTTP i mDNS, sesja Noise w przeglądarce, link z kodem QR
+- [x] Panel WWW na sterowniku w sieci domowej: własny TCP, HTTP i mDNS, sesja Noise w przeglądarce
 - [x] Dostęp z internetu przez Cloudflare Tunnel, zobacz [docs/tunnel.md](docs/tunnel.md)
+- [x] Aktywacja: wgrywanie z panelu na komputerze, własna sieć nowego sterownika ze stroną konfiguracji, zapis dopiero po sprawdzeniu sieci
+- [x] PIN zamiast linku z kluczem, osobne hasło Bluetooth, wszystkie ustawienia i reset w panelu sterownika
+- [ ] **Następny krok:** dodawanie sterownika do huba przez sieć, bez kabla, lżejszym protokołem niż HTTP, ale nadal szyfrowanym. Sesja po UDP już jest, brakuje parowania za zgodą kogoś, kto zna PIN
+- [ ] Bluetooth z iPhone'a: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja
 - [ ] Impuls na wyjściu (włącz na pół sekundy), potrzebny do bramy
 
 ## Do sprawdzenia na sprzęcie
@@ -18,6 +22,11 @@
 - [x] Połączenie Wi-Fi z prawdziwą siecią i sterowanie bez kabla.
 - [x] Usypianie: budzenie co 5 minut i raport osobno przez USB, Wi-Fi i Bluetooth.
 - [x] Panel sterownika w Chrome na macOS: po adresie IP, sterowanie i 50 pobrań bez błędu przy włączonym Bluetooth.
+- [x] Aktywacja pustej płytki z panelu huba (13 s), błędne hasło sieci, PIN i blokada zgadywania przez Wi-Fi, reset z huba.
+- [x] Sterowanie przez Bluetooth z Chrome na macOS.
+- [ ] Pierwsza konfiguracja telefonem w sieci `Watra-xxxxxxxx`: czy strona otwiera się sama na Androidzie i iPhonie i czy telefon wytrzymuje zmianę kanału.
+- [ ] Reset przytrzymaniem BOOT.
+- [ ] Bluetooth z telefonu z Androidem, razem z podłączonym hubem.
 - [ ] Panel na prawdziwym telefonie, po nazwie `.local`.
 - [x] Tunel z płytki: panel w Chrome przez internet, pięć restartów, 40 pobrań naraz z fałszywymi pakietami.
 - [ ] Tunel z własną domeną, telefon przez LTE, doba ciągłej pracy, restart routera.

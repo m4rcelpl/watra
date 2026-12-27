@@ -9,6 +9,7 @@
 
 use crate::{
     core::{Hub, unix_ms},
+    flash,
     json::Json,
     map,
     store::{hex, unhex},
@@ -49,6 +50,8 @@ pub struct Server {
     pub hub: Arc<Hub>,
     pub key: Key,
     pub port: u16,
+    /// Where our firmware is built.
+    pub firmware: PathBuf,
     /// Reads the front end from here instead of the built-in copy, for work on it.
     pub web: Option<PathBuf>,
 }
@@ -248,7 +251,7 @@ impl Server {
             Err(code) => {
                 let status = match code.as_str() {
                     "not_found" | "unknown_device" | "unknown_port" => "404 Not Found",
-                    "bad_request" | "unsupported" | "wrong_token" => "400 Bad Request",
+                    "bad_request" | "unsupported" | "wrong_token" | "no_tool" | "no_firmware" => "400 Bad Request",
                     "offline" | "asleep" | "timeout" | "busy" => "503 Service Unavailable",
                     _ => "500 Internal Server Error",
                 };
@@ -283,6 +286,17 @@ impl Server {
                 self.hub.factory_reset(body.get("port").int().ok_or_else(bad)?)?;
                 return Ok(done);
             }
+            ["", "api", "flash"] => {
+                let text = |name: &str| body.get(name).str().unwrap_or_default();
+                let settings = flash::Settings {
+                    name: text("name").trim(),
+                    ssid: text("ssid"),
+                    password: text("password"),
+                    pin: text("pin"),
+                    bluetooth: text("bluetooth"),
+                };
+                return flash::run(&self.hub, body.get("port").int().ok_or_else(bad)?, &self.firmware, &settings);
+            }
             ["", "api", "devices", id, what] => (id, what),
             _ => return Err("not_found".into()),
         };
@@ -306,6 +320,18 @@ impl Server {
                 w.bytes(ssid.ok_or_else(bad)?.as_bytes()).bytes(password.ok_or_else(bad)?.as_bytes());
                 Op::WifiSet
             }
+            "pin" => {
+                w.bytes(body.get("pin").str().ok_or_else(bad)?.as_bytes());
+                Op::Pin
+            }
+            "bluetooth" => {
+                w.bytes(body.get("password").str().ok_or_else(bad)?.as_bytes());
+                Op::Bluetooth
+            }
+            "reset" => {
+                self.hub.reset(id)?;
+                return Ok(done);
+            }
             "wifi-scan" => {
                 self.hub.clear_scan(id);
                 Op::WifiScan
@@ -313,7 +339,6 @@ impl Server {
             "wifi-clear" => Op::WifiClear,
             "identify" => Op::Identify,
             "reboot" => Op::Reboot,
-            "web" => return self.hub.web(id, body.get("on") == &Json::Bool(true)),
             "tunnel" => {
                 let (domain, token) = (body.get("domain").str(), body.get("token").str());
                 self.hub.tunnel(id, domain.ok_or_else(bad)?, token.ok_or_else(bad)?)?;
@@ -340,7 +365,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("watra-http-{}-{n}", std::process::id()));
         let hub = Hub::new(Store::open(&dir).unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        Server { hub: Arc::new(hub), key: [7; 32], port: 1, web: None }
+        Server { hub: Arc::new(hub), key: [7; 32], port: 1, firmware: PathBuf::new(), web: None }
     }
 
     fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {

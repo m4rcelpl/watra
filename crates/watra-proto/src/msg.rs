@@ -18,6 +18,7 @@ pub const STATE: u8 = 5;
 /// `[SCAN][count u8]([rssi i8][secured u8][ssid])*`
 pub const SCAN: u8 = 6;
 /// `[NET][NetState u8][ip 4][ssid][detail][web panel on u8][TunnelState u8][domain][detail of the tunnel]`
+/// `[Bluetooth for phones on u8][trying a network u8][network that did not work][why]`
 pub const NET: u8 = 7;
 /// `[SLEEP][seconds u32]`: the device turns its radios off now and is back after this time.
 pub const SLEEP: u8 = 8;
@@ -36,28 +37,48 @@ pub enum Op {
     Rename = 5,
     /// Starts a scan. The result comes later as SCAN.
     WifiScan = 6,
-    /// `[ssid][password]`
+    /// `[ssid][password]`: tries this network. The settings change only when it works, and until
+    /// then NET says that the device is trying.
     WifiSet = 7,
     WifiClear = 8,
     Reboot = 9,
-    /// Forgets the hub and erases all settings.
+    /// Forgets the hub. A device that has a PIN keeps working alone, any other one starts anew.
     Unpair = 10,
-    /// `[public key 32]`: the only key that opens the web panel of the device. Empty turns the
-    /// panel off.
-    WebKey = 11,
-    /// Answers with `[count u8]([entity u8][value i32])*`, for a browser that gets no pushes.
+    /// Answers with `[count u8]([entity u8][value i32])*`, for a phone that gets no pushes.
     State = 12,
     /// `[domain][account][secret][tunnel id 16]`: also serves the web panel through Cloudflare
     /// Tunnel. Without arguments it stops and forgets the secret.
     Tunnel = 13,
+    /// `[PIN]`: opens the web panel. All phones have to log in again. Empty turns the panel off.
+    Pin = 14,
+    /// `[password]`: phones may connect over Bluetooth. Empty turns that off.
+    Bluetooth = 15,
+    /// Answers with the content of NET, and then with that of SCAN if there is one.
+    Net = 16,
+    /// `[name][ssid][password][PIN][Bluetooth password or empty]`: everything that a new device
+    /// needs. Kept only when the network works.
+    Setup = 17,
+    /// Erases every setting and restarts.
+    Reset = 18,
+}
+
+/// Whether this may protect a device: not short, and not the first thing that everybody tries.
+pub fn is_good_password(p: &str) -> bool {
+    let steps = || p.bytes().zip(p.bytes().skip(1)).map(|(a, b)| b.wrapping_sub(a));
+    let first = steps().next().unwrap_or(0);
+    let pattern = matches!(first, 0 | 1 | 0xff) && steps().all(|s| s == first);
+    p.chars().count() >= 6 && p.len() <= 64 && !pattern
 }
 
 impl Op {
     pub fn from_u8(v: u8) -> Option<Self> {
         use Op::*;
-        [Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, WebKey, State, Tunnel]
-            .into_iter()
-            .find(|op| *op as u8 == v)
+        [
+            Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
+            Bluetooth, Net, Setup, Reset,
+        ]
+        .into_iter()
+        .find(|op| *op as u8 == v)
     }
 }
 
@@ -195,6 +216,16 @@ mod tests {
         assert_eq!(got, e);
         for i in 0..n {
             assert!(decode_info(&buf[..i], |_| ()).is_err());
+        }
+    }
+
+    #[test]
+    fn obvious_passwords_are_refused() {
+        for bad in ["", "12345", "123456", "654321", "000000", "aaaaaaaa", "abcdef"] {
+            assert!(!is_good_password(bad), "{bad}");
+        }
+        for good in ["123457", "284617", "brama7", "zażółć"] {
+            assert!(is_good_password(good), "{good}");
         }
     }
 

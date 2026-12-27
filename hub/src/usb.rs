@@ -5,18 +5,19 @@ use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::Path as FsPath,
     process::{Command, Stdio},
     sync::{Arc, Mutex, mpsc::sync_channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use watra_proto::cobs;
 
 /// Vendor and product of the built-in USB serial device of the ESP32 family.
 const VENDOR: u32 = 0x303a;
 const PRODUCT: u32 = 0x1001;
+const O_NONBLOCK: i32 = if cfg!(target_os = "macos") { 0x4 } else { 0x800 };
 
 /// Watches for devices forever.
 pub fn run(hub: Arc<Hub>) {
@@ -30,7 +31,7 @@ pub fn run(hub: Arc<Hub>) {
             ours = now.iter().filter(|n| is_espressif(n)).cloned().collect();
             names = now;
         }
-        for name in &ours {
+        for name in ours.iter().filter(|n| !hub.is_flashing(n)) {
             let mut set = open.lock().unwrap_or_else(|e| e.into_inner());
             if set.insert(name.clone()) {
                 let (hub, open, name) = (hub.clone(), open.clone(), name.clone());
@@ -93,16 +94,43 @@ fn serial(hub: &Hub, name: &str) -> io::Result<()> {
     let file = OpenOptions::new().read(true).write(true).open(&path)?;
     // The settings stay as long as the port is open, and it is open already.
     let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
-    let raw =
-        Command::new("stty").args([flag, &path, "raw", "-echo", "clocal", "-hupcl"]).stderr(Stdio::null()).status()?;
+    let raw = Command::new("stty")
+        .args([flag, &path, "raw", "-echo", "clocal", "-hupcl", "min", "0", "time", "5"])
+        .stderr(Stdio::null())
+        .status()?;
     if !raw.success() {
         return Err(io::Error::other("stty failed"));
     }
     let writer: File = file.try_clone()?;
+    // Closing waits until the device has read everything, and one without our firmware never does.
+    // This handle is closed last, and it does not wait.
+    let _last = OpenOptions::new().read(true).write(true).custom_flags(O_NONBLOCK).open(&path)?;
     println!("[usb] {name} open");
-    pump(hub, name, file, writer);
+    pump(hub, name, Port { file, hub, name }, writer);
     println!("[usb] {name} closed");
     Ok(())
+}
+
+/// Ends when the device is gone, or when somebody else needs the port.
+struct Port<'a> {
+    file: File,
+    hub: &'a Hub,
+    name: &'a str,
+}
+
+impl Read for Port<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while !self.hub.is_flashing(self.name) {
+            let start = Instant::now();
+            let n = self.file.read(buf)?;
+            // With the settings above, nothing after half a second means silence, and nothing at
+            // once means that the device is gone.
+            if n > 0 || start.elapsed() < Duration::from_millis(100) {
+                return Ok(n);
+            }
+        }
+        Ok(0)
+    }
 }
 
 /// Connects to a simulated device: the same frames over a Unix socket.

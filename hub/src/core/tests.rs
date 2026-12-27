@@ -108,6 +108,17 @@ impl Rig {
     }
 }
 
+fn base64(data: &[u8]) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digit = |bits: u32, n: usize| DIGITS[(bits >> (18 - 6 * n) & 63) as usize] as char;
+    data.chunks(3)
+        .flat_map(|c| {
+            let bits = c.iter().chain(&[0; 2]).take(3).fold(0, |bits, b| bits << 8 | u32::from(*b));
+            (0..=c.len()).map(move |n| digit(bits, n))
+        })
+        .collect()
+}
+
 impl Drop for Rig {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -223,34 +234,63 @@ fn pairs_names_and_forgets() {
 }
 
 #[test]
-fn makes_and_revokes_the_key_of_the_panel() {
-    let r = Rig::new("panel");
+fn sets_the_pin_and_the_network_and_resets() {
+    let r = Rig::new("settings");
     r.pair();
-    let web = |r: &Rig| r.state().get("devices").list()[0].get("net").get("web") == &Json::Bool(true);
-    let first = r.hub.web(&r.id(), true).unwrap();
-    r.until("panel on", web);
-    assert!(r.node.lock().unwrap().has_web());
-    let second = r.hub.web(&r.id(), true).unwrap();
-    let key = |j: &Json| j.get("key").str().unwrap().to_string();
-    assert_eq!((key(&first).len(), key(&first) == key(&second)), (86, false));
-    r.hub.web(&r.id(), false).unwrap();
-    r.until("panel off", |r| !web(r));
-    assert!(!r.node.lock().unwrap().has_web());
+    let id = r.id();
+    let net = |r: &Rig, key: &str| r.state().get("devices").list()[0].get("net").get(key) == &Json::Bool(true);
+    assert_eq!(r.hub.texts(&id, Op::Pin, &["123456"]), Err("bad_request".into()));
+    r.hub.texts(&id, Op::Pin, &["garaz7"]).unwrap();
+    r.hub.texts(&id, Op::Bluetooth, &["inne-haslo"]).unwrap();
+    r.until("panel and bluetooth on", |r| net(r, "web") && net(r, "bluetooth"));
+    r.hub.texts(&id, Op::Pin, &[""]).unwrap();
+    r.until("panel off", |r| !net(r, "web"));
+
+    let saved = |r: &Rig| r.node.lock().unwrap().platform.saved.clone().unwrap().wifi.map(|w| w.ssid);
+    assert_eq!(r.hub.try_wifi(&id, "Dom", "dobre-haslo"), Ok(None));
+    assert_eq!(saved(&r).as_deref(), Some("Dom"));
+    assert_eq!(r.hub.try_wifi(&id, watra_sim::NETWORK, "zle-haslo"), Ok(Some("AuthenticationExpired".into())));
+    assert_eq!(saved(&r).as_deref(), Some("Dom"), "a network that does not work changes nothing");
+
+    r.hub.reset(&id).unwrap();
+    assert!(r.hub.lock().store.devices().unwrap().is_empty());
+    let fresh = r.node.lock().unwrap().platform.saved.clone().unwrap();
+    assert!(fresh.hub.is_none() && fresh.wifi.is_none());
 }
 
 #[test]
-fn base64_of_links() {
-    for (data, text) in [(&b""[..], ""), (b"f", "Zg"), (b"fo", "Zm8"), (b"foo", "Zm9v"), (b"\xfb\xff", "-_8")] {
-        assert_eq!(base64url(data), text);
-    }
+fn sees_a_board_without_our_firmware_and_lends_its_port() {
+    let dir = std::env::temp_dir().join(format!("watra-core-silent-{}", std::process::id()));
+    let hub = Arc::new(Hub::new(Store::open(&dir).unwrap()).unwrap());
+    let (tx, _rx) = sync_channel(64);
+    let port = hub.port_opened("silent", tx);
+    let found = |hub: &Hub| Json::parse(&hub.wait(0, Duration::ZERO).unwrap().1).unwrap().get("found").list().to_vec();
+    hub.tick();
+    assert!(found(&hub).is_empty(), "it may still be starting");
+    hub.lock().ports[0].heard -= SILENT;
+    hub.tick();
+    assert_eq!(found(&hub)[0].get("firmware"), &Json::Bool(false));
+
+    let h = hub.clone();
+    thread::spawn(move || {
+        while !h.is_flashing("silent") {
+            thread::sleep(Duration::from_millis(5));
+        }
+        h.port_closed(port);
+    });
+    assert_eq!(hub.lend_port(port), Ok("silent".into()));
+    assert_eq!(found(&hub)[0].get("flashing"), &Json::Bool(true));
+    hub.take_port_back("silent");
+    assert!(found(&hub).is_empty());
+    assert_eq!(hub.lend_port(port), Err("unknown_port".into()));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn hands_the_token_of_a_tunnel_over() {
     let r = Rig::new("tunnel");
     r.pair();
-    let base64 = |data: &[u8]| base64url(data).replace('-', "+").replace('_', "/");
-    let secret = base64(&[0xfb; 32]);
+    let secret = "+/v7".repeat(10) + "+/s";
     let id = "0a0b0c0d-0102-0304-0506-0708090a0b0c";
     let token = base64(format!(r#"{{"a":"00ff","t":"{id}","s":"{secret}="}}"#).as_bytes());
     let command = format!("sudo cloudflared service install {token}==");
@@ -267,7 +307,6 @@ fn hands_the_token_of_a_tunnel_over() {
     r.until("domain known", |r| domain(r).as_deref() == Some("gate.example.com"));
     let state = r.state().to_string();
     assert!(!state.contains(&secret) && !state.contains("00ff"), "the hub shows no secrets");
-    assert_eq!(r.hub.web(&r.id(), true).unwrap().get("domain").str(), Some("gate.example.com"));
     r.hub.tunnel(&r.id(), "", "").unwrap();
     assert!(r.node.lock().unwrap().platform.tunnel.0.is_none());
 }

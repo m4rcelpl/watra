@@ -28,12 +28,15 @@ impl Rig {
     fn connected() -> Self {
         let mut r = Self::new();
         r.feed(0, &[4, 0x3e, 19, 1, 0, 0x40, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0]);
-        assert!(r.p.is_connected());
+        assert!(r.p.is_connected(0x40));
+        // Others may come too.
+        assert_eq!(r.sent.pop().unwrap(), [1, 0x0a, 0x20, 1, 1]);
         r
     }
     fn feed(&mut self, now: u64, x: &[u8]) {
-        self.p
-            .receive(now, x, &mut |x: &[u8]| self.sent.push(x.to_vec()), &mut |x: &[u8]| self.written.push(x.to_vec()));
+        self.p.receive(now, x, &mut |x: &[u8]| self.sent.push(x.to_vec()), &mut |_, x: &[u8]| {
+            self.written.push(x.to_vec())
+        });
     }
     fn acl(&mut self, flags: u16, data: &[u8]) {
         let mut p = vec![2];
@@ -88,17 +91,17 @@ fn discovery_like_a_real_central() {
 #[test]
 fn pipe_with_flow_control_and_reassembly() {
     let mut r = Rig::connected();
-    assert_eq!(r.p.piece_len(), None);
+    assert_eq!(r.p.piece_len(0x40), None);
     r.att(&[2, 247, 0]);
     assert_eq!(r.att(&[0x12, 9, 0, 1, 0]), [0x13]);
-    assert_eq!(r.p.piece_len(), Some(244));
+    assert_eq!(r.p.piece_len(0x40), Some(244));
     // One write split in two ACL fragments.
     r.acl(2, &[5, 0, 4, 0, 0x52, 6]);
     r.acl(1, &[0, 0xaa, 0xbb]);
     assert_eq!(r.written, [[0xaa, 0xbb]]);
     // Two buffers in the controller, so the third notification waits.
     for i in 0..3 {
-        r.p.notify(i, &[9; 243], &mut |x: &[u8]| r.sent.push(x.to_vec()));
+        r.p.notify(0x40, i, &[9; 243], &mut |x: &[u8]| r.sent.push(x.to_vec()));
     }
     assert_eq!(r.sent.len(), 2);
     assert_eq!(r.sent[0][5..13], [247, 0, 4, 0, 0x1b, 8, 0, 0]);
@@ -109,11 +112,42 @@ fn pipe_with_flow_control_and_reassembly() {
 #[test]
 fn drops_strangers_and_advertises_again() {
     let mut r = Rig::connected();
-    r.p.poll(15_001, true, &mut |x: &[u8]| r.sent.push(x.to_vec()));
+    r.p.trust(0x40, 1);
+    r.p.poll(15_001, &mut |x: &[u8]| r.sent.push(x.to_vec()));
     assert!(r.sent.is_empty());
-    r.p.poll(15_001, false, &mut |x: &[u8]| r.sent.push(x.to_vec()));
+    r.p.poll(15_002, &mut |x: &[u8]| r.sent.push(x.to_vec()));
     assert_eq!(r.sent.pop().unwrap(), [1, 6, 4, 3, 0x40, 0, 0x13]);
     r.feed(0, &[4, 5, 4, 0, 0x40, 0, 0x16]);
-    assert!(!r.p.is_connected());
+    assert!(!r.p.is_connected(0x40));
     assert_eq!(r.sent.pop().unwrap(), [1, 0x0a, 0x20, 1, 1]);
+}
+
+#[test]
+fn several_connections_do_not_mix() {
+    let mut r = Rig::connected();
+    let connect =
+        |r: &mut Rig, n: u8| r.feed(0, &[4, 0x3e, 19, 1, 0, n, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0]);
+    connect(&mut r, 0x41);
+    assert_eq!(r.sent.len(), 1, "there is room for one more");
+    connect(&mut r, 0x42);
+    assert_eq!(r.sent.len(), 1, "and now there is none");
+    r.sent.clear();
+    // Only the first one subscribes.
+    r.att(&[2, 247, 0]);
+    r.att(&[0x12, 9, 0, 1, 0]);
+    assert_eq!((r.p.piece_len(0x40), r.p.piece_len(0x41)), (Some(244), None));
+    let notify = |r: &mut Rig, conn| r.p.notify(conn, 0, &[9; 10], &mut |x: &[u8]| r.sent.push(x.to_vec()));
+    notify(&mut r, 0x41);
+    assert!(r.sent.is_empty());
+    for _ in 0..3 {
+        notify(&mut r, 0x40);
+    }
+    // Two are in the controller. When their connection ends, their buffers are free again.
+    assert_eq!(r.sent.len(), 2);
+    r.feed(0, &[4, 5, 4, 0, 0x40, 0, 0x16]);
+    assert!(r.p.is_connected(0x41) && r.p.queue.is_empty());
+    r.sent.clear();
+    r.p.stop(&mut |x: &[u8]| r.sent.push(x.to_vec()));
+    assert_eq!(r.sent, [[1, 3, 12, 0]]);
+    assert!(!r.p.is_started() && !r.p.is_connected(0x41));
 }

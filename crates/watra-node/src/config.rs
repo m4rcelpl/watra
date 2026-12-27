@@ -38,15 +38,32 @@ pub struct Config {
     pub name: String,
     pub wifi: Option<Wifi>,
     pub power_save: bool,
-    /// Public key of the browser that may use the web panel. Without it there is no panel.
-    pub web: Option<Key>,
+    /// Public keys of the phones that logged in, the newest one last.
+    pub phones: Vec<Key>,
     pub tunnel: Option<Tunnel>,
+    /// Opens the web panel. This and the next one are kept as `login::verifier`.
+    pub pin: Option<Key>,
+    /// Lets phones in over Bluetooth. Without it only the hub may use Bluetooth.
+    pub bluetooth: Option<Key>,
 }
+
+/// As many as fit into one field of the settings.
+pub const PHONES: usize = 7;
 
 impl Config {
     /// A factory-fresh device with a new identity.
     pub fn new(secret: Key) -> Self {
-        Self { secret, hub: None, name: String::new(), wifi: None, power_save: false, web: None, tunnel: None }
+        Self {
+            secret,
+            hub: None,
+            name: String::new(),
+            wifi: None,
+            power_save: false,
+            phones: Vec::new(),
+            tunnel: None,
+            pin: None,
+            bluetooth: None,
+        }
     }
 
     fn encode(&self) -> Result<Vec<u8>, Rejected> {
@@ -59,10 +76,13 @@ impl Config {
             w.bytes(n.ssid.as_bytes()).bytes(n.password.as_bytes());
         }
         w.u8(self.power_save as u8);
-        w.bytes(self.web.as_ref().map_or(&[], |k| &k[..]));
+        w.bytes(&self.phones.concat());
         w.u8(self.tunnel.is_some() as u8);
         if let Some(t) = &self.tunnel {
             w.bytes(t.domain.as_bytes()).bytes(t.account.as_bytes()).bytes(&t.secret).raw(&t.id);
+        }
+        for password in [&self.pin, &self.bluetooth] {
+            w.bytes(password.as_ref().map_or(&[], |k| &k[..]));
         }
         let len = w.finish()?;
         buf.truncate(len);
@@ -87,9 +107,11 @@ impl Config {
         // Settings saved before 0.2 end here.
         let power_save = r.u8().is_ok_and(|v| v != 0);
         // And here those from before the web panel.
-        let web = r.bytes().ok().and_then(|k| k.try_into().ok());
+        let phones = r.bytes().map(|k| k.as_chunks().0.to_vec()).unwrap_or_default();
         let tunnel = r.u8().is_ok_and(|v| v != 0).then(|| Tunnel::read(&mut r)).transpose()?;
-        Ok(Self { secret, hub, name, wifi, power_save, web, tunnel })
+        let mut password = || r.bytes().ok().and_then(|k| k.try_into().ok());
+        let (pin, bluetooth) = (password(), password());
+        Ok(Self { secret, hub, name, wifi, power_save, phones, tunnel, pin, bluetooth })
     }
 }
 
@@ -186,7 +208,7 @@ mod tests {
     fn reads_settings_of_older_firmware() {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
-        for _ in ["tunnel", "web", "power_save"] {
+        for _ in ["bluetooth", "pin", "tunnel", "phones", "power_save"] {
             body.pop();
             assert!(Config::decode(&body).unwrap() == old);
         }
@@ -202,7 +224,9 @@ mod tests {
         c.name = "Salon".into();
         c.wifi = Some(Wifi { ssid: "a".into(), password: "b".into() });
         c.power_save = true;
-        c.web = Some([5; 32]);
+        c.phones = vec![[5; 32]; PHONES];
+        c.pin = Some([3; 32]);
+        c.bluetooth = Some([4; 32]);
         c.tunnel = Some(Tunnel { domain: "a.b".into(), account: "c".into(), secret: vec![1; 32], id: [2; 16] });
         store.save(&c, false);
         assert!(Store::open(store.flash.clone()).1.unwrap() == c);

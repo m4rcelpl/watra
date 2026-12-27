@@ -15,7 +15,7 @@ Największy pakiet ma 1200 bajtów, więc mieści się w jednym datagramie.
 
 Sterownik przy pierwszym starcie losuje klucz X25519. Po kablu hub odczytuje klucz publiczny sterownika i wysyła mu swój. Sterownik zapamiętuje jeden hub i odmawia następnym, dopóki nie zostanie wyczyszczony. Przez radio parowanie nie istnieje.
 
-Niesparowany sterownik nie rozgłasza się przez Bluetooth i nie odpowiada na nic przez Wi-Fi.
+Przez Bluetooth sterownik rozgłasza się tylko wtedy, gdy ma huba albo hasło Bluetooth. Przez UDP odpowiada tylko swojemu hubowi.
 
 ## Handshake
 
@@ -44,22 +44,49 @@ Włącza je encja `power_save`, o tym samym numerze na każdej płytce. Ustawien
 - Hub odmawia poleceń dla śpiącego sterownika. Wyjątkiem jest samo oszczędzanie energii: tę zmianę hub pamięta i przekazuje przy wybudzeniu.
 - Czuwanie przedłużają tylko nowe, uwierzytelnione żądania huba, więc powtórzone lub fałszywe pakiety nie rozładują w ten sposób baterii.
 
-## Panel bez huba
+## Telefon bez huba
 
-Sterownik z ustawionym kluczem przeglądarki podaje własną stronę na porcie 80, pod adresem IP i nazwą `watra-<id>.local`. Bez klucza ten port nie istnieje.
+Sterownik z PIN-em podaje własną stronę na porcie 80, pod adresem IP i nazwą `watra-<id>.local`. Telefon wysyła te same zaszyfrowane pakiety przez `POST /packet` albo przez Bluetooth. HTTP widzi tylko szyfrogram. Kryptografia w przeglądarce to `watra-proto` skompilowane do WebAssembly.
 
-- Klucz przeglądarki tworzy hub i wysyła jego część publiczną sterownikowi (`WebKey`). Część prywatna trafia do linku razem z kluczem publicznym sterownika, za znakiem `#`, więc przeglądarka nie wysyła jej przez sieć. Hub jej nie zapisuje.
-- Przeglądarka robi ten sam handshake co hub, z prologiem `watra1/h`, i wysyła te same pakiety przez `POST /packet`. HTTP widzi tylko szyfrogram. Kryptografia to `watra-proto` skompilowane do WebAssembly.
-- Przeglądarka może tylko czytać, przełączać i migać diodą. Ustawienia, sieć, restart i oszczędzanie energii zostają w hubie.
+### Logowanie
+
+PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256, sprawdzony wektorem z RFC): obie strony dowodzą, że znają hasło, ale go nie wysyłają. Kto nagra logowanie, nie sprawdzi na nim żadnego hasła. Kto podszywa się pod jedną ze stron, sprawdzi najwyżej jedno na próbę.
+
+| Pakiet | Treść |
+|---|---|
+| `ASK`, `ABOUT` | Pytanie, kto to, i odpowiedź: identyfikator i czy sterownik jest nowy |
+| `LOGIN`, `LOGIN_ANSWER` | Punkty SPAKE2 obu stron |
+| `LOGIN_PROOF` | Dowód telefonu i jego nowy klucz publiczny, zaszyfrowany |
+| `LOGIN_DONE` | Dowód sterownika i jego klucz publiczny |
+| `LOGIN_REFUSED` | Złe hasło i liczba sekund do następnej próby |
+| `PHONE_HELLO` | Handshake jak u huba, ze skrótem klucza telefonu i prologiem `watra2/h` |
+
+- Sterownik pamięta do 7 telefonów. Następny wypiera najstarszy. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił.
+- Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Pięć jest bez kary, potem przerwa rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu.
+- Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu.
+- Sterownik trzyma tylko weryfikatory haseł, nie same hasła. PIN-u o 6 znakach nie obroni to przed kimś, kto odczyta flash.
+
+### Sesja telefonu
+
 - Zamiast znacznika czasu, bo zegary telefonów się różnią: powtórzone `HELLO` nie staje się sesją, numery żądań w sesji muszą rosnąć, a sesja bez ruchu wygasa po 10 s. Polecenie przytrzymane przez napastnika jest potem bezużyteczne.
+- Telefon może wszystko poza tym, co odcięłoby właściciela: nie usunie sieci ani PIN-u i nie włączy usypiania.
 - Odrzucony pakiet dostaje `403` bez wyjaśnienia. Milczenie nic by nie dało, bo HTTP i tak zdradza, że sterownik istnieje.
 - Otwarty panel przedłuża czuwanie sterownika w trybie oszczędzania.
 
-- Pliki strony są spakowane, a przeglądarka je zapamiętuje i za każdym razem pyta tylko, czy się zmieniły.
+Pliki strony są spakowane. Przeglądarka je zapamiętuje i za każdym razem pyta tylko, czy się zmieniły. Własny TCP przyjmuje do 8 połączeń, wysyła pliki prosto z flasha i odrzuca segmenty poza kolejnością. O zgubionych segmentach dowiaduje się z SACK.
 
-Własny TCP przyjmuje do 8 połączeń, wysyła pliki prosto z flasha i odrzuca segmenty poza kolejnością. O zgubionych segmentach dowiaduje się z SACK.
+Ten sam panel może wychodzić do internetu przez Cloudflare Tunnel, opisany w [tunnel.md](tunnel.md). Pakiety i sesje są identyczne. Token idzie w żądaniu `Tunnel`, a sterownik nigdy go nie odsyła.
 
-Ten sam panel może wychodzić do internetu przez Cloudflare Tunnel, opisany w [tunnel.md](tunnel.md). Pakiety i sesje są identyczne. Token przekazuje hub w żądaniu `Tunnel`, a sterownik nigdy go nie odsyła.
+## Pierwsza konfiguracja
+
+Nowy sterownik, czyli bez huba, PIN-u i telefonów, tworzy otwartą sieć `Watra-<id>`. Sam rozdaje w niej adresy (DHCP) i na każde pytanie o nazwę odpowiada swoim adresem, dzięki czemu telefon sam proponuje otwarcie strony.
+
+- Logowanie działa wtedy z pustym hasłem i tylko w tej sieci. Pakiety są więc szyfrowane, a hasła domowej sieci nie podsłucha nikt, kto tylko słucha.
+- Telefon może wtedy wyłącznie obejrzeć stan, wyszukać sieci i wysłać `Setup`: nazwę, sieć, PIN i hasło Bluetooth razem.
+- Sterownik łączy się z podaną siecią i zapisuje wszystko naraz dopiero po otrzymaniu adresu. Po nieudanej próbie, najwyżej 30 s, nic się nie zmienia, a telefon dostaje powód. Tak samo działa późniejsza zmiana sieci: wraca poprzednia.
+- Po udanej konfiguracji sieć sterownika działa jeszcze 2 minuty, żeby telefon poznał nowy adres.
+
+Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
 
 ## Encje
 
@@ -73,18 +100,21 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 | Podszycie się pod hub lub sterownik | Wzajemne uwierzytelnienie kluczami z parowania |
 | Powtórzenie lub opóźnienie pakietu | Okno liczników, znacznik czasu, numery żądań |
 | Fałszywy punkt dostępowy | Co najmniej WPA2, a protokół i tak nie ufa sieci |
-| Zajęcie jedynego połączenia Bluetooth | Rozłączenie po 15 s bez sesji Watra |
-| Podsłuch lub fałszywe polecenia w panelu bez huba | Ta sama sesja co na innych łączach, klucz tylko w linku |
+| Zajęcie połączeń Bluetooth | Są trzy, a każde bez sesji Watra kończy się po 15 s |
+| Podsłuch lub fałszywe polecenia w panelu bez huba | Ta sama sesja co na innych łączach, hasło nigdy nie jest wysyłane |
+| Zgadywanie PIN-u | Jedna próba na logowanie, po pięciu rosnące przerwy, brak oczywistych haseł |
 | Podsłuch przez pośrednika tunelu | Ta sama sesja, klucz nie opuszcza telefonu |
 | Zalewanie handshake'ami z internetu | Osobny limit prób, więc sieć domowa działa dalej |
-| Zgubiony telefon lub link | Nowy link unieważnia stary od razu |
+| Zgubiony telefon | Zmiana PIN-u wylogowuje go od razu |
 | Złośliwa strona otwarta w tej samej przeglądarce | Hub: tylko `127.0.0.1`, kontrola `Host` i `Origin`, ciasteczko `HttpOnly` i `SameSite=Strict`, ścisłe CSP |
 
 ### Czego jeszcze nie chronimy
 
 - **Dostęp fizyczny do płytki.** Kto ma kabel, może odczytać flash z kluczem, hasłem Wi-Fi i tokenem tunelu albo wgrać inny firmware. Rozwiązaniem jest Secure Boot i Flash Encryption, ale palą one eFuse'y nieodwracalnie, więc czekają na decyzję.
-- **Podmiana strony panelu w sieci domowej.** Strona idzie zwykłym HTTP. Kto jest w tej samej sieci i potrafi podszyć się pod sterownik, może podsunąć własną stronę i wykraść z przeglądarki klucz. Samo podsłuchiwanie nie wystarczy. Usunie to dopiero HTTPS.
-- **Podmiana strony przez Cloudflare.** Przy włączonym tunelu Cloudflare podaje stronę, więc mogłoby ją podmienić i wykraść klucz. Kto nie chce mu ufać, nie włącza tunelu.
+- **Pierwsza konfiguracja.** Dopóki sterownik jest nowy, ustawi go każdy w zasięgu, a kto aktywnie podszyje się pod jego otwartą sieć, pozna hasło domowego Wi-Fi. Kto tego nie chce ryzykować, podaje ustawienia przy wgrywaniu, po kablu.
+- **Przycisk BOOT.** Kto ma dostęp do płytki, może ją wyczyścić. Nie przejmie przez to starych ustawień, ale sterownik przestanie działać do nowej konfiguracji.
+- **Podmiana strony panelu w sieci domowej.** Strona idzie zwykłym HTTP. Kto jest w tej samej sieci i potrafi podszyć się pod sterownik, może podsunąć własną stronę i wykraść wpisany PIN albo klucz z przeglądarki. Samo podsłuchiwanie nie wystarczy. Usunie to dopiero HTTPS.
+- **Podmiana strony przez Cloudflare.** Przy włączonym tunelu Cloudflare podaje stronę, więc mogłoby ją podmienić i wykraść PIN lub klucz. Kto nie chce mu ufać, nie włącza tunelu.
 - **Zagłuszanie radia** i zalewanie pakietami. Zostaje wtedy kabel.
 - **Rozładowanie baterii.** Kto zagłusza radio, sprawi, że sterownik będzie po każdym wybudzeniu szukał huba przez 30 s zamiast kilku.
 - **WPA3.** Sterownik radiowy go nie obsługuje, sieć musi pozwalać na WPA2.
