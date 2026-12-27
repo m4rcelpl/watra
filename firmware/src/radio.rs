@@ -15,7 +15,8 @@ use esp_radio::{
     ble::controller::BleConnector,
     wifi::{
         AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, Interface, WifiController,
-        scan::ScanConfig, sta::StationConfig,
+        scan::ScanConfig,
+        sta::{ScanMethod, StationConfig},
     },
 };
 use watra_net::{Endpoint, Stack};
@@ -232,7 +233,10 @@ async fn connect(wifi: &mut WifiController<'static>, to: &config::Wifi) -> Resul
     } else {
         AuthenticationMethodConfig::Wpa2Personal(to.password.as_str().try_into().map_err(invalid)?)
     };
+    // Several access points of one network may share the name. The default takes the first
+    // one it hears, even a distant one, so look at all channels and take the strongest.
     let station = StationConfig::default()
+        .with_scan_method(ScanMethod::AllChannels)
         .with_ssid(to.ssid.as_str().try_into().map_err(|_| String::from("InvalidSettings"))?)
         .with_authentication(authentication);
     wifi.set_config(&Config::Station(station)).map_err(|e| alloc::format!("{e:?}"))?;
