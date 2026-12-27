@@ -159,7 +159,10 @@ pub struct Node<P> {
     phones: web::Phones,
     /// Controls whose relay is on now, and when that ends.
     pulses: Vec<(u8, u64)>,
-    /// Grows when the device would describe itself differently.
+    /// Where our clock starts, another place every time. So a press from before a restart never looks
+    /// like a new one, however short it was.
+    clock: u32,
+    /// Grows when the device would describe itself differently. Starts anywhere, for the same reason.
     revision: u8,
     /// Highest request executed, and the latest answers for repeated requests.
     newest_request: u64,
@@ -186,7 +189,8 @@ pub struct Node<P> {
 }
 
 impl<P: Platform> Node<P> {
-    pub fn new(platform: P, config: Config) -> Self {
+    pub fn new(mut platform: P, config: Config) -> Self {
+        let [a, b, c, d, revision, ..] = platform.random();
         let mut node = Self {
             awake_until: platform.now_ms() + SEARCH_MS,
             platform,
@@ -195,7 +199,8 @@ impl<P: Platform> Node<P> {
             links: Default::default(),
             phones: Default::default(),
             pulses: Vec::new(),
-            revision: 0,
+            clock: u32::from_le_bytes([a, b, c, d]),
+            revision,
             newest_request: 0,
             answers: VecDeque::new(),
             seq: 0,
@@ -214,6 +219,11 @@ impl<P: Platform> Node<P> {
         };
         node.rest();
         node
+    }
+
+    /// The clock that others see, in milliseconds.
+    pub(crate) fn clock(&self) -> u32 {
+        self.clock.wrapping_add(self.platform.now_ms() as u32)
     }
 
     pub fn is_paired(&self) -> bool {
@@ -549,10 +559,10 @@ impl<P: Platform> Node<P> {
                 }
                 // Held back on the way, by somebody or by a bad network, or sent before a restart. The
                 // people at the gate do not expect it any more.
-                let in_time = |args: &mut Reader, now: u64| {
-                    args.u32().is_ok_and(|until| until.wrapping_sub(now as u32) <= msg::PRESS_MS)
+                let in_time = |args: &mut Reader, now: u32| {
+                    args.u32().is_ok_and(|until| until.wrapping_sub(now) <= msg::PRESS_MS)
                 };
-                if self.read_control(entity).is_some() && !in_time(args, self.platform.now_ms()) {
+                if self.read_control(entity).is_some() && !in_time(args, self.clock()) {
                     return Ok(Status::Stale);
                 }
                 return Ok(self.write_control(entity, value).unwrap_or_else(|| self.platform.write(entity, value)));
@@ -736,7 +746,7 @@ impl<P: Platform> Node<P> {
         for v in values {
             w.u8(v.id).i32(v.value);
         }
-        w.u32(self.platform.now_ms() as u32).u8(self.revision);
+        w.u32(self.clock()).u8(self.revision);
     }
 
     /// Sends a message on every live link: losing one of them loses nothing.

@@ -47,7 +47,8 @@ const ERROR = {
   silent: "Sterownik nie odpowiada przez Bluetooth. Czy Bluetooth dla telefonów jest włączony?",
   late: `Brak połączenia ${connection.PEER}.`,
   unreachable: "Cloudflare nie ma teraz połączenia ze sterownikiem.",
-  unsure: "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim naciśniesz znowu.",
+  unsure: "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim spróbujesz znowu.",
+  expired: "Nie wysłano, więc nic się nie stało. Spróbuj ponownie.",
   stale: "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie.",
   no_tool: "Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash.",
   no_firmware: "Brakuje zbudowanego firmware'u. Uruchom: cd firmware && cargo build --release.",
@@ -434,8 +435,12 @@ function managePart(device, entity) {
       if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony, a wszystkie linki do tego przycisku przestaną działać.", "Usuń przycisk"))
         act(remove, () => post(`${path}/control-remove`, { id: entity.id }));
     });
+    const domain = latest.devices.find((d) => d.id === device.id)?.net?.tunnel?.domain;
     body.replaceChildren(
       h("h3", {}, "Linki dla innych"),
+      ...(fromInternet ? [] : [h("p.note", {}, "Link utworzony tutaj działa tylko w domowej sieci Wi-Fi. ",
+        ...(domain ? ["Żeby działał wszędzie, utwórz go w panelu pod adresem ", h("a", { href: `https://${domain}/`, target: "_blank", rel: "noreferrer" }, domain), "."]
+          : ["Żeby działał wszędzie, włącz najpierw dostęp z internetu w Ustawieniach."]))]),
       h("p.muted.small", {}, "Link otwiera stronę tylko z tym przyciskiem, bez PIN-u. Każdej osobie daj osobny, wtedy cofniesz go bez kłopotu dla reszty. Zmiana PIN-u nie cofa linków."),
       h("ul.shares", {}, ...links.map((l) => {
         const end = h("button.danger", { type: "button", ariaLabel: `Cofnij link: ${l.name}` }, "Cofnij");
@@ -463,19 +468,16 @@ function managePart(device, entity) {
   return { root };
 }
 
-/** Where the page of a control is reachable, for somebody who is not at home if possible. */
-function shareBase(d) {
-  if (!connection.hub && location.protocol === "https:") return location.origin;
-  const domain = d.net?.tunnel?.domain;
-  return domain ? `https://${domain}` : `http://watra-${d.id}.local`;
-}
+/** Whether this page came from the device through the internet. Only then the domain is known to lead
+ *  there: a mistyped one belongs to somebody else, who could read the key out of the link. */
+const fromInternet = !connection.hub && location.protocol === "https:";
 
 /** Shows a new link. Nobody can show it again: the device knows only half of its key. */
 async function showLink(id, control, who, key) {
   const d = latest.devices.find((x) => x.id === id);
   const bytes = [...key.match(/../g).map((b) => parseInt(b, 16)), control.id, control.pulse ? 1 : 0, ...new TextEncoder().encode(control.name)];
   const secret = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-  const url = `${shareBase(d)}/przycisk#${secret}`;
+  const url = `${fromInternet ? location.origin : `http://watra-${id}.local`}/przycisk#${secret}`;
   const text = h("input", { readOnly: true, value: url, ariaLabel: "Link" });
   const copy = h("button", { type: "button" }, "Kopiuj link");
   copy.addEventListener("click", () => act(copy, async () => {
@@ -488,11 +490,10 @@ async function showLink(id, control, who, key) {
   const send = h("button.primary", { type: "button", hidden: !navigator.share }, "Wyślij…");
   send.addEventListener("click", () => navigator.share({ title: control.name, url }).catch(() => {}));
   const close = h("button", { type: "button" }, "Gotowe");
-  const home = url.startsWith("http:");
   const dialog = h("dialog.share", { ariaLabel: `Link: ${who}` },
     h("h2", {}, `„${control.name}” dla: ${who}`),
     h("p", {}, "Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz."),
-    ...(home ? [h("p.note", {}, "Ten link działa tylko w domowej sieci Wi-Fi. Żeby działał wszędzie, włącz najpierw dostęp z internetu w Ustawieniach, a potem utwórz link jeszcze raz.")] : []),
+    ...(fromInternet ? [] : [h("p.note", {}, "Ten link działa tylko w domowej sieci Wi-Fi.")]),
     ...(d.net && !d.net.web ? [h("p.note", {}, "Strona zacznie działać, gdy ustawisz PIN w Ustawieniach.")] : []),
     h("div.code"), text, h("div.row", {}, send, copy, close),
     h("p.muted.small", {}, "Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili."));

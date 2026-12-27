@@ -3,7 +3,7 @@
 // Same exports as web/connection.js.
 
 import {
-  OP, Reader, Session, base64, fail, fields, hex, http, join, keepPage, line, random, readInfo, run, sleep, unbase64, unhex,
+  OP, Press, Reader, Session, base64, fail, fields, hex, http, join, keepPage, line, random, readInfo, run, sleep, unbase64, unhex,
 } from "./protocol.js";
 
 export const hub = false;
@@ -127,11 +127,7 @@ let rounds = 0;
 
 /** A new session, if the last one is over. */
 async function open() {
-  if (session.works) return;
-  const before = session.device === undefined ? 0 : session.clock;
-  await session.open();
-  // Its clock went back, so it restarted, perhaps with other firmware.
-  if (device && session.clock < before - 2000) device.revision = null;
+  if (!session.works) await session.open();
 }
 
 async function describe() {
@@ -158,7 +154,7 @@ async function settings() {
 
 async function refresh() {
   await open();
-  if (!device?.entities || device.revision === null) await describe();
+  if (!device?.entities) await describe();
   let state = await session.state();
   if (state.revision !== device.revision) {
     await describe();
@@ -316,37 +312,37 @@ async function share({ control, name }) {
   return { key: hex(join(secret, key.subarray(32))).join("") };
 }
 
-async function press({ entity, value }) {
+/** The device takes a few handshakes a second, so one refusal may be only bad luck. */
+async function openAgain() {
   try {
-    await session.set(entity, value);
+    await open();
   } catch (e) {
-    throw e.answered || e.code === "refused" ? e : fail("unsure");
+    if (e.code !== "refused") throw e;
+    await sleep(300);
+    await open();
   }
 }
 
 export async function request(path, body) {
   const what = path.split("/").at(-1);
-  const work = async () => {
-    await open();
-    // Not repeated by itself: a lost answer does not mean that nothing happened.
-    if (what === "set") return press(body);
-    if (what === "share") return share(body);
-    const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
-    if (what === "controls") return readControls(answer);
-    rounds = 0;
-  };
+  const press = new Press();
   const result = await exclusive(async () => {
     if (!session || !device) throw fail("offline");
     try {
-      return await work();
+      await openAgain();
     } catch (e) {
-      if (e.code !== "refused") throw e;
-    }
-    // The device does nothing that it refuses. It has forgotten the session, or restarted.
-    await sleep(300);
-    return work().catch((e) => {
       throw e.code === "refused" ? fail("offline") : e;
-    });
+    }
+    // Never repeated by itself: a lost answer does not mean that nothing happened.
+    try {
+      if (what === "set") return void (await session.set(body.entity, body.value, press));
+      if (what === "share") return await share(body);
+      const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
+      if (what === "controls") return readControls(answer);
+    } catch (e) {
+      throw e.sent && what !== "controls" ? fail("unsure") : e;
+    }
+    rounds = 0;
   });
   if (what !== "controls") again();
   return result;

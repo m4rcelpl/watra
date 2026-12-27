@@ -87,6 +87,18 @@ fn is_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= NAME
 }
 
+fn next_control(config: &mut Config) -> u8 {
+    // There are far more numbers than controls, so this ends.
+    loop {
+        let id = config.last_control.clamp(FIRST - 1, LAST);
+        let id = if id == LAST { FIRST } else { id + 1 };
+        config.last_control = id;
+        if !config.controls.iter().any(|c| c.id == id) {
+            return id;
+        }
+    }
+}
+
 /// Gives every pin of a control the level at which its relay is off. The firmware does this before
 /// it starts the radio, so that the pins do not float for long.
 pub fn at_rest(config: &Config, mut write: impl FnMut(u8, i32) -> Status) {
@@ -112,21 +124,21 @@ impl<P: Platform> Node<P> {
         self.config.controls.iter().any(|c| c.pin == pin)
     }
 
-    /// None if this is no control.
+    /// What somebody asked for. None if this is no control.
     pub(crate) fn write_control(&mut self, id: u8, value: i32) -> Option<Status> {
         let c = self.config.controls.iter().find(|c| c.id == id)?;
-        // A page that still takes this for a button must not leave a switch on, and the other way round.
+        // A page that still takes this for a button must not leave a switch on, and one that takes it
+        // for a switch must not cut a pulse short.
         let on = match (value, c.pulse_ms) {
-            (0, _) => false,
-            (1, 0) | (msg::PRESS, 1..) => true,
+            (0 | 1, 0) => value == 1,
+            (msg::PRESS, 1..) => true,
             _ => return Some(Status::BadRequest),
         };
-        // A second press does not make a pulse longer, or many of them would keep the relay on.
-        if on && self.pulses.iter().any(|p| p.0 == id) {
-            return Some(Status::Ok);
-        }
-        self.pulses.retain(|p| p.0 != id);
-        if on && c.pulse_ms != 0 {
+        if c.pulse_ms != 0 {
+            // A second press does not make a pulse longer, or many of them would keep the relay on.
+            if self.pulses.iter().any(|p| p.0 == id) {
+                return Some(Status::Ok);
+            }
             self.pulses.push((id, self.platform.now_ms() + u64::from(c.pulse_ms)));
         }
         Some(self.platform.write(c.pin, c.level(on)))
@@ -136,7 +148,9 @@ impl<P: Platform> Node<P> {
     pub(crate) fn end_pulses(&mut self, now: u64) {
         while let Some(at) = self.pulses.iter().position(|p| now >= p.1) {
             let id = self.pulses.remove(at).0;
-            self.write_control(id, 0);
+            if let Some(c) = self.config.controls.iter().find(|c| c.id == id) {
+                self.platform.write(c.pin, c.level(false));
+            }
             self.next_state_at = 0;
         }
     }
@@ -144,13 +158,12 @@ impl<P: Platform> Node<P> {
     /// See [`msg::Op::Control`]. The pin of a control never changes, or the links to it would lead
     /// to something else.
     pub(crate) fn edit_control(&mut self, args: &mut Reader, out: &mut Writer) -> Result<Status, Rejected> {
+        let mut config = self.config.clone();
         if let [id] = *args.0 {
-            let at = self.config.controls.iter().position(|c| c.id == id).ok_or(Rejected)?;
-            self.release(at);
-            self.config.controls.remove(at);
-            self.config.shares.retain(|s| s.control != id);
-            self.revision = self.revision.wrapping_add(1);
-            return Ok(self.keep(true));
+            let at = config.controls.iter().position(|c| c.id == id).ok_or(Rejected)?;
+            let old = config.controls.remove(at);
+            config.shares.retain(|s| s.control != id);
+            return Ok(self.change(config, true, |node| node.release(&old)));
         }
         let mut new = Control::read(args)?;
         let is_pin = self
@@ -163,57 +176,58 @@ impl<P: Platform> Node<P> {
         if !args.0.is_empty() || !is_pin || !is_free || !pulse || !is_name(&new.name) {
             return Err(Rejected);
         }
-        let at = match new.id {
-            0 if self.config.controls.len() == CONTROLS => return Ok(Status::Failed),
-            0 => None,
-            id => Some(self.config.controls.iter().position(|c| c.id == id).ok_or(Rejected)?),
+        let old = match new.id {
+            0 if config.controls.len() == CONTROLS => return Ok(Status::Failed),
+            0 => {
+                new.id = next_control(&mut config);
+                config.controls.push(new.clone());
+                None
+            }
+            id => {
+                let c = config.controls.iter_mut().find(|c| c.id == id).ok_or(Rejected)?;
+                Some(core::mem::replace(c, new.clone()))
+            }
         };
-        if let Some(at) = at {
-            self.release(at);
-            self.config.controls[at] = new.clone();
-        } else {
-            new.id = self.next_control();
-            self.config.controls.push(new.clone());
+        let status = self.change(config, false, |node| {
+            old.iter().for_each(|c| node.release(c));
+            node.platform.write(new.pin, new.level(false));
+        });
+        if status == Status::Ok {
+            out.u8(new.id);
         }
-        self.platform.write(new.pin, new.level(false));
-        self.revision = self.revision.wrapping_add(1);
-        out.u8(new.id);
-        Ok(self.keep(false))
+        Ok(status)
     }
 
     /// Lets go of the pin of a control.
-    fn release(&mut self, at: usize) {
-        let c = &self.config.controls[at];
+    fn release(&mut self, c: &Control) {
         self.pulses.retain(|p| p.0 != c.id);
         self.platform.write(c.pin, gpio::pack(gpio::OFF, 0));
     }
 
-    fn next_control(&mut self) -> u8 {
-        // There are far more numbers than controls, so this ends.
-        loop {
-            let id = self.config.last_control.clamp(FIRST - 1, LAST);
-            let id = if id == LAST { FIRST } else { id + 1 };
-            self.config.last_control = id;
-            if !self.config.controls.iter().any(|c| c.id == id) {
-                return id;
-            }
+    /// Takes over new settings, but only when they will survive a restart. Otherwise a link that looks
+    /// revoked would come back, or a relay would start the wrong way round. With `wipe` the old keys
+    /// are gone from the flash too.
+    fn change(&mut self, config: Config, wipe: bool, apply: impl FnOnce(&mut Self)) -> Status {
+        if !self.platform.save(&config, wipe) {
+            return Status::Failed;
         }
-    }
-
-    /// Says so when the change would not survive a restart. With `wipe` the old keys are gone too.
-    fn keep(&mut self, wipe: bool) -> Status {
-        if self.platform.save(&self.config, wipe) { Status::Ok } else { Status::Failed }
+        if config.controls != self.config.controls {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.config = config;
+        apply(self);
+        Status::Ok
     }
 
     /// See [`msg::Op::Share`].
     pub(crate) fn edit_share(&mut self, args: &mut Reader) -> Result<Status, Rejected> {
         if let Ok(id) = <[u8; 4]>::try_from(args.0) {
-            let before = self.config.shares.len();
-            self.config.shares.retain(|s| device_id(&s.key) != id);
-            if self.config.shares.len() == before {
+            let mut config = self.config.clone();
+            config.shares.retain(|s| device_id(&s.key) != id);
+            if config.shares.len() == self.config.shares.len() {
                 return Err(Rejected);
             }
-            return Ok(self.keep(true));
+            return Ok(self.change(config, true, |_| ()));
         }
         let new = Share::read(args)?;
         let known = self.config.controls.iter().any(|c| c.id == new.control);
@@ -226,8 +240,9 @@ impl<P: Platform> Node<P> {
         if self.config.shares.len() == SHARES {
             return Ok(Status::Failed);
         }
-        self.config.shares.push(new);
-        Ok(self.keep(false))
+        let mut config = self.config.clone();
+        config.shares.push(new);
+        Ok(self.change(config, false, |_| ()))
     }
 
     pub(crate) fn encode_controls(&self, w: &mut Writer) {

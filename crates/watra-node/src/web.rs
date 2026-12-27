@@ -260,7 +260,7 @@ impl<P: Platform> Node<P> {
         let phone = *all.find(|k| device_id(k) == who && self.rights(place, k).is_some()).ok_or(Rejected)?;
         let (responder, _) = Responder::read(&self.keys, &phone, &PHONE_PROLOGUE, noise)?;
         // The clock comes along, so that the first request may already be a command.
-        let clock = (now as u32).to_le_bytes();
+        let clock = self.clock().to_le_bytes();
         let mut out = vec![0; ANSWER_LEN + clock.len()];
         out[0] = packet::ANSWER;
         out[1..5].copy_from_slice(&[a, b, c, d]);

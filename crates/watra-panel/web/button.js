@@ -4,13 +4,11 @@
 // The part of the address after # never leaves the phone. It holds the key of this link, and
 // stays in the address, so that a bookmark or an icon on the home screen keeps working.
 
-import { OP, Session, http, keepPage, line, readInfo, sleep, unbase64 } from "./protocol.js";
+import { OP, Press, Session, http, keepPage, line, readInfo, sleep, unbase64 } from "./protocol.js";
 
 const BUTTON = 5;
 const [OFF, ON, PRESS] = [0, 1, 2];
 const PERIOD = 3000;
-/** Somebody who pressed and saw nothing for this long does not expect the gate to move any more. */
-const PATIENCE = 5000;
 /** Phones often lose an answer while they change the network. A press does not wait for that. */
 const STUCK = 1500;
 
@@ -103,39 +101,32 @@ async function look() {
   timer = setTimeout(look, pause);
 }
 
-/** Sends one press. Repeats it only as long as the device cannot have done it yet. */
-async function send(what) {
-  const until = Date.now() + PATIENCE;
+/** Sends one press. Tries again only as long as nothing has left the phone. */
+async function send(what, press) {
   http.giveUp(STUCK);
-  while (Date.now() < until && !document.hidden) {
-    let sent = false;
+  while (press.left) {
     try {
-      const done = await exclusive(async () => {
+      await exclusive(async () => {
         await open();
-        // It took too long to get here, or the person has put the phone away.
-        if (Date.now() >= until || document.hidden) return false;
-        sent = true;
-        await session.set(link.id, what);
-        return true;
+        await session.set(link.id, what, press);
       });
-      if (done) return "done";
+      return "done";
     } catch (e) {
-      if (e.answered) return e.code;
-      if (e.code === "refused") {
-        // The device does nothing that it refuses: it has forgotten the session.
-        if (!sent && ++refusals >= 4) return "refused";
-      } else if (sent) return "unknown";
+      if (e.sent) return "unknown";
+      if (e.code in RESULT && e.code !== "refused") return e.code;
+      if (e.code === "refused" && ++refusals >= 4) return "refused";
       await sleep(300);
     }
   }
-  return "late";
+  return "expired";
 }
 
 const RESULT = {
   done: ["good", "Gotowe, sterownik potwierdził."],
   unknown: ["warn", "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim naciśniesz znowu."],
-  late: ["bad", "Nie wysłano: brak połączenia. Spróbuj ponownie."],
+  expired: ["bad", "Nie wysłano, więc nic się nie stało. Naciśnij ponownie."],
   stale: ["bad", "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie."],
+  failed: ["bad", "Sterownik nie mógł tego wykonać."],
   refused: ["bad", "Nie wysłano. Sterownik nie przyjmuje tego linku. Poproś właściciela o nowy."],
   bad_request: ["bad", "Właściciel zmienił ten przycisk. Nic się nie stało, naciśnij ponownie."],
 };
@@ -147,11 +138,11 @@ button.addEventListener("click", async () => {
   clearTimeout(timer);
   say("", "");
   draw();
-  const result = await send(what);
+  const result = await send(what, new Press());
   busy = false;
   if (result === "done" && !link.pulse) value = what;
   if (result === "bad_request") revision = null;
-  say(...(RESULT[result] ?? ["bad", "Sterownik nie mógł tego wykonać."]));
+  say(...RESULT[result]);
   draw();
   look();
 });

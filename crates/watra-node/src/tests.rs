@@ -709,7 +709,7 @@ fn a_phone_reads_switches_and_changes_settings() {
     let (_, state) = web(&mut r, &mut s, 2, Op::State, &[]).unwrap();
     assert_eq!(state[..16], [6, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
     // The clock and the revision at the end.
-    assert_eq!(state[31..], [&(r.node.platform.now.get() as u32).to_le_bytes()[..], &[0]].concat());
+    assert_eq!(state[31..], [&r.node.clock().to_le_bytes()[..], &[r.node.revision]].concat());
     assert_eq!(web(&mut r, &mut s, 3, Op::Info, &[]).unwrap().0, 0);
     assert_eq!(web(&mut r, &mut s, 4, Op::Rename, &texts(&["Brama"])).unwrap().0, 0);
     assert_eq!(r.node.platform.saved.take().unwrap().0.name, "Brama");
@@ -1044,7 +1044,7 @@ fn the_light_tells_how_it_is_doing() {
 
 /// `[entity][value][until]`, the way a page asks for it.
 fn press(r: &Rig, id: u8, value: i32) -> Vec<u8> {
-    let until = r.node.platform.now.get() as u32 + msg::PRESS_MS;
+    let until = r.node.clock() + msg::PRESS_MS;
     [&[id][..], &value.to_le_bytes(), &until.to_le_bytes()].concat()
 }
 fn control(id: u8, pin: u8, inverted: bool, pulse_ms: u16, name: &str) -> Vec<u8> {
@@ -1089,13 +1089,13 @@ fn a_pulse_ends_on_the_device() {
     r.node.poll();
     assert_eq!((r.node.platform.pins[1], r.node.read(lamp)), (OUT_HIGH, 1));
     // A page that takes a button for a switch, or a switch for a button, and a way around the control.
-    let wrong = [press(&r, gate, 1), press(&r, lamp, msg::PRESS), press(&r, PIN_A, OUT_LOW)];
+    let wrong = [press(&r, gate, 1), press(&r, gate, 0), press(&r, lamp, msg::PRESS), press(&r, PIN_A, OUT_LOW)];
     for (i, bad) in wrong.iter().enumerate() {
         assert_eq!(web(&mut r, &mut s, 6 + i as u64, Op::Set, bad).unwrap().0, Status::BadRequest as u8);
     }
     assert_eq!(r.node.platform.pins[..2], [OUT_HIGH, OUT_HIGH]);
     // A restart leaves nothing on, before it and after it.
-    assert_eq!(web(&mut r, &mut s, 9, Op::Reboot, &[]).unwrap().0, 0);
+    assert_eq!(web(&mut r, &mut s, 10, Op::Reboot, &[]).unwrap().0, 0);
     r.tick(GOODBYE_MS);
     r.node.poll();
     assert_eq!((r.node.platform.rebooted, &r.node.platform.pins[..2]), (true, &[OUT_HIGH, OUT_LOW][..]));
@@ -1111,8 +1111,8 @@ fn a_press_that_comes_late_does_nothing() {
         // Without a time, or with one that a phone made up.
         held[..5].to_vec(),
         [&held[..5], &u32::MAX.to_le_bytes()].concat(),
-        [&held[..5], &(r.node.platform.now.get() as u32 + msg::PRESS_MS + 1).to_le_bytes()].concat(),
-        [&held[..5], &(r.node.platform.now.get() as u32 - 1).to_le_bytes()].concat(),
+        [&held[..5], &(r.node.clock() + msg::PRESS_MS + 1).to_le_bytes()].concat(),
+        [&held[..5], &(r.node.clock() - 1).to_le_bytes()].concat(),
     ]
     .iter()
     .enumerate()
@@ -1124,10 +1124,12 @@ fn a_press_that_comes_late_does_nothing() {
     r.tick(u64::from(msg::PRESS_MS) + 1);
     let mut a = r.node.receive_web(Place::Home, &mut packet).unwrap();
     assert_eq!(s.open(&mut a).unwrap()[9], Status::Stale as u8);
-    // The hub repeats a request, also to a device that restarted in between: its clock is new.
-    r.node.platform.now.set(900_000);
+    // The hub repeats a request, also to a device that restarted in between, even after the same time.
     let old = press(&r, gate, msg::PRESS);
-    r.node.platform.now.set(1000);
+    let (now, config) = (r.node.platform.now.get(), r.node.config.clone());
+    let platform = Fake { rng: 50, ..Default::default() };
+    platform.now.set(now);
+    r.node = Node::new(platform, config);
     let run = r.node.execute(Op::Set as u8, None, None, &mut Reader(&old), &mut Writer::new(&mut []));
     assert!(run == Ok(Status::Stale) && r.node.platform.pins[0] == OUT_HIGH);
 }
@@ -1243,10 +1245,24 @@ fn refuses_controls_that_make_no_sense() {
     let (status, id) = web(&mut r, &mut s, 21, Op::Control, &control(gate, PIN_A, false, 800, "Garaż")).unwrap();
     assert_eq!((status, &id[..], r.node.platform.pins[0]), (0, &[gate][..], OUT_LOW));
     assert!(r.node.revision != revision && r.node.pulses.is_empty());
-    // Whoever cannot write it down says so.
+    // Whoever cannot write it down says so, and nothing changes until it works.
+    assert_eq!(web(&mut r, &mut s, 22, Op::Share, &share(&[8; 32], gate, "Mama")).unwrap().0, 0);
+    let before = (r.node.config.clone(), r.node.platform.pins, r.node.revision);
     r.node.platform.worn = true;
-    let gone = web(&mut r, &mut s, 22, Op::Control, &control(gate, PIN_A, false, 900, "Garaż")).unwrap().0;
-    assert_eq!(gone, Status::Failed as u8);
+    let link = device_id(&[8; 32]);
+    let changes = [
+        (Op::Control, control(gate, PIN_A, true, 900, "Garaż")),
+        (Op::Control, vec![gate]),
+        (Op::Share, link.to_vec()),
+        (Op::Share, share(&[7; 32], gate, "Tata")),
+    ];
+    for (i, (op, args)) in changes.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 23 + i as u64, *op, args).unwrap().0, Status::Failed as u8, "{i}");
+    }
+    assert!(before == (r.node.config.clone(), r.node.platform.pins, r.node.revision));
+    r.node.platform.worn = false;
+    assert_eq!(web(&mut r, &mut s, 40, Op::Share, &link).unwrap().0, 0);
+    assert!(r.node.config.shares.is_empty());
 }
 
 #[test]

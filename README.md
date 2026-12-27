@@ -48,7 +48,7 @@ Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. 
 3. Sprawdź przekaźnik, zanim podłączysz bramę. Po zapisaniu ma być wyłączony. Jeśli od razu się załączył, zmień ustawienie **Przekaźnik załącza**.
 4. W **Udostępnij lub zmień** utwórz link, osobny dla każdej osoby. Otwiera on stronę tylko z tym jednym przyciskiem, bez PIN-u. Można ją dodać do ekranu głównego telefonu.
 
-Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w tym samym miejscu, a zmiana PIN-u go nie cofa. Najpierw włącz dostęp z internetu, a potem twórz linki, bo link z sieci domowej działa tylko w domu.
+Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w tym samym miejscu, a zmiana PIN-u go nie cofa. Link działa tam, gdzie był otwarty panel. Żeby działał wszędzie, otwórz panel przez swoją domenę i utwórz go tam. W sieci domowej powstają linki tylko na dom.
 
 Po restarcie wszystkie przekaźniki są wyłączone. Sam moduł przekaźnika może jednak drgnąć, zanim sterownik ustawi piny. Gdy ma to znaczenie, daj na pin rezystor podciągający do stanu spoczynku. Dla przycisków panel proponuje tylko piny, które nie wpływają na start układu.
 

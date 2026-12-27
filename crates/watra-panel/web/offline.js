@@ -12,7 +12,11 @@ const PAUSE = 4000;
 
 const filesOf = (html) => [...html.matchAll(/"(\/[\w.]+\?v=\w+)"/g)].map((m) => m[1]);
 
-async function renew(page) {
+/** One after another, or one would throw away the files that another has just brought. */
+let queue = Promise.resolve();
+const renew = (page) => (queue = queue.then(() => replace(page)).catch(() => {}));
+
+async function replace(page) {
   const answer = await fetch(page, { cache: "no-cache", signal: AbortSignal.timeout(15000) });
   if (!answer.ok || answer.redirected) return;
   const cache = await caches.open(CACHE);
@@ -38,7 +42,7 @@ self.addEventListener("activate", (e) => e.waitUntil((async () => {
 
 // A page that came from the network asks for a copy when it is done with its own work.
 self.addEventListener("message", (e) => {
-  if (PAGES.includes(e.data)) e.waitUntil(renew(e.data).catch(() => {}));
+  if (PAGES.includes(e.data)) e.waitUntil(renew(e.data));
 });
 
 self.addEventListener("fetch", (e) => {

@@ -59,7 +59,7 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 | `LOGIN_PROOF` | Dowód telefonu i jego nowy klucz publiczny, zaszyfrowany |
 | `LOGIN_DONE` | Dowód sterownika i jego klucz publiczny |
 | `LOGIN_REFUSED` | Złe hasło i liczba sekund do następnej próby |
-| `PHONE_HELLO` | Handshake jak u huba, ze skrótem klucza telefonu i prologiem `watra2/h` |
+| `PHONE_HELLO` | Handshake jak u huba, ze skrótem klucza telefonu i prologiem `watra3/h` |
 
 - Sterownik pamięta do 7 telefonów z PIN-em i do 7 z hasłem Bluetooth. Następny wypiera najstarszy razem z jego sesją. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił, a zmiana hasła Bluetooth wszystkie, które się nim zalogowały. Usunięty telefon nie dokończy też zmiany sieci, którą zaczął.
 - Zmiana PIN-u lub hasła Bluetooth, parowanie i koniec pierwszej konfiguracji unieważniają wszystkie rozpoczęte logowania.
@@ -95,14 +95,15 @@ Właściciel nadaje pinowi nazwę i tak powstaje nowa encja: przełącznik albo 
 
 ### Spóźnione naciśnięcie
 
-Brama nie może ruszyć minutę po naciśnięciu. `Set` niesie więc dla przycisku termin według zegara sterownika, najwyżej 6 s do przodu. Zegar telefon poznaje z odpowiedzi na handshake i z każdego stanu, a oba są uwierzytelnione. Po terminie, bez terminu albo z terminem sprzed restartu sterownik odpowiada `stale` i nic nie robi. Strona mówi wtedy, czy polecenia nie wysłano, czy tylko nie ma potwierdzenia. Sama ponawia wyłącznie to, czego sterownik na pewno nie wykonał.
+Brama nie może ruszyć minutę po naciśnięciu. `Set` niesie więc dla przycisku termin według zegara sterownika, najwyżej 6 s do przodu. Zegar zaczyna się po każdym starcie w losowym miejscu, a telefon poznaje go z odpowiedzi na handshake i z każdego stanu, a oba są uwierzytelnione. Po terminie, bez terminu albo z terminem sprzed restartu sterownik odpowiada `stale` i nic nie robi. Strona mówi wtedy, czy polecenia nie wysłano, czy tylko nie ma potwierdzenia. Sama ponawia tylko do chwili wysłania. Odmowa HTTP niczego nie dowodzi, bo może ją podstawić każdy po drodze. Schowanie strony unieważnia naciśnięcie.
 
 ### Link
 
 Link to adres `/przycisk#…`. Część po `#` nie wychodzi z przeglądarki. Zawiera nowy klucz prywatny tylko dla tego linku, klucz publiczny sterownika, numer, rodzaj i nazwę przycisku. Sterownik zapisuje wyłącznie klucz publiczny, więc drugi raz tego samego linku nie pokaże nikt. Linków jest najwyżej 12.
 
 - Klucz z linku może trzy rzeczy: opis i stan swojego przycisku oraz jego naciśnięcie. Reszta jest zamknięta z góry, także żądania, które dopiero powstaną.
-- Cofnięcie działa od razu, także na otwartą stronę, i usuwa klucz z flasha.
+- Cofnięcie działa od razu, także na otwartą stronę, i usuwa klucz z flasha. Gdy zapis się nie uda, link zostaje na liście, a panel zgłasza błąd.
+- Link do internetu powstaje tylko w panelu otwartym przez tę domenę. Wpisana z błędem należy do kogoś obcego, kto odczytałby klucz.
 - Zmiana PIN-u nie cofa linków. Panel to mówi i pokazuje ich listę.
 
 ## Zegar i wersja opisu

@@ -11,7 +11,8 @@ export const OP = {
 const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
 /** The device forgets a session after 10 s of silence. Before that a new one is the faster way. */
 const QUIET = 7500;
-/** A command is worthless after this long. The device takes at most 6 s. */
+/** Somebody who pressed and saw nothing for this long expects nothing any more. The device takes at
+ *  most 6 s. */
 const PATIENCE = 5000;
 
 export const fail = (code, more = {}) => Object.assign(new Error(code), { code, ...more });
@@ -112,6 +113,19 @@ export function readInfo(r) {
   return { name, model, firmware, mac, entities, revision: r.u8() };
 }
 
+let hides = 0;
+document.addEventListener("visibilitychange", () => (hides += document.hidden));
+
+/** Somebody pressed just now. It is worthless when the time is over, or the page was put away. */
+export class Press {
+  constructor() {
+    [this.end, this.hides] = [Date.now() + PATIENCE, hides];
+  }
+  get left() {
+    return document.hidden || this.hides !== hides ? 0 : Math.max(0, this.end - Date.now());
+  }
+}
+
 export class Session {
   /** `key` is our secret and the public key of the device, 32 bytes each. */
   constructor(way, key) {
@@ -145,17 +159,23 @@ export class Session {
     [this.device, this.heard] = [device >>> 0, Date.now()];
   }
 
-  /** Sends one request. After any failure the session is given up, so a late packet is worthless. */
+  /** Sends one request. After any failure the session is given up. An error with `sent` means that the
+   *  device may have done it: anybody on the way can say no, or lose the answer. */
   async ask(op, args = []) {
     const id = new Uint8Array(8);
     new DataView(id.buffer).setUint32(0, ++this.last, true);
     const sealed = await run("seal", join([MSG.request], id, [op], args));
     this.close();
-    const plain = await run("open", await this.way.exchange(sealed));
-    if (!plain || plain[0] !== MSG.response || id.some((b, i) => plain[1 + i] !== b)) throw fail("failed");
+    let plain;
+    try {
+      plain = await run("open", await this.way.exchange(sealed));
+      if (!plain || plain[0] !== MSG.response || id.some((b, i) => plain[1 + i] !== b)) throw fail("failed");
+    } catch (e) {
+      throw fail(e.code ?? "late", { sent: true });
+    }
     this.ready = true;
     // Only the device can have said this, and it did not do what we asked for.
-    if (plain[9]) throw fail(STATUS[plain[9]] ?? "failed", { answered: true });
+    if (plain[9]) throw fail(STATUS[plain[9]] ?? "failed");
     this.device += Date.now() - this.heard;
     this.heard = Date.now();
     return new Reader(plain.subarray(10));
@@ -169,11 +189,12 @@ export class Session {
     return { values, revision: r.u8() };
   }
 
-  set(entity, value) {
+  async set(entity, value, press) {
+    if (!press.left) throw fail("expired");
     const args = new DataView(new ArrayBuffer(9));
     args.setUint8(0, entity);
     args.setInt32(1, value, true);
-    args.setUint32(5, this.clock + PATIENCE, true);
+    args.setUint32(5, this.clock + press.left, true);
     return this.ask(OP.set, new Uint8Array(args.buffer));
   }
 }
