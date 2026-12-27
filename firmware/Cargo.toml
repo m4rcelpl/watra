@@ -1,0 +1,31 @@
+[package]
+name = "watra-esp32c6"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Watra firmware for the ESP32-C6. Bare metal: no ESP-IDF, no operating system underneath"
+
+[dependencies]
+watra-ble = { path = "../crates/watra-ble" }
+watra-net = { path = "../crates/watra-net" }
+watra-node = { path = "../crates/watra-node" }
+watra-proto = { path = "../crates/watra-proto" }
+
+# The Wi-Fi and Bluetooth driver, and what it requires: register access, the scheduler for
+# its tasks and its allocator. Versions are pinned because the driver is a release candidate.
+esp-radio = { version = "=1.0.0-rc.0", features = ["esp32c6", "wifi", "ble", "coex", "unstable"] }
+esp-hal = { version = "=1.3.0", features = ["esp32c6", "unstable"] }
+esp-rtos = { version = "=0.5.0", features = ["esp32c6", "esp-radio"] }
+esp-alloc = { version = "=0.12.0", features = ["esp32c6"] }
+# Only the header that the boot loader checks.
+esp-bootloader-esp-idf = { version = "=0.7.0", features = ["esp32c6"] }
+
+[profile.dev]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
+overflow-checks = true

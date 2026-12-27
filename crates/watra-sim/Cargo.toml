@@ -1,0 +1,13 @@
+[package]
+name = "watra-sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Simulated Watra device: the real device logic with fake sensors, for tests and front end work"
+
+[dependencies]
+watra-node = { path = "../watra-node" }
+watra-proto = { path = "../watra-proto" }
+
+[lints]
+workspace = true

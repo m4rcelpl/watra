@@ -1,0 +1,121 @@
+//! A device without hardware. Runs the same [`Node`] as the firmware.
+
+use std::{collections::HashMap, fs::File, io::Read, time::Instant};
+use watra_node::{
+    AccessPoint, Net, Node, Platform,
+    config::{Config, Wifi},
+};
+use watra_proto::{
+    Link,
+    crypto::Key,
+    msg::{ANALOG, DIAGNOSTIC, Entity, Kind, NetState, Status, Unit, gpio},
+};
+
+const fn entity(id: u8, kind: Kind, unit: Unit, flags: u8, name: &'static str) -> Entity<'static> {
+    Entity { id, kind: kind as u8, unit: unit as u8, flags, name }
+}
+
+static ENTITIES: &[Entity<'static>] = &[
+    entity(1, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
+    entity(2, Kind::Light, Unit::None, 0, "rgb"),
+    entity(6, Kind::Sensor, Unit::Seconds, DIAGNOSTIC, "uptime"),
+    entity(100, Kind::Gpio, Unit::None, ANALOG, "GPIO0"),
+    entity(118, Kind::Gpio, Unit::None, 0, "GPIO18"),
+];
+
+pub struct Sim {
+    start: Instant,
+    /// Packets to deliver.
+    pub out: Vec<(Link, Vec<u8>)>,
+    pub values: HashMap<u8, i32>,
+    /// How many times something was switched.
+    pub writes: u32,
+    pub rebooted: bool,
+    pub net: Net,
+    scan: bool,
+}
+
+pub fn random() -> Key {
+    let mut key = [0; 32];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut key)).expect("the system has a random source");
+    key
+}
+
+impl Sim {
+    pub fn node(name: &str) -> Node<Sim> {
+        let sim = Sim {
+            start: Instant::now(),
+            out: Vec::new(),
+            values: HashMap::new(),
+            writes: 0,
+            rebooted: false,
+            net: Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() },
+            scan: false,
+        };
+        let mut config = Config::new(random());
+        config.name = name.into();
+        Node::new(sim, config)
+    }
+}
+
+impl Platform for Sim {
+    const MODEL: &'static str = "Symulator";
+    const FIRMWARE: &'static str = env!("CARGO_PKG_VERSION");
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64 + 1000
+    }
+    fn random(&mut self) -> Key {
+        random()
+    }
+    fn mac(&self) -> [u8; 6] {
+        [2, 0, 0, 0, 0, 1]
+    }
+    fn send(&mut self, link: Link, packet: &[u8]) {
+        self.out.push((link, packet.to_vec()));
+    }
+    fn save(&mut self, _: &Config, _: bool) {}
+    fn reboot(&mut self) {
+        self.rebooted = true;
+    }
+    fn entities(&self) -> &'static [Entity<'static>] {
+        ENTITIES
+    }
+    fn read(&mut self, id: u8) -> i32 {
+        let t = self.start.elapsed().as_secs_f64();
+        let value = self.values.get(&id).copied().unwrap_or(0);
+        match id {
+            1 => (2150.0 + 180.0 * (t / 60.0).sin() + 15.0 * (t / 3.0).sin()) as i32,
+            6 => t as i32,
+            100 if value as u8 == gpio::ANALOG => gpio::pack(gpio::ANALOG, (1650.0 + 900.0 * (t / 10.0).sin()) as u16),
+            _ => value,
+        }
+    }
+    fn write(&mut self, id: u8, value: i32) -> Status {
+        if !ENTITIES.iter().any(|e| e.id == id && e.kind >= Kind::Light as u8) {
+            return Status::Unsupported;
+        }
+        self.values.insert(id, value);
+        self.writes += 1;
+        Status::Ok
+    }
+    fn identify(&mut self) {
+        println!("* blink *");
+    }
+    fn net(&self) -> Net {
+        self.net.clone()
+    }
+    fn wifi_apply(&mut self, wifi: Option<&Wifi>) {
+        self.net = match wifi {
+            None => Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() },
+            Some(w) => Net { state: NetState::Online, ip: [127, 0, 0, 1], ssid: w.ssid.clone(), detail: String::new() },
+        };
+    }
+    fn wifi_scan(&mut self) {
+        self.scan = true;
+    }
+    fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>> {
+        let network = |ssid: &str, rssi, secured| AccessPoint { ssid: ssid.into(), rssi, secured };
+        std::mem::take(&mut self.scan).then(|| vec![network("Symulowana", -48, true), network("Otwarta", -71, false)])
+    }
+}

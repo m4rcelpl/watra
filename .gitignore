@@ -1,0 +1,6 @@
+target/
+/backup/
+/data/
+*.key
+.DS_Store
+/bridge/macos/build/

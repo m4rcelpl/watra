@@ -1,0 +1,180 @@
+//! Plaintext messages inside a sealed packet.
+//!
+//! A device describes itself with a list of entities, so the hub and the front end need no
+//! knowledge of a particular board.
+
+use crate::codec::{Reader, Writer};
+use crate::crypto::Rejected;
+
+/// `[REQ][id u64][op u8][arguments]`
+pub const REQ: u8 = 1;
+/// `[RESP][id u64][status u8][data]`
+pub const RESP: u8 = 2;
+/// `[PING][hub time u32]`, answered with `[PONG][same time]`.
+pub const PING: u8 = 3;
+pub const PONG: u8 = 4;
+/// `[STATE][seq u32][count u8]([entity u8][value i32])*`, pushed on every live link.
+pub const STATE: u8 = 5;
+/// `[SCAN][count u8]([rssi i8][secured u8][ssid])*`
+pub const SCAN: u8 = 6;
+/// `[NET][NetState u8][ip 4][ssid][detail]`
+pub const NET: u8 = 7;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Op {
+    /// Answers with [`encode_info`].
+    Info = 1,
+    /// Asks for a STATE and a NET push.
+    Refresh = 2,
+    /// `[entity u8][value i32]`
+    Set = 3,
+    Identify = 4,
+    /// `[name]`
+    Rename = 5,
+    /// Starts a scan. The result comes later as SCAN.
+    WifiScan = 6,
+    /// `[ssid][password]`
+    WifiSet = 7,
+    WifiClear = 8,
+    Reboot = 9,
+    /// Forgets the hub and erases all settings.
+    Unpair = 10,
+}
+
+impl Op {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        use Op::*;
+        [Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair]
+            .into_iter()
+            .find(|op| *op as u8 == v)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Status {
+    Ok = 0,
+    BadRequest = 1,
+    Unsupported = 2,
+    /// The request is older than one already executed, so it was held back or replayed.
+    Stale = 3,
+    Failed = 4,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Kind {
+    Sensor = 0,
+    Binary = 1,
+    /// `0xLLRRGGBB`, where LL is the brightness and 0 means off.
+    Light = 2,
+    /// See [`gpio`].
+    Gpio = 3,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Unit {
+    None = 0,
+    CentiCelsius = 1,
+    Dbm = 2,
+    Bytes = 3,
+    Seconds = 4,
+}
+
+/// Shown under diagnostics.
+pub const DIAGNOSTIC: u8 = 1;
+/// The pin can measure voltage.
+pub const ANALOG: u8 = 2;
+
+/// Value of a sensor that has nothing to report yet.
+pub const UNKNOWN: i32 = i32::MIN;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Entity<'a> {
+    pub id: u8,
+    pub kind: u8,
+    pub unit: u8,
+    pub flags: u8,
+    pub name: &'a str,
+}
+
+/// Value of a GPIO entity: mode in the low byte, level or millivolts above it.
+pub mod gpio {
+    pub const OFF: u8 = 0;
+    pub const INPUT: u8 = 1;
+    pub const PULL_UP: u8 = 2;
+    pub const PULL_DOWN: u8 = 3;
+    pub const OUTPUT: u8 = 4;
+    pub const ANALOG: u8 = 5;
+
+    pub fn pack(mode: u8, level: u16) -> i32 {
+        mode as i32 | (level as i32) << 8
+    }
+    pub fn unpack(v: i32) -> (u8, u16) {
+        (v as u8, (v >> 8) as u16)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum NetState {
+    /// No network is configured.
+    Off = 0,
+    Connecting = 1,
+    /// Connected and has an address.
+    Online = 2,
+    /// The last attempt failed. Retries go on.
+    Failed = 3,
+}
+
+pub struct Info<'a> {
+    pub name: &'a str,
+    pub model: &'a str,
+    pub firmware: &'a str,
+    pub mac: [u8; 6],
+}
+
+pub fn encode_info(w: &mut Writer, info: &Info, entities: &[Entity]) {
+    w.bytes(info.name.as_bytes()).bytes(info.model.as_bytes()).bytes(info.firmware.as_bytes());
+    w.raw(&info.mac).u8(entities.len() as u8);
+    for e in entities {
+        w.u8(e.id).u8(e.kind).u8(e.unit).u8(e.flags).bytes(e.name.as_bytes());
+    }
+}
+
+pub fn decode_info<'a>(data: &'a [u8], mut entity: impl FnMut(Entity<'a>)) -> Result<Info<'a>, Rejected> {
+    let mut r = Reader(data);
+    let info = Info { name: r.str()?, model: r.str()?, firmware: r.str()?, mac: r.array()? };
+    for _ in 0..r.u8()? {
+        entity(Entity { id: r.u8()?, kind: r.u8()?, unit: r.u8()?, flags: r.u8()?, name: r.str()? });
+    }
+    Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    #[test]
+    fn info_roundtrip_and_truncation() {
+        let e = [Entity { id: 1, kind: 2, unit: 3, flags: 4, name: "GPIO4" }];
+        let mut buf = [0; 128];
+        let mut w = Writer::new(&mut buf);
+        encode_info(&mut w, &Info { name: "n", model: "m", firmware: "f", mac: [1; 6] }, &e);
+        let n = w.finish().unwrap();
+        let mut got = Vec::new();
+        assert_eq!(decode_info(&buf[..n], |x| got.push(x)).unwrap().name, "n");
+        assert_eq!(got, e);
+        for i in 0..n {
+            assert!(decode_info(&buf[..i], |_| ()).is_err());
+        }
+    }
+
+    #[test]
+    fn gpio_values() {
+        assert_eq!(gpio::unpack(gpio::pack(gpio::ANALOG, 3300)), (gpio::ANALOG, 3300));
+    }
+}

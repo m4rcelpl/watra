@@ -1,0 +1,176 @@
+//! Device settings and how they survive a power cut.
+
+use alloc::{string::String, vec, vec::Vec};
+use watra_proto::codec::{Reader, Writer};
+use watra_proto::crypto::{Key, Rejected, sha256};
+
+const VERSION: u8 = 1;
+const MAGIC: [u8; 4] = *b"WTRA";
+pub const SECTOR: usize = 4096;
+const HEADER: usize = 4 + 4 + 2 + 8;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Wifi {
+    pub ssid: String,
+    pub password: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Config {
+    pub secret: Key,
+    pub hub: Option<Key>,
+    pub name: String,
+    pub wifi: Option<Wifi>,
+}
+
+impl Config {
+    /// A factory-fresh device with a new identity.
+    pub fn new(secret: Key) -> Self {
+        Self { secret, hub: None, name: String::new(), wifi: None }
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, Rejected> {
+        let mut buf = vec![0; 512];
+        let mut w = Writer::new(&mut buf);
+        w.u8(VERSION).raw(&self.secret);
+        w.bytes(self.hub.as_ref().map_or(&[], |k| &k[..])).bytes(self.name.as_bytes());
+        w.u8(self.wifi.is_some() as u8);
+        if let Some(n) = &self.wifi {
+            w.bytes(n.ssid.as_bytes()).bytes(n.password.as_bytes());
+        }
+        let len = w.finish()?;
+        buf.truncate(len);
+        Ok(buf)
+    }
+
+    fn decode(data: &[u8]) -> Result<Self, Rejected> {
+        let mut r = Reader(data);
+        if r.u8()? != VERSION {
+            return Err(Rejected);
+        }
+        let secret = r.array()?;
+        let hub = match r.bytes()? {
+            [] => None,
+            k => Some(k.try_into().map_err(|_| Rejected)?),
+        };
+        let name = r.str()?.into();
+        let wifi = match r.u8()? {
+            0 => None,
+            _ => Some(Wifi { ssid: r.str()?.into(), password: r.str()?.into() }),
+        };
+        Ok(Self { secret, hub, name, wifi })
+    }
+}
+
+/// Two flash sectors, 0 and 1.
+pub trait Flash {
+    fn read(&mut self, sector: usize, buf: &mut [u8]);
+    fn erase(&mut self, sector: usize);
+    /// `data` starts at the beginning of the sector and its length is a multiple of 4.
+    fn write(&mut self, sector: usize, data: &[u8]);
+}
+
+/// Keeps the newest settings in one sector and writes to the other one, so there is always
+/// a complete copy.
+pub struct Store<F> {
+    pub flash: F,
+    seq: u32,
+    current: usize,
+}
+
+impl<F: Flash> Store<F> {
+    pub fn open(flash: F) -> (Self, Option<Config>) {
+        let mut s = Self { flash, seq: 0, current: 1 };
+        let mut best = None;
+        for sector in 0..2 {
+            if let Some((seq, config)) = s.load(sector)
+                && (best.is_none() || seq > s.seq)
+            {
+                (s.seq, s.current) = (seq, sector);
+                best = Some(config);
+            }
+        }
+        (s, best)
+    }
+
+    fn load(&mut self, sector: usize) -> Option<(u32, Config)> {
+        let mut buf = vec![0; 1024];
+        self.flash.read(sector, &mut buf);
+        let mut r = Reader(&buf);
+        if r.array().ok()? != MAGIC {
+            return None;
+        }
+        let seq = r.u32().ok()?;
+        let len = u16::from_le_bytes(r.array().ok()?) as usize;
+        let sum: [u8; 8] = r.array().ok()?;
+        let body = r.take(len).ok()?;
+        (sum == checksum(seq, body)).then(|| Config::decode(body).ok().map(|c| (seq, c)))?
+    }
+
+    /// `wipe` also erases the old copy, so that secrets do not stay in flash.
+    pub fn save(&mut self, config: &Config, wipe: bool) {
+        let Ok(body) = config.encode() else { return };
+        let old = self.current;
+        self.current ^= 1;
+        self.seq += 1;
+        let mut buf = vec![0xff; (HEADER + body.len()).next_multiple_of(4)];
+        buf[..4].copy_from_slice(&MAGIC);
+        buf[4..8].copy_from_slice(&self.seq.to_le_bytes());
+        buf[8..10].copy_from_slice(&(body.len() as u16).to_le_bytes());
+        buf[10..18].copy_from_slice(&checksum(self.seq, &body));
+        buf[18..18 + body.len()].copy_from_slice(&body);
+        self.flash.erase(self.current);
+        self.flash.write(self.current, &buf);
+        if wipe {
+            self.flash.erase(old);
+        }
+    }
+}
+
+fn checksum(seq: u32, body: &[u8]) -> [u8; 8] {
+    let h = sha256(&[&seq.to_le_bytes(), body]);
+    [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone)]
+    pub struct Ram(pub Vec<Vec<u8>>);
+    impl Flash for Ram {
+        fn read(&mut self, s: usize, buf: &mut [u8]) {
+            buf.copy_from_slice(&self.0[s][..buf.len()]);
+        }
+        fn erase(&mut self, s: usize) {
+            self.0[s].fill(0xff);
+        }
+        fn write(&mut self, s: usize, data: &[u8]) {
+            assert!(data.len().is_multiple_of(4) && self.0[s][..data.len()].iter().all(|b| *b == 0xff));
+            self.0[s][..data.len()].copy_from_slice(data);
+        }
+    }
+
+    #[test]
+    fn survives_power_loss_and_wipes() {
+        let (mut store, none) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));
+        assert!(none.is_none());
+        let mut c = Config::new([7; 32]);
+        store.save(&c, false);
+        c.hub = Some([8; 32]);
+        c.name = "Salon".into();
+        c.wifi = Some(Wifi { ssid: "a".into(), password: "b".into() });
+        store.save(&c, false);
+        assert!(Store::open(store.flash.clone()).1.unwrap() == c);
+
+        // Power lost in the middle of the next write: the previous copy is used.
+        let mut cut = store.flash.clone();
+        cut.erase(store.current ^ 1);
+        cut.0[store.current ^ 1][..8].copy_from_slice(b"WTRA\x09\0\0\0");
+        assert!(Store::open(cut).1.unwrap() == c);
+
+        store.save(&Config::new([9; 32]), true);
+        assert!(store.flash.0.iter().all(|s| !s.windows(32).any(|w| w == [7; 32])));
+        assert!(Store::open(store.flash).1.unwrap().hub.is_none());
+    }
+}

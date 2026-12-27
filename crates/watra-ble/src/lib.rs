@@ -1,0 +1,341 @@
+//! The smallest BLE host that Watra needs: a peripheral with one GATT service.
+//!
+//! The service is a pipe: the hub writes pieces to RX, the device notifies pieces on TX.
+//! There is no BLE pairing on purpose. Nothing is trusted here: every packet is
+//! authenticated and encrypted by the Watra session above, the same way on all links.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod att;
+
+use alloc::{collections::VecDeque, vec::Vec};
+
+/// `77617472-61xx-4b1d-8e5a-2f0c9d3ab7e1`, little-endian as on the air.
+pub const fn uuid(n: u8) -> [u8; 16] {
+    [0xe1, 0xb7, 0x3a, 0x9d, 0x0c, 0x2f, 0x5a, 0x8e, 0x1d, 0x4b, n, 0x61, 0x72, 0x74, 0x61, 0x77]
+}
+pub const SERVICE: [u8; 16] = uuid(1);
+pub const RX: [u8; 16] = uuid(2);
+pub const TX: [u8; 16] = uuid(3);
+
+/// ATT MTU we offer. With the L2CAP header it fills one 251 byte link layer packet.
+const MTU: usize = 247;
+/// A connection that does not complete a Watra handshake in this time is dropped, so a
+/// stranger cannot occupy the only slot.
+const AUTH_TIMEOUT_MS: u64 = 15_000;
+const QUEUE: usize = 32;
+
+const COMMAND: u8 = 1;
+const ACL: u8 = 2;
+const EVENT: u8 = 4;
+
+mod op {
+    pub const DISCONNECT: u16 = 0x0406;
+    pub const SET_EVENT_MASK: u16 = 0x0c01;
+    pub const RESET: u16 = 0x0c03;
+    pub const LE_SET_EVENT_MASK: u16 = 0x2001;
+    pub const LE_READ_BUFFER_SIZE: u16 = 0x2002;
+    pub const LE_SET_ADV_PARAMS: u16 = 0x2006;
+    pub const LE_SET_ADV_DATA: u16 = 0x2008;
+    pub const LE_SET_SCAN_RESPONSE: u16 = 0x2009;
+    pub const LE_SET_ADV_ENABLE: u16 = 0x200a;
+    pub const LE_SUGGEST_DATA_LENGTH: u16 = 0x2024;
+}
+
+/// Commands sent one after another, each when the previous one completed.
+const INIT: [u16; 9] = [
+    op::RESET,
+    op::SET_EVENT_MASK,
+    op::LE_SET_EVENT_MASK,
+    op::LE_READ_BUFFER_SIZE,
+    op::LE_SUGGEST_DATA_LENGTH,
+    op::LE_SET_ADV_PARAMS,
+    op::LE_SET_ADV_DATA,
+    op::LE_SET_SCAN_RESPONSE,
+    op::LE_SET_ADV_ENABLE,
+];
+
+/// Sends one H4 packet to the controller.
+pub trait Controller {
+    fn write(&mut self, packet: &[u8]);
+}
+impl<F: FnMut(&[u8])> Controller for F {
+    fn write(&mut self, packet: &[u8]) {
+        self(packet)
+    }
+}
+
+struct Conn {
+    handle: u16,
+    since: u64,
+    mtu: usize,
+    subscribed: bool,
+    closing: bool,
+    /// L2CAP PDU being put together from ACL fragments.
+    rx: Vec<u8>,
+}
+
+pub struct Peripheral {
+    name: Vec<u8>,
+    enabled: bool,
+    step: usize,
+    acl_len: usize,
+    acl_total: usize,
+    in_flight: usize,
+    conn: Option<Conn>,
+    queue: VecDeque<Vec<u8>>,
+}
+
+impl Peripheral {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.as_bytes()[..name.len().min(29)].to_vec(),
+            enabled: false,
+            step: 0,
+            acl_len: 27,
+            acl_total: 1,
+            in_flight: 0,
+            conn: None,
+            queue: VecDeque::new(),
+        }
+    }
+
+    /// Resets the controller and starts advertising. Safe to call again to start over.
+    pub fn start(&mut self, hci: &mut impl Controller) {
+        *self = Self { name: core::mem::take(&mut self.name), enabled: true, ..Self::new("") };
+        self.command(INIT[0], hci);
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.conn.is_some()
+    }
+
+    /// Size of one piece for [`Peripheral::notify`], or `None` when nobody is subscribed.
+    pub fn piece_len(&self) -> Option<usize> {
+        self.conn.as_ref().filter(|c| c.subscribed && !c.closing).map(|c| c.mtu - 3)
+    }
+
+    /// Room in the queue, in pieces. Check it first so that packets are never cut in half.
+    pub fn room(&self) -> usize {
+        QUEUE.saturating_sub(self.queue.len())
+    }
+
+    /// Queues one notification: `head` followed by `data`.
+    pub fn notify(&mut self, head: u8, data: &[u8], hci: &mut impl Controller) {
+        if self.piece_len().is_none_or(|n| n < data.len() + 1) || self.room() == 0 {
+            return;
+        }
+        let mut pdu = Vec::with_capacity(4 + data.len());
+        pdu.push(att::NOTIFY);
+        pdu.extend(att::TX_VALUE.to_le_bytes());
+        pdu.push(head);
+        pdu.extend(data);
+        self.l2cap(att::CID, &pdu, hci);
+    }
+
+    /// Drops connections that stay unauthenticated.
+    pub fn poll(&mut self, now: u64, authenticated: bool, hci: &mut impl Controller) {
+        if let Some(c) = &mut self.conn
+            && !authenticated
+            && !c.closing
+            && now.saturating_sub(c.since) > AUTH_TIMEOUT_MS
+        {
+            c.closing = true;
+            let [a, b] = c.handle.to_le_bytes();
+            self.send_command(op::DISCONNECT, &[a, b, 0x13], hci);
+        }
+    }
+
+    /// Handles one packet from the controller. `written` gets every piece written to RX.
+    pub fn receive(&mut self, now: u64, packet: &[u8], hci: &mut impl Controller, written: &mut impl FnMut(&[u8])) {
+        match packet {
+            [EVENT, code, _, params @ ..] => self.event(now, *code, params, hci),
+            [ACL, a, b, _, _, data @ ..] => self.acl(u16::from_le_bytes([*a, *b]), data, hci, written),
+            _ => (),
+        }
+    }
+
+    fn command(&self, opcode: u16, hci: &mut impl Controller) {
+        let mut p = [0u8; 32];
+        let len = match opcode {
+            op::SET_EVENT_MASK => {
+                p[..8].copy_from_slice(&0x3fff_ffff_ffff_ffffu64.to_le_bytes());
+                8
+            }
+            op::LE_SET_EVENT_MASK => {
+                p[0] = 0x1f;
+                8
+            }
+            op::LE_SUGGEST_DATA_LENGTH => {
+                p[..2].copy_from_slice(&251u16.to_le_bytes());
+                p[2..4].copy_from_slice(&2120u16.to_le_bytes());
+                4
+            }
+            op::LE_SET_ADV_PARAMS => {
+                p[..2].copy_from_slice(&160u16.to_le_bytes()); // 100 ms
+                p[2..4].copy_from_slice(&240u16.to_le_bytes()); // 150 ms
+                p[13] = 7; // all three channels
+                15
+            }
+            op::LE_SET_ADV_DATA => {
+                p[0] = 21;
+                p[1..4].copy_from_slice(&[2, 1, 6]); // general discoverable, no classic Bluetooth
+                p[4..6].copy_from_slice(&[17, 7]); // complete list of 128 bit services
+                p[6..22].copy_from_slice(&SERVICE);
+                32
+            }
+            op::LE_SET_SCAN_RESPONSE => {
+                let n = self.name.len();
+                p[0] = n as u8 + 2;
+                p[1..3].copy_from_slice(&[n as u8 + 1, 9]);
+                p[3..3 + n].copy_from_slice(&self.name);
+                32
+            }
+            op::LE_SET_ADV_ENABLE => {
+                p[0] = 1;
+                1
+            }
+            _ => 0,
+        };
+        self.send_command(opcode, &p[..len], hci);
+    }
+
+    fn send_command(&self, opcode: u16, params: &[u8], hci: &mut impl Controller) {
+        let mut p = [0u8; 36];
+        p[0] = COMMAND;
+        p[1..3].copy_from_slice(&opcode.to_le_bytes());
+        p[3] = params.len() as u8;
+        p[4..4 + params.len()].copy_from_slice(params);
+        hci.write(&p[..4 + params.len()]);
+    }
+
+    fn event(&mut self, now: u64, code: u8, p: &[u8], hci: &mut impl Controller) {
+        match (code, p) {
+            // Command complete.
+            (0x0e, [_, a, b, ret @ ..])
+                if self.step < INIT.len() && u16::from_le_bytes([*a, *b]) == INIT[self.step] =>
+            {
+                if let (op::LE_READ_BUFFER_SIZE, [0, lo, hi, n, ..]) = (INIT[self.step], ret) {
+                    let len = u16::from_le_bytes([*lo, *hi]) as usize;
+                    if len >= 27 && *n > 0 {
+                        (self.acl_len, self.acl_total) = (len, *n as usize);
+                    }
+                }
+                self.step += 1;
+                if let Some(next) = INIT.get(self.step) {
+                    self.command(*next, hci);
+                }
+            }
+            // Disconnected: forget everything about the peer and advertise again.
+            (0x05, [0, a, b, ..]) if self.owns(*a, *b) => {
+                self.conn = None;
+                self.queue.clear();
+                self.in_flight = 0;
+                self.command(op::LE_SET_ADV_ENABLE, hci);
+            }
+            // Number of completed packets.
+            (0x13, [_, entries @ ..]) => {
+                for e in entries.as_chunks::<4>().0 {
+                    if self.owns(e[0], e[1]) {
+                        self.in_flight = self.in_flight.saturating_sub(u16::from_le_bytes([e[2], e[3]]) as usize);
+                    }
+                }
+                self.flush(hci);
+            }
+            // LE connection complete.
+            (0x3e, [1, 0, a, b, ..]) => {
+                self.conn = Some(Conn {
+                    handle: u16::from_le_bytes([*a, *b]) & 0xfff,
+                    since: now,
+                    mtu: 23,
+                    subscribed: false,
+                    closing: false,
+                    rx: Vec::new(),
+                });
+            }
+            // Connection failed, for example advertising ended: start again.
+            (0x3e, [1, _, ..]) => self.command(op::LE_SET_ADV_ENABLE, hci),
+            _ => (),
+        }
+    }
+
+    fn owns(&self, a: u8, b: u8) -> bool {
+        self.conn.as_ref().is_some_and(|c| c.handle == u16::from_le_bytes([a, b]) & 0xfff)
+    }
+
+    fn acl(&mut self, head: u16, data: &[u8], hci: &mut impl Controller, written: &mut impl FnMut(&[u8])) {
+        let Some(c) = self.conn.as_mut().filter(|c| c.handle == head & 0xfff) else { return };
+        let continuation = head >> 12 & 3 == 1;
+        if !continuation {
+            c.rx.clear();
+        } else if c.rx.is_empty() {
+            return;
+        }
+        if c.rx.len() + data.len() > MTU + 4 {
+            c.rx.clear();
+            return;
+        }
+        c.rx.extend_from_slice(data);
+        let Some((&[l0, l1, c0, c1], body)) = c.rx.split_first_chunk::<4>() else { return };
+        let len = u16::from_le_bytes([l0, l1]) as usize;
+        if body.len() < len {
+            return;
+        }
+        let pdu = core::mem::take(&mut c.rx);
+        let body = &pdu[4..4 + len];
+        match u16::from_le_bytes([c0, c1]) {
+            att::CID => {
+                let mut client = att::Client { mtu: c.mtu, subscribed: c.subscribed };
+                let answer = att::handle(body, &self.name, &mut client, written);
+                (c.mtu, c.subscribed) = (client.mtu, client.subscribed);
+                if let Some(answer) = answer {
+                    self.l2cap(att::CID, &answer, hci);
+                }
+            }
+            // Signalling: refuse every request, ignore answers.
+            5 if matches!(body.first(), Some(0x12 | 0x14 | 0x16 | 0x17)) && body.len() > 1 => {
+                self.l2cap(5, &[1, body[1], 2, 0, 0, 0], hci);
+            }
+            // Security manager: pairing is not supported.
+            6 if body.first() == Some(&1) => self.l2cap(6, &[5, 5], hci),
+            _ => (),
+        }
+    }
+
+    fn l2cap(&mut self, cid: u16, body: &[u8], hci: &mut impl Controller) {
+        let Some(c) = &self.conn else { return };
+        let mut pdu = Vec::with_capacity(4 + body.len());
+        pdu.extend((body.len() as u16).to_le_bytes());
+        pdu.extend(cid.to_le_bytes());
+        pdu.extend(body);
+        for (i, part) in pdu.chunks(self.acl_len).enumerate() {
+            let head = c.handle | if i > 0 { 1 << 12 } else { 0 };
+            let mut p = Vec::with_capacity(5 + part.len());
+            p.push(ACL);
+            p.extend(head.to_le_bytes());
+            p.extend((part.len() as u16).to_le_bytes());
+            p.extend(part);
+            self.queue.push_back(p);
+        }
+        self.flush(hci);
+    }
+
+    /// Hands over as many packets as the controller has buffers for.
+    fn flush(&mut self, hci: &mut impl Controller) {
+        while self.in_flight < self.acl_total
+            && let Some(p) = self.queue.pop_front()
+        {
+            self.in_flight += 1;
+            hci.write(&p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

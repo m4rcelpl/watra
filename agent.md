@@ -1,0 +1,67 @@
+# Watra: zasady repozytorium
+
+Watra to niezależny system smart home inspirowany Home Assistantem: własny firmware na mikrokontrolery, własny hub i własny front-end. Ten plik obowiązuje ludzi i agentów. `AGENTS.md` i `CLAUDE.md` to dowiązania do niego.
+
+## Najważniejsze zasady
+
+1. **Piszemy sami.** Biblioteka zewnętrzna wchodzi tylko wtedy, gdy jest niezbędna i wyraźnie zmniejsza ilość kodu, który utrzymujemy. Każda nowa zależność wymaga zgody właściciela i wpisu w tabeli poniżej.
+2. **Żadnej chmury i żadnego cudzego oprogramowania w działaniu.** System ma działać w całości bez internetu.
+3. **Bezpieczeństwo przed wygodą.** Nie wolno dodać ścieżki, która omija szyfrowaną sesję, nawet tymczasowo i do testów.
+4. **Redundancja.** Każda funkcja sterownika działa tak samo przez USB, Wi-Fi i Bluetooth. Nic nie może zależeć od jednego łącza.
+5. **Prosto.** Najpierw szukamy rozwiązania, które usuwa kod. Bez warstw i opcji „na przyszłość”.
+
+## Zależności
+
+| Zależność | Gdzie | Dlaczego |
+|---|---|---|
+| `esp-radio` | firmware | Sterownik Wi-Fi i Bluetooth, zatwierdzony wyjątek. Zawiera zamknięte pliki binarne Espressif |
+| `esp-hal`, `esp-rtos`, `esp-alloc` | firmware | Wymaga ich `esp-radio`: rejestry, przełączanie zadań sterownika, pamięć. Skoro są, używamy też sterowników peryferiów z `esp-hal` |
+| `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
+| `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
+
+Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust, `espflash`, Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
+
+Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/UDP/DHCP, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, serwer HTTP, JSON i wykres.
+
+## Układ
+
+| Katalog | Zawartość |
+|---|---|
+| `crates/watra-proto` | Protokół wspólny dla sterownika i huba |
+| `crates/watra-node` | Logika sterownika bez sprzętu: parowanie, sesje, żądania, ustawienia |
+| `crates/watra-net` | Stos IPv4 dla sterownika |
+| `crates/watra-ble` | Host BLE dla sterownika |
+| `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
+| `firmware` | ESP32-C6, osobny workspace, bo buduje się na inny procesor |
+| `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
+| `web` | Front-end bez etapu budowania, wkompilowany w hub |
+| `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
+
+`docs/protocol.md` opisuje protokół i model zagrożeń, `PLAN.md` kolejne kroki.
+
+## Zasady kodu
+
+- Kod, komentarze i commity po angielsku. Dokumentacja i teksty w interfejsie po polsku.
+- Komentarz mówi **dlaczego**, nie co. Zwykłe zdania, bez żargonu.
+- `unsafe` jest zabronione poza `firmware/`. Tam każdy blok ma komentarz `// Safety:`.
+- Dane z zewnątrz (radio, kabel, przeglądarka) nigdy nie mogą wywołać paniki. Do ich czytania służy `codec::Reader`, a nie indeksowanie.
+- Pętla główna firmware'u nigdy nie czeka. Każdy moduł ma `poll`, który od razu wraca.
+- Nowa funkcja sterownika to nowa encja w `firmware/src/board.rs`. Hub i front-end nie powinny wymagać zmian, chyba że pojawia się nowy rodzaj encji.
+- Po restarcie wszystkie wyjścia są wyłączone.
+- Front-end: tekst wstawiamy przez `textContent`, nigdy przez `innerHTML`. CSP zabrania skryptów i stylów w HTML.
+
+## Zasady bezpieczeństwa
+
+- Klucze, hasła i `~/.watra` nie trafiają do repo, logów ani komunikatów błędów.
+- Parowanie i czyszczenie sterownika działa tylko przez kabel USB.
+- Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi.
+- Hub nasłuchuje tylko na `127.0.0.1`, dopóki nie ma TLS.
+- Zmiana w protokole wymaga testu, który próbuje go oszukać, a zmiana niezgodna wstecz nowej wartości w `Link::prologue`.
+- Nie palimy eFuse'ów (Secure Boot, Flash Encryption) bez wyraźnej zgody właściciela. Tego nie da się cofnąć.
+
+## Praca
+
+- Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh` (najpierw zatrzymaj hub).
+- Bez sprzętu: `cargo run -p watra-sim -- /tmp/sim.sock "Test"` i `cargo run -p watra-hub -- --simulator /tmp/sim.sock`.
+- Praca nad stroną bez przebudowy: `cargo run -p watra-hub -- --web web`.
+- W opisie zmiany piszemy, co sprawdzono na sprzęcie, a czego nie.

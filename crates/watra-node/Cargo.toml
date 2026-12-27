@@ -1,0 +1,12 @@
+[package]
+name = "watra-node"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Device logic independent of the hardware: pairing, sessions, requests, settings"
+
+[dependencies]
+watra-proto = { path = "../watra-proto" }
+
+[lints]
+workspace = true
