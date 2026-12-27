@@ -163,7 +163,12 @@ impl<P: Platform> Node<P> {
             let at = config.controls.iter().position(|c| c.id == id).ok_or(Rejected)?;
             let old = config.controls.remove(at);
             config.shares.retain(|s| s.control != id);
-            return Ok(self.change(config, true, |node| node.release(&old)));
+            let status = self.adopt(config, true);
+            if status == Status::Ok {
+                self.pulses.retain(|p| p.0 != id);
+                self.platform.write(old.pin, gpio::pack(gpio::OFF, 0));
+            }
+            return Ok(status);
         }
         let mut new = Control::read(args)?;
         let is_pin = self
@@ -186,36 +191,14 @@ impl<P: Platform> Node<P> {
                 *config.controls.iter_mut().find(|c| c.id == id).ok_or(Rejected)? = new.clone();
             }
         }
-        let status = self.change(config, false, |node| {
-            // The pin stays the same, so it goes to its new rest at once, without floating in between.
-            node.pulses.retain(|p| p.0 != new.id);
-            node.platform.write(new.pin, new.level(false));
-        });
+        let status = self.adopt(config, false);
         if status == Status::Ok {
+            // The pin stays the same, so it goes to its new rest at once, without floating in between.
+            self.pulses.retain(|p| p.0 != new.id);
+            self.platform.write(new.pin, new.level(false));
             out.u8(new.id);
         }
         Ok(status)
-    }
-
-    /// Lets go of the pin of a control.
-    fn release(&mut self, c: &Control) {
-        self.pulses.retain(|p| p.0 != c.id);
-        self.platform.write(c.pin, gpio::pack(gpio::OFF, 0));
-    }
-
-    /// Takes over new settings, but only when they will survive a restart. Otherwise a link that looks
-    /// revoked would come back, or a relay would start the wrong way round. With `wipe` the old keys
-    /// are gone from the flash too.
-    fn change(&mut self, config: Config, wipe: bool, apply: impl FnOnce(&mut Self)) -> Status {
-        if !self.platform.save(&config, wipe) {
-            return Status::Failed;
-        }
-        if config.controls != self.config.controls {
-            self.revision = self.revision.wrapping_add(1);
-        }
-        self.config = config;
-        apply(self);
-        Status::Ok
     }
 
     /// See [`msg::Op::Share`].
@@ -226,7 +209,7 @@ impl<P: Platform> Node<P> {
             if config.shares.len() == self.config.shares.len() {
                 return Err(Rejected);
             }
-            return Ok(self.change(config, true, |_| ()));
+            return Ok(self.adopt(config, true));
         }
         let new = Share::read(args)?;
         let known = self.config.controls.iter().any(|c| c.id == new.control);
@@ -241,7 +224,7 @@ impl<P: Platform> Node<P> {
         }
         let mut config = self.config.clone();
         config.shares.push(new);
-        Ok(self.change(config, false, |_| ()))
+        Ok(self.adopt(config, false))
     }
 
     pub(crate) fn encode_controls(&self, w: &mut Writer) {

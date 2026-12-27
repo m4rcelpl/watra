@@ -161,7 +161,7 @@ impl Rig {
         let (_, mut a) = self.node.platform.sent.pop().unwrap();
         let a = s.open(&mut a).unwrap();
         assert_eq!((a[0], &a[1..9]), (msg::RESP, &id.to_le_bytes()[..]));
-        [Status::Ok, Status::BadRequest, Status::Unsupported, Status::Stale][a[9] as usize]
+        [Status::Ok, Status::BadRequest, Status::Unsupported, Status::Stale, Status::Failed][a[9] as usize]
     }
 }
 
@@ -669,6 +669,42 @@ fn nothing_is_saved_after_a_reset() {
     r.tick(GOODBYE_MS - 1);
     r.node.poll();
     assert!(r.node.platform.saved.is_none() && r.node.platform.sent.is_empty(), "no news either");
+}
+
+#[test]
+fn what_cannot_be_saved_does_not_happen() {
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
+    let before = r.node.config.clone();
+    r.node.platform.worn = true;
+    let tunnel = [&texts(&["a.pl", "konto", "sekret"])[..], &[7; 16]].concat();
+    let changes = [
+        (Op::Pin, texts(&["nowy-pin"])),
+        (Op::Bluetooth, texts(&["garaz-77"])),
+        (Op::Rename, texts(&["Brama"])),
+        (Op::Tunnel, tunnel),
+        (Op::Reset, vec![]),
+    ];
+    for (i, (op, args)) in changes.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 1 + i as u64, *op, args).unwrap().0, Status::Failed as u8, "{i}");
+    }
+    // The same for a network that works, and for the cable.
+    assert_eq!(web(&mut r, &mut s, 9, Op::WifiSet, &texts(&["nowa", "haslo123"])).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    r.node.platform.net = Some(network(NetState::Online, ""));
+    r.node.poll();
+    assert!(r.node.trial.is_none() && r.node.failed.1 == "NotSaved");
+    r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &[9; 32][..]].concat());
+    assert!(before == r.node.config && !r.node.erased && r.node.reboot_at.is_none());
+    // A paired one stays with its hub.
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    r.node.platform.worn = true;
+    for (i, op) in [Op::Unpair, Op::Reset, Op::WifiClear].into_iter().enumerate() {
+        assert_eq!(r.request(Link::Usb, &mut hub, 1 + i as u64, op, &[]), Status::Failed);
+    }
+    assert!(r.node.is_paired() && !r.node.erased);
 }
 
 #[test]

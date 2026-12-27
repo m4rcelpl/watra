@@ -117,7 +117,7 @@ pub enum Kind {
     Gpio = 3,
     /// 0 or 1.
     Switch = 4,
-    /// 1 starts it, and it ends by itself. The value is 1 meanwhile.
+    /// [`PRESS`] starts it, and it ends by itself. The value is 1 meanwhile.
     Button = 5,
 }
 

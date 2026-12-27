@@ -52,6 +52,7 @@ const ERROR = {
   unsure: "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim spróbujesz znowu.",
   expired: "Nie wysłano, więc nic się nie stało. Spróbuj ponownie.",
   stale: "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie.",
+  failed: "Sterownik nie mógł tego wykonać ani zapisać. Nic się nie zmieniło, spróbuj ponownie.",
   no_tool: "Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash.",
   no_firmware: "Brakuje zbudowanego firmware'u. Uruchom: cd firmware && cargo build --release.",
   flash_failed: "Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie.",
@@ -65,6 +66,7 @@ const WIFI_FAILURE = {
   HandshakeTimeout: "złe hasło",
   Timeout: "przekroczono czas",
   NoAddress: "sieć nie przydzieliła adresu",
+  NotSaved: "sterownik nie mógł zapisać ustawień",
 };
 
 const TUNNEL_FAILURE = {
