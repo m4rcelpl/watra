@@ -225,6 +225,14 @@ fn state_goes_out_on_every_live_link() {
 }
 
 #[test]
+fn rejects_malformed_history_cursors() {
+    let mut r = Rig::paired();
+    let mut s = r.connect(Link::Usb, 1);
+    assert_eq!(r.request(Link::Usb, &mut s, 1, Op::History, &[0; 3]), Status::BadRequest);
+    assert_eq!(r.request(Link::Usb, &mut s, 2, Op::History, &[0; 5]), Status::BadRequest);
+}
+
+#[test]
 fn bad_requests_and_unpair() {
     let mut r = Rig::paired();
     let mut s = r.connect(Link::Usb, 1);
@@ -454,7 +462,9 @@ fn a_new_device_lets_a_phone_do_only_the_setup() {
     let mut other = stranger.connect(&mut r);
     assert!(web(&mut r, &mut other, 1, Op::Net, &[]).is_some());
     let mut s = owner.connect(&mut r);
-    for (i, op) in [Op::Set, Op::Pin, Op::WifiSet, Op::Bluetooth, Op::Tunnel, Op::Reset].into_iter().enumerate() {
+    for (i, op) in
+        [Op::Set, Op::Pin, Op::WifiSet, Op::Bluetooth, Op::Tunnel, Op::Reset, Op::History].into_iter().enumerate()
+    {
         assert_eq!(web(&mut r, &mut s, 1 + i as u64, op, &LIGHT).unwrap().0, Status::Unsupported as u8);
     }
     for (i, bad) in [
@@ -502,7 +512,7 @@ fn a_new_device_lets_a_phone_do_only_the_setup() {
     assert!(r.node.receive_web(Place::Home, &mut late).is_none());
     // The same session goes on, but only so that the phone sees the new address.
     assert_eq!(web(&mut r, &mut s, 3, Op::Net, &[]).unwrap().0, 0);
-    let more = [Op::Set, Op::Pin, Op::Tunnel, Op::Reset, Op::Setup, Op::Identify, Op::WifiScan];
+    let more = [Op::Set, Op::Pin, Op::Tunnel, Op::Reset, Op::Setup, Op::Identify, Op::WifiScan, Op::History];
     for (i, op) in more.into_iter().enumerate() {
         assert_eq!(web(&mut r, &mut s, 4 + i as u64, op, &LIGHT).unwrap().0, Status::Unsupported as u8);
     }

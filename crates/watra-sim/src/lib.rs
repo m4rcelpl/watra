@@ -4,6 +4,7 @@ use std::{collections::HashMap, fs::File, io::Read, time::Instant};
 use watra_node::{
     AccessPoint, Net, Node, Platform,
     config::{Config, Tunnel, Wifi},
+    history,
 };
 use watra_proto::{
     Link,
@@ -44,6 +45,8 @@ pub struct Sim {
     /// What a real device keeps in its flash.
     pub saved: Option<Config>,
     scan: bool,
+    log: history::Memory,
+    last: Option<u32>,
 }
 
 fn offline() -> Net {
@@ -64,6 +67,15 @@ pub fn random() -> Key {
 }
 
 impl Sim {
+    pub fn sample(&mut self) {
+        let minute = (self.start.elapsed().as_secs() / 60) as u32;
+        if self.last != Some(minute) {
+            let temperature = self.read(1);
+            history::record(&mut self.log, 0, minute, temperature, false);
+            self.last = Some(minute);
+        }
+    }
+
     pub fn node(name: &str) -> Node<Sim> {
         let mut config = Config::new(random());
         config.name = name.into();
@@ -82,6 +94,8 @@ impl Sim {
             tunnel: (config.tunnel.clone(), true),
             saved: Some(config.clone()),
             scan: false,
+            log: history::Memory::default(),
+            last: None,
         };
         sim.wifi_apply(config.wifi.as_ref());
         Node::new(sim, config)
@@ -106,6 +120,10 @@ impl Platform for Sim {
     }
     fn save(&mut self, config: &Config, _: bool) {
         self.saved = Some(config.clone());
+    }
+    fn history(&mut self, cursor: u32, out: &mut watra_proto::codec::Writer) -> Status {
+        self.sample();
+        if history::page(&mut self.log, 0, self.last.unwrap_or(0), cursor, out) { Status::Ok } else { Status::Failed }
     }
     fn reboot(&mut self) {
         self.rebooted = true;

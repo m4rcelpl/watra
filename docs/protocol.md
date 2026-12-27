@@ -38,7 +38,7 @@ Stan sterownik wysyła wszystkimi żywymi łączami naraz. Hub bierze pierwszą 
 
 Włącza je encja `power_save`, o tym samym numerze na każdej płytce. Ustawienie zostaje w pamięci sterownika.
 
-- Sterownik śpi 5 minut, potem startuje od nowa i czeka na huba na wszystkich łączach naraz.
+- Po 5 minutach sterownik czeka na huba na wszystkich łączach naraz. W międzyczasie budzi się na pomiar co minutę, bez uruchamiania radia.
 - Zasypia 3 s po raporcie, 15 s po poleceniu użytkownika, a gdy huba nie ma, po 30 s.
 - Przed snem wysyła `SLEEP` z liczbą sekund i powtarza go, bo radio gubi pakiety. Od tej chwili niczego nie przyjmuje.
 - Hub odmawia poleceń dla śpiącego sterownika. Wyjątkiem jest samo oszczędzanie energii: tę zmianę hub pamięta i przekazuje przy wybudzeniu.
@@ -122,3 +122,25 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 - **Rozładowanie baterii.** Kto zagłusza radio, sprawi, że sterownik będzie po każdym wybudzeniu szukał huba przez 30 s zamiast kilku.
 - **WPA3.** Sterownik radiowy go nie obsługuje, sieć musi pozwalać na WPA2.
 - **Konto użytkownika na komputerze z hubem.** Kto je przejmie, ma klucze z `~/.watra`. Inny program na tym samym komputerze, który wystawi stronę na `127.0.0.1`, może też dostać ciasteczko sesji, bo ciasteczka nie rozróżniają portów.
+
+## Historia temperatury układu
+
+Sterownik sam zapisuje jeden pomiar na minutę, nawet bez huba, telefonu i sieci.
+Panel sterownika pokazuje godzinę, dobę lub 7 dni (10 080 minut pracy).
+Zegar RTC odmierza czas także w głębokim śnie. Przeglądarka przelicza wiek próbek
+na przybliżone daty według własnego zegara. W głębokim śnie zegar może się rozjechać. Po restarcie innym niż wybudzenie
+sterownik kontynuuje zapis za ostatnią zajętą pozycją. Wykres przerywa linię
+i ostrzega, że wcześniejsze daty pomijają nieznany czas przerwy.
+
+Partycja `watra_log` zajmuje ostatnie 64 KiB z 4 MiB. Każdy z 16 sektorów
+mieści 960 minut. Nagłówek zawiera identyfikator sterownika i numer bloku.
+Po resecie fabrycznym nowa tożsamość nie widzi poprzednich pomiarów.
+Starsze dane fizycznie znikają przy ponownym użyciu sektora. Słowo pomiaru
+zawiera wartość i jej dopełnienie, dzięki czemu niepełny zapis zostawia lukę.
+
+`History` (19) działa w zaszyfrowanej sesji huba lub właściciela z PIN-em.
+Argument to u32, górna granica minut bez tej granicy (0 zaczyna od najnowszej).
+Odpowiedź zawiera faktyczną granicę u32, kursor kolejnej strony u32 (0 kończy)
+i do 480 wartości u16 od najnowszej. 0xffff oznacza brak pomiaru.
+Bit 15 oznacza początek po utracie zegara, pozostałe bity to setne części °C
+powiększone o 10 000. Panel huba nadal korzysta z własnej historii godzinnej.

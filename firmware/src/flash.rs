@@ -45,3 +45,28 @@ impl config::Flash for Sectors {
         unsafe { self.0.write(address(sector), &words) }.expect("sector is erased and in range");
     }
 }
+
+// watra_log follows both application slots. Never address it through the settings API.
+const LOG: u32 = 0x3f0000;
+impl watra_node::history::Storage for Sectors {
+    fn load(&mut self, sector: u32, word: usize, data: &mut [u32]) -> bool {
+        sector < 16
+            && word + data.len() <= SECTOR / 4
+            && self.0.read(LOG + sector * SECTOR as u32 + word as u32 * 4, data).is_ok()
+    }
+    fn put(&mut self, sector: u32, word: usize, data: &[u32]) -> bool {
+        if sector >= 16 || word + data.len() > SECTOR / 4 {
+            return false;
+        }
+        // Safety: the checked range lies entirely in the unmapped history partition.
+        unsafe { self.0.write(LOG + sector * SECTOR as u32 + word as u32 * 4, data) }.is_ok()
+    }
+    fn clear(&mut self, sector: u32) -> bool {
+        if sector >= 16 {
+            return false;
+        }
+        let start = LOG + sector * SECTOR as u32;
+        // Safety: only a complete sector of the unmapped history partition is erased.
+        unsafe { self.0.erase(start, start + SECTOR as u32) }.is_ok()
+    }
+}

@@ -60,6 +60,7 @@ pub enum Op {
     Setup = 17,
     /// Erases every setting and restarts.
     Reset = 18,
+    History = 19,
 }
 
 /// Whether this may protect a device: not short, and not the first thing that everybody tries.
@@ -75,7 +76,7 @@ impl Op {
         use Op::*;
         [
             Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
-            Bluetooth, Net, Setup, Reset,
+            Bluetooth, Net, Setup, Reset, History,
         ]
         .into_iter()
         .find(|op| *op as u8 == v)

@@ -1,4 +1,4 @@
-// One line over the last hour, with a crosshair and a table of the same data.
+// One line over the selected interval, with a crosshair and a table of the same data.
 
 const NS = "http://www.w3.org/2000/svg";
 const HEIGHT = 160;
@@ -13,13 +13,14 @@ function svg(name, attributes = {}, text) {
 }
 
 const clock = new Intl.DateTimeFormat("pl", { hour: "2-digit", minute: "2-digit" });
-const exact = new Intl.DateTimeFormat("pl", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const exact = new Intl.DateTimeFormat("pl", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 export class Chart {
   /** `format` turns a value into text with its unit. */
   constructor(label, format) {
     this.format = format;
     this.points = [];
+    this.span = HOUR;
     this.at = null;
     /** A longer pause between points breaks the line. */
     this.gap = 30_000;
@@ -33,7 +34,10 @@ export class Chart {
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "Dane w tabeli";
-    details.append(summary, this.table);
+    this.more = document.createElement("button");
+    this.more.textContent = "Pokaż starsze pomiary";
+    this.more.hidden = true;
+    details.append(summary, this.table, this.more);
     details.addEventListener("toggle", () => this.fillTable(details.open));
     this.root.append(this.svg, this.tip, details);
 
@@ -51,15 +55,17 @@ export class Chart {
   }
 
   set(points) {
+    this.select(null);
     this.points = points;
+    this.fillTable(this.table.parentElement.open);
     this.draw();
   }
 
   add(time, value) {
     const last = this.points.at(-1);
-    if (last && time - last[0] < 5000) return;
+    if (last && time - last[0] < (this.span > HOUR ? 60000 : 5000)) return;
     this.points.push([time, value]);
-    while (time - this.points[0][0] > HOUR) this.points.shift();
+    while (time - this.points[0][0] > this.span) this.points.shift();
     this.draw();
   }
 
@@ -91,14 +97,15 @@ export class Chart {
         svg("text", { x: PAD.left - 8, y: y(v) + 4, "text-anchor": "end" }, v),
       );
     }
+    const axis = this.span > HOUR ? exact : clock;
     this.svg.append(
-      svg("text", { x: PAD.left, y: HEIGHT - 4 }, clock.format(start)),
-      svg("text", { x: width - PAD.right, y: HEIGHT - 4, "text-anchor": "end" }, clock.format(end)),
+      svg("text", { x: PAD.left, y: HEIGHT - 4 }, axis.format(start)),
+      svg("text", { x: width - PAD.right, y: HEIGHT - 4, "text-anchor": "end" }, axis.format(end)),
     );
     // A gap in the data stays a gap in the line.
     let path = "";
     this.points.forEach(([t, v], i) => {
-      const gap = i === 0 || t - this.points[i - 1][0] > this.gap;
+      const gap = i === 0 || this.points[i][2] || t - this.points[i - 1][0] > this.gap;
       path += `${gap ? "M" : "L"}${x(t).toFixed(1)} ${y(v).toFixed(1)}`;
     });
     const [t, v] = this.points.at(-1);
@@ -134,20 +141,27 @@ export class Chart {
     this.tip.style.left = `${Math.min(Math.max(px, 70), this.svg.clientWidth - 70)}px`;
   }
 
-  /** One row per five minutes. */
+  /** Keep the table bounded for long intervals. */
   fillTable(open) {
     this.table.replaceChildren();
+    this.more.onclick = null;
+    this.more.hidden = true;
     if (!open) return;
     const row = this.table.createTHead().insertRow();
-    for (const name of ["Godzina", "Wartość"]) row.append(Object.assign(document.createElement("th"), { textContent: name }));
+    for (const name of ["Data i godzina", "Wartość"]) row.append(Object.assign(document.createElement("th"), { textContent: name }));
     const body = this.table.createTBody();
-    let next = Infinity;
-    for (const [t, v] of this.points.toReversed()) {
-      if (t > next) continue;
-      next = t - HOUR / 12;
-      const r = body.insertRow();
-      r.insertCell().textContent = exact.format(t);
-      r.insertCell().textContent = this.format(v);
-    }
+    const points = this.points.toReversed();
+    let i = 0;
+    this.more.onclick = () => {
+      const stop = Math.min(points.length, i + 180);
+      while (i < stop) {
+        const [t, v] = points[i++];
+        const r = body.insertRow();
+        r.insertCell().textContent = exact.format(t);
+        r.insertCell().textContent = this.format(v);
+      }
+      this.more.hidden = i === points.length;
+    };
+    this.more.onclick();
   }
 }

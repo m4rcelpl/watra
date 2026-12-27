@@ -202,6 +202,7 @@ fn main() -> std::io::Result<()> {
         }
         node.platform.net.tunnel = tunnel.state();
         node.platform.net.tunnel_detail = tunnel.failure.to_string();
+        node.platform.sample();
         node.poll();
         for (link, packet) in std::mem::take(&mut node.platform.out) {
             match (link, &mut cable, hub) {
