@@ -31,6 +31,8 @@ Przy pierwszym uruchomieniu macOS zapyta, czy „Watra Bluetooth” może używa
 
 Od tej chwili sterownik działa sam, bez komputera i bez huba. Zrób konfigurację od razu po podłączeniu: do tego momentu może ją zrobić każdy w zasięgu.
 
+Zasilaj go potem z ładowarki. Gdy jest podłączony do komputera z działającym hubem, ruch na USB zagłusza radio i panel w telefonie działa wolniej.
+
 ## Panel sterownika
 
 Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. Telefon robi to tylko raz. W panelu są też wszystkie ustawienia: nazwa, sieć, PIN, Bluetooth, dostęp z internetu, ponowne uruchomienie i ustawienia fabryczne.

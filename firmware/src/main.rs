@@ -63,7 +63,7 @@ fn main() -> ! {
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0);
 
     let board = board::Board::new(board::Pins {
-        rgb: p.GPIO8,
+        rgb: p.GPIO15,
         rmt: p.RMT,
         rmt_channel: p.RMT_CH0,
         adc: p.ADC1,
@@ -77,9 +77,9 @@ fn main() -> ! {
         gpio5: p.GPIO5,
         gpio6: p.GPIO6,
         gpio7: p.GPIO7,
+        gpio8: p.GPIO8,
         gpio10: p.GPIO10,
         gpio11: p.GPIO11,
-        gpio15: p.GPIO15,
         gpio18: p.GPIO18,
         gpio19: p.GPIO19,
         gpio20: p.GPIO20,

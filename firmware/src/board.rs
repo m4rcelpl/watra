@@ -31,8 +31,8 @@ const fn pin(n: u8, flags: u8, name: &'static str) -> Entity<'static> {
     entity(GPIO + n, Kind::Gpio, Unit::None, flags, name)
 }
 
-/// Left out on purpose: 12 and 13 are the USB cable, 16 and 17 the serial console,
-/// 24 to 30 the flash.
+/// Left out on purpose: 15 is the RGB LED of our board (many others have it on 8), 12 and 13 are
+/// the USB cable, 16 and 17 the serial console, 24 to 30 the flash.
 pub static ENTITIES: &[Entity<'static>] = &[
     entity(TEMPERATURE, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
     entity(RGB, Kind::Light, Unit::None, 0, "rgb"),
@@ -49,9 +49,9 @@ pub static ENTITIES: &[Entity<'static>] = &[
     pin(5, ANALOG, "GPIO5"),
     pin(6, ANALOG, "GPIO6"),
     pin(7, 0, "GPIO7"),
+    pin(8, 0, "GPIO8"),
     pin(10, 0, "GPIO10"),
     pin(11, 0, "GPIO11"),
-    pin(15, 0, "GPIO15"),
     pin(18, 0, "GPIO18"),
     pin(19, 0, "GPIO19"),
     pin(20, 0, "GPIO20"),
@@ -63,7 +63,7 @@ pub static ENTITIES: &[Entity<'static>] = &[
 macro_rules! pins {
     ($($name:ident: $ty:ident),* $(,)?) => {
         pub struct Pins {
-            pub rgb: GPIO8<'static>,
+            pub rgb: GPIO15<'static>,
             pub rmt: RMT<'static>,
             pub rmt_channel: RMT_CH0<'static>,
             pub adc: ADC1<'static>,
@@ -80,7 +80,7 @@ macro_rules! pins {
 use esp_hal::gpio::Pin;
 pins! {
     gpio0: GPIO0, gpio1: GPIO1, gpio2: GPIO2, gpio3: GPIO3, gpio4: GPIO4, gpio5: GPIO5,
-    gpio6: GPIO6, gpio7: GPIO7, gpio10: GPIO10, gpio11: GPIO11, gpio15: GPIO15, gpio18: GPIO18,
+    gpio6: GPIO6, gpio7: GPIO7, gpio8: GPIO8, gpio10: GPIO10, gpio11: GPIO11, gpio18: GPIO18,
     gpio19: GPIO19, gpio20: GPIO20, gpio21: GPIO21, gpio22: GPIO22, gpio23: GPIO23,
 }
 
@@ -205,7 +205,7 @@ impl Board {
             .with_pin(p.rgb);
         let voltmeter = Voltmeter::new(p.adc);
         let mut slots = slots(
-            p.gpio0, p.gpio1, p.gpio2, p.gpio3, p.gpio4, p.gpio5, p.gpio6, p.gpio7, p.gpio10, p.gpio11, p.gpio15,
+            p.gpio0, p.gpio1, p.gpio2, p.gpio3, p.gpio4, p.gpio5, p.gpio6, p.gpio7, p.gpio8, p.gpio10, p.gpio11,
             p.gpio18, p.gpio19, p.gpio20, p.gpio21, p.gpio22, p.gpio23,
         );
         slots.iter_mut().for_each(|s| s.set(gpio::OFF, 0));

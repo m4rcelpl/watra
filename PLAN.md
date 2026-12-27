@@ -23,14 +23,16 @@
 - [x] Usypianie: budzenie co 5 minut i raport osobno przez USB, Wi-Fi i Bluetooth.
 - [x] Panel sterownika w Chrome na macOS: po adresie IP, sterowanie i 50 pobrań bez błędu przy włączonym Bluetooth.
 - [x] Aktywacja pustej płytki z panelu huba (13 s), błędne hasło sieci, PIN i blokada zgadywania przez Wi-Fi, reset z huba.
+- [x] Pierwsza konfiguracja telefonem w sieci `Watra-xxxxxxxx` i logowanie PIN-em.
 - [x] Sterowanie przez Bluetooth z Chrome na macOS.
-- [ ] Pierwsza konfiguracja telefonem w sieci `Watra-xxxxxxxx`: czy strona otwiera się sama na Androidzie i iPhonie i czy telefon wytrzymuje zmianę kanału.
+- [ ] Czy strona konfiguracji otwiera się sama na Androidzie i iPhonie.
+- [ ] Światło diody RGB na GPIO15.
 - [ ] Reset przytrzymaniem BOOT.
 - [ ] Bluetooth z telefonu z Androidem, razem z podłączonym hubem.
 - [ ] Panel na prawdziwym telefonie, po nazwie `.local`.
 - [x] Tunel z płytki: panel w Chrome przez internet, pięć restartów, 40 pobrań naraz z fałszywymi pakietami.
 - [ ] Tunel z własną domeną, telefon przez LTE, doba ciągłej pracy, restart routera.
-- [ ] Wi-Fi przy połączonym Bluetooth. Radio jest wspólne i pakiety czekają nawet ponad sekundę. Rzadszy rytm Bluetooth i usypianie modemu nie pomogły.
+- [ ] Opóźnienia Wi-Fi przy kablu w komputerze. Gdy hub trzyma otwarty port USB, ping rośnie średnio z około 30 do 500 ms, bo ruch na USB zagłusza radio. Bez otwartego portu, na przykład na ładowarce, jest dobrze, także z włączonym Bluetooth. Do rozważenia: hub zamyka port sterownika, który działa samodzielnie.
 - [ ] Rzeczywisty pobór prądu. Na razie jest tylko szacunek, potrzebny jest miernik.
 - [x] Bluetooth między płytką a macOS: sterowanie, skan sieci i powrót po restarcie przy odciętym USB i Wi-Fi.
 
