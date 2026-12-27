@@ -15,7 +15,7 @@ use esp_hal::{
 };
 use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, Status, UNKNOWN, Unit, gpio};
 
-const TEMPERATURE: u8 = 1;
+pub const TEMPERATURE: u8 = 1;
 const RGB: u8 = 2;
 const BUTTON: u8 = 3;
 pub const RSSI: u8 = 4;
@@ -220,7 +220,7 @@ impl Board {
             temperature: UNKNOWN,
             slots,
             voltmeter,
-            next_sample: 200,
+            next_sample: 0,
             now: 0,
         }
     }

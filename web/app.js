@@ -191,16 +191,45 @@ function sender(path, entity) {
 
 function sensorCard(device, entity) {
   const value = h("p.reading");
-  const chart = new Chart(`${ENTITY[entity.name] ?? entity.name}, ostatnia godzina`, (v) => `${number(v, 1)} °C`);
-  connection.measurements(device.id, entity.id)
-    .then((points) => chart.set(points.map(([t, v]) => [t, v / 100])))
-    .catch(() => {});
+  const local = !connection.hub && !device.limited && !device.new && entity.name === "chip_temperature";
+  const chart = new Chart(ENTITY[entity.name] ?? entity.name, (v) => `${number(v, 1)} °C`);
+  const range = h("select", { ariaLabel: "Zakres historii temperatury" },
+    h("option", { value: 60 }, "Ostatnia godzina"), h("option", { value: 1440 }, "24 godziny"),
+    h("option", { value: 10080 }, "7 dni"));
+  const note = h("p.muted.small");
+  const retry = h("button", { hidden: true }, "Spróbuj ponownie");
+  let version = 0;
+  let previous = 0;
+  async function load() {
+    const mine = ++version;
+    retry.hidden = true;
+    chart.span = Number(range.value) * 60000;
+    note.textContent = "Pobieranie historii…";
+    try {
+      const points = await connection.measurements(device.id, entity.id, Number(range.value), () => mine === version);
+      if (mine !== version) return;
+      chart.set(points.map(([t, v, restart]) => [t, v / 100, restart]));
+      note.textContent = points.some((p, i) => i && p[2])
+        ? "Po restarcie wcześniejsze daty są przybliżone i pomijają czas bez zasilania."
+        : "Jeden pomiar na minutę. Czas według zegara przeglądarki.";
+    } catch {
+      if (mine !== version) return;
+      retry.hidden = false;
+      note.textContent = "Nie udało się pobrać historii.";
+      chart.set([]);
+    }
+  }
+  retry.addEventListener("click", load);
+  range.addEventListener("change", load);
+  if (local || connection.hub) load();
   return {
-    root: h("section.card.live", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), value, chart.root),
+    root: h("section.card.live", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), value,
+      ...(local ? [range, note, retry] : []), chart.root),
     update(e, now, online, d) {
+      if (local && online && previous && now - previous > 90000) load();
+      if (online) previous = now;
       const saving = d.entities.some((x) => x.name === "power_save" && x.value);
-      // One report every five minutes is not a gap.
-      chart.gap = saving ? 400_000 : 30_000;
+      chart.gap = local ? 90000 : saving ? 400_000 : 30_000;
       if (e.value === null) return value.replaceChildren("–");
       value.replaceChildren(number(e.value / 100, 1), h("small", {}, "°C"));
       if (online) chart.add(now, e.value / 100);

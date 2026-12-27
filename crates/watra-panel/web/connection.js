@@ -11,7 +11,7 @@ const PACKET = { login: 5, proof: 7, refused: 9, ask: 10 };
 const MSG = { request: 1, response: 2 };
 const OP = {
   info: 1, set: 3, identify: 4, name: 5, "wifi-scan": 6, wifi: 7, reboot: 9, state: 12, tunnel: 13,
-  pin: 14, bluetooth: 15, net: 16, setup: 17, reset: 18,
+  pin: 14, bluetooth: 15, net: 16, setup: 17, reset: 18, history: 19,
 };
 const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
 const POWER_SAVE = 7;
@@ -399,5 +399,29 @@ export async function request(path, body) {
   again();
 }
 
-/** The device remembers no measurements, so the chart starts now. */
-export const measurements = async () => [];
+/** Each page runs separately so commands and state updates can get through. */
+export async function measurements(id, entity, minutes = 60, active = () => true) {
+  if (limited || entity !== 1 || device?.new) return [];
+  let cursor = 0;
+  let age = 0;
+  const points = [];
+  const now = Date.now();
+  do {
+    const args = new Uint8Array(4);
+    new DataView(args.buffer).setUint32(0, cursor, true);
+    const r = await exclusive(() => {
+      if (!ready || device?.id !== id || !active()) throw fail("offline");
+      return ask(OP.history, args);
+    });
+    const end = r.i32() >>> 0;
+    const next = r.i32() >>> 0;
+    if (!end || (cursor && cursor !== end) || next >= end || (next && r.empty)) throw fail("failed");
+    while (!r.empty && age < minutes) {
+      const v = r.u8() | (r.u8() << 8);
+      if (v !== 65535) points.push([now - age * 60000, (v & 32767) - 10000, !!(v & 32768)]);
+      age++;
+    }
+    cursor = next;
+  } while (cursor && age < minutes);
+  return points.reverse();
+}

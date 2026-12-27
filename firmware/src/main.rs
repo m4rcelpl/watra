@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod board;
 mod flash;
+mod log;
 mod platform;
 mod radio;
 mod usb;
@@ -53,7 +54,8 @@ fn main() -> ! {
     esp_alloc::heap_allocator!(size: 160 * 1024);
 
     // Restarts the chip if the loop below ever stops.
-    let mut watchdog = Rtc::new(p.RTC_TIMER).rwdt;
+    let mut rtc = Rtc::new(p.RTC_TIMER);
+    let watchdog = &mut rtc.rwdt;
     watchdog.set_timeout(RwdtStage::Stage0, Duration::from_secs(8));
     watchdog.enable();
 
@@ -62,7 +64,7 @@ fn main() -> ! {
 
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0);
 
-    let board = board::Board::new(board::Pins {
+    let mut board = board::Board::new(board::Pins {
         rgb: p.GPIO15,
         rmt: p.RMT,
         rmt_channel: p.RMT_CH0,
@@ -88,25 +90,37 @@ fn main() -> ! {
         gpio23: p.GPIO23,
     });
 
-    // The radio is also the entropy source of the random number generator, so it starts
-    // before the first key is made.
-    let mut wifi = radio::Wifi::new(p.WIFI);
-    let trng = Trng::try_new().expect("the radio is on");
-    let mut key = [0; 32];
-    trng.read(&mut key);
-
     let (mut store, saved) = Store::open(flash::Sectors::new(p.FLASH));
-    let config = saved.unwrap_or_else(|| {
+    let mut power = LowPower::new(p.LPWR);
+    // The first key needs radio entropy. Later, short wakes can skip the radio entirely.
+    let start_radio = |peripheral| {
+        let wifi = radio::Wifi::new(peripheral);
+        (wifi, Trng::try_new().expect("the radio is on"))
+    };
+    let (config, radio) = if let Some(config) = saved {
+        (config, Err(p.WIFI))
+    } else {
+        let radio = start_radio(p.WIFI);
+        let mut key = [0; 32];
+        radio.1.read(&mut key);
         let config = Config::new(key);
         store.save(&config, true);
-        config
-    });
+        (config, Ok(radio))
+    };
+    let public = watra_proto::noise::Keypair::from_secret(config.secret).public;
+    let mut log = log::Log::open(rtc, &mut store.flash, u32::from_be_bytes(watra_proto::crypto::device_id(&public)));
+    board.poll(platform::now_ms());
+    log.sample(&mut board, &mut store.flash);
+    if config.power_save {
+        board.dark();
+        log.continue_sleep(&mut power);
+    }
+    let (mut wifi, trng) = radio.unwrap_or_else(start_radio);
     wifi.apply(config.wifi.as_ref());
     wifi.apply_tunnel(config.tunnel.as_ref());
 
     let ble = radio::Ble::new(p.BT);
-    let mut node =
-        Node::new(Esp { usb, wifi, ble, board, store, trng, watchdog, power: LowPower::new(p.LPWR) }, config);
+    let mut node = Node::new(Esp { usb, wifi, ble, board, store, trng, log, power }, config);
     let id = u32::from_be_bytes(node.id());
     let name = format!("Watra-{id:08x}");
     node.platform.ble.set_name(&name);
@@ -121,7 +135,7 @@ fn main() -> ! {
     let thread = esp_rtos::CurrentThreadHandle::get();
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
     loop {
-        node.platform.watchdog.feed();
+        node.platform.log.rtc.rwdt.feed();
         let now = platform::now_ms();
 
         let hosting = node.wants_setup_network();
@@ -133,6 +147,7 @@ fn main() -> ! {
         esp.wifi.poll(now, &mut |from, p| packets.push((From::Wifi(from), p.to_vec())));
         esp.ble.poll(now, bluetooth, &mut |conn, p| packets.push((From::Ble(conn), p.to_vec())));
         esp.board.poll(now);
+        esp.log.sample(&mut esp.board, &mut esp.store.flash);
         if esp.board.wants_reset() {
             node.reset();
         }

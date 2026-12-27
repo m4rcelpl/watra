@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod config;
+pub mod history;
 mod web;
 
 use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
@@ -87,6 +88,9 @@ pub trait Platform {
     fn read(&mut self, entity: u8) -> i32;
     fn write(&mut self, entity: u8, value: i32) -> Status;
     fn identify(&mut self);
+    fn history(&mut self, _cursor: u32, _out: &mut Writer) -> Status {
+        Status::Unsupported
+    }
 
     fn net(&self) -> Net;
     fn wifi_apply(&mut self, wifi: Option<&Wifi>);
@@ -532,6 +536,13 @@ impl<P: Platform> Node<P> {
                 self.platform.save(&self.config, true);
                 self.platform.tunnel_apply(self.config.tunnel.as_ref());
                 self.last_net = None;
+            }
+            Op::History => {
+                let cursor = args.u32()?;
+                if !args.0.is_empty() {
+                    return Ok(Status::BadRequest);
+                }
+                return Ok(self.platform.history(cursor, out));
             }
             Op::State => {
                 let entities = self.platform.entities();
