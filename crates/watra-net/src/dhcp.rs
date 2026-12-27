@@ -18,6 +18,10 @@ const RETRY_MAX_MS: u64 = 4_000;
 pub struct Lease {
     pub ip: Ip,
     pub server: Ip,
+    pub mask: Ip,
+    /// The way to other networks.
+    pub router: Option<Ip>,
+    pub dns: Option<Ip>,
     pub renew_at: u64,
     pub expires_at: u64,
 }
@@ -121,7 +125,7 @@ impl Client {
             option(54, &server);
         }
         option(12, b"watra");
-        option(55, &[1, 3, 51, 58]);
+        option(55, &[1, 3, 6, 51, 58]);
         m[at] = 255;
         let all = Endpoint { mac: [0xff; 6], ip: [255; 4], port: 67 };
         udp(self.mac, [0; 4], 68, all, &m, tx);
@@ -137,6 +141,7 @@ impl Client {
             return;
         }
         let (mut kind, mut server, mut lease_s, mut renew_s) = (0, None, 3600u32, None);
+        let (mut mask, mut router, mut dns) = ([255, 255, 255, 0], None, None);
         let mut rest = &m[OPTIONS..];
         while let [code, tail @ ..] = rest {
             match *code {
@@ -151,7 +156,12 @@ impl Client {
             let Some((data, tail)) = tail.split_at_checked(*len as usize) else { return };
             rest = tail;
             let word = <[u8; 4]>::try_from(data).ok();
+            // There may be several routers and name servers, the best one first.
+            let first = data.first_chunk().copied();
             match (*code, data, word) {
+                (1, _, Some(v)) => mask = v,
+                (3, ..) => router = first,
+                (6, ..) => dns = first,
                 (53, [k], _) => kind = *k,
                 (54, _, Some(ip)) => server = Some(ip),
                 (51, _, Some(v)) => lease_s = u32::from_be_bytes(v).max(60),
@@ -172,6 +182,9 @@ impl Client {
                 self.lease = Some(Lease {
                     ip,
                     server,
+                    mask,
+                    router,
+                    dns,
                     renew_at: now + u64::from(renew) * 1000,
                     expires_at: now + u64::from(lease_s) * 1000,
                 });

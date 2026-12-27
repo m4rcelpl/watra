@@ -2,8 +2,9 @@
 //!
 //! It answers ARP and ping, gets an address with DHCP, and exchanges UDP datagrams on one
 //! port. Optionally it accepts TCP connections on one more port and answers to a name in
-//! `.local`. Everything goes back to the address (MAC, IP and port) it came from, so there is
-//! no ARP cache to poison and no routing table. No IP fragments, no IPv6.
+//! `.local`. Answers go back to the address (MAC, IP and port) that the question came from. For
+//! the only connection that it opens itself it looks for the addresses anew every time, so there
+//! is no ARP cache to poison and no routing table. No IP fragments, no IPv6.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -12,6 +13,8 @@ extern crate alloc;
 extern crate std;
 
 mod dhcp;
+pub mod dial;
+mod dns;
 mod mdns;
 pub mod tcp;
 mod wire;
@@ -46,6 +49,7 @@ pub struct Stack {
     /// While this is off, TCP and the name do not exist for the network.
     serving: bool,
     pub tcp: Tcp,
+    pub dial: dial::Dial,
     /// Without `.local`.
     pub name: String,
     next_announcement: u64,
@@ -65,7 +69,16 @@ impl Stack {
     /// `port` is the one for UDP, `tcp_port` for TCP.
     pub fn new(mac: Mac, port: u16, tcp_port: u16) -> Self {
         let dhcp = dhcp::Client::new(mac);
-        Self { mac, port, dhcp, serving: false, tcp: Tcp::new(tcp_port), name: String::new(), next_announcement: 0 }
+        Self {
+            mac,
+            port,
+            dhcp,
+            serving: false,
+            tcp: Tcp::new(tcp_port),
+            dial: Default::default(),
+            name: String::new(),
+            next_announcement: 0,
+        }
     }
 
     pub fn serve(&mut self, on: bool) {
@@ -98,6 +111,9 @@ impl Stack {
         self.dhcp.poll(now_ms, tx);
         if before != self.ip() {
             self.tcp.clear();
+        }
+        if let Some(lease) = self.dhcp.lease() {
+            self.dial.poll(now_ms, self.mac, &lease, &mut self.tcp, tx);
         }
         self.tcp.poll(now_ms, tx);
         if let Some(ip) = self.ip()
@@ -134,6 +150,7 @@ impl Stack {
 
     fn arp(&mut self, p: &[u8], tx: &mut impl Transmit) {
         let Some(ip) = self.ip() else { return };
+        self.dial.arp(p, ip);
         // Request for our address over Ethernet and IPv4.
         if p.len() < 28 || p[..8] != [0, 1, 8, 0, 6, 4, 0, 1] || p[24..28] != ip {
             return;
@@ -194,6 +211,10 @@ impl Stack {
                 let (sport, dport, data) = (be16(udp, 0)?, be16(udp, 2)?, &udp[8..]);
                 if (sport, dport) == (67, 68) {
                     self.dhcp.receive(now_ms, data, tx);
+                    return None;
+                }
+                if to_us && sport == dns::PORT {
+                    self.dial.answer(self.dhcp.lease()?.dns, src, dport, data);
                     return None;
                 }
                 let from = Endpoint { mac: src_mac, ip: src, port: sport };

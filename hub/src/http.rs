@@ -248,7 +248,7 @@ impl Server {
             Err(code) => {
                 let status = match code.as_str() {
                     "not_found" | "unknown_device" | "unknown_port" => "404 Not Found",
-                    "bad_request" | "unsupported" => "400 Bad Request",
+                    "bad_request" | "unsupported" | "wrong_token" => "400 Bad Request",
                     "offline" | "asleep" | "timeout" | "busy" => "503 Service Unavailable",
                     _ => "500 Internal Server Error",
                 };
@@ -314,6 +314,11 @@ impl Server {
             "identify" => Op::Identify,
             "reboot" => Op::Reboot,
             "web" => return self.hub.web(id, body.get("on") == &Json::Bool(true)),
+            "tunnel" => {
+                let (domain, token) = (body.get("domain").str(), body.get("token").str());
+                self.hub.tunnel(id, domain.ok_or_else(bad)?, token.ok_or_else(bad)?)?;
+                return Ok(done);
+            }
             "forget" => return Ok(map! { "ok": true, "erased": self.hub.forget(id)? }),
             _ => return Err("not_found".into()),
         };

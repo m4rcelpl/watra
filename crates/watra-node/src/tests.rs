@@ -58,9 +58,17 @@ impl Platform for Fake {
     }
     fn identify(&mut self) {}
     fn net(&self) -> Net {
-        Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() }
+        Net {
+            state: NetState::Off,
+            ip: [0; 4],
+            ssid: String::new(),
+            detail: String::new(),
+            tunnel: TunnelState::Off,
+            tunnel_detail: String::new(),
+        }
     }
     fn wifi_apply(&mut self, _: Option<&Wifi>) {}
+    fn tunnel_apply(&mut self, _: Option<&Tunnel>) {}
     fn wifi_scan(&mut self) {}
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>> {
         None
@@ -336,7 +344,7 @@ impl Browser {
     fn connect(&mut self, r: &mut Rig) -> Session {
         r.tick(HELLO_INTERVAL_MS);
         let (i, mut m) = self.hello(r, &watra_proto::WEB_PROLOGUE);
-        let mut a = r.node.receive_web(&mut m).unwrap();
+        let mut a = r.node.receive_web(false, &mut m).unwrap();
         Session::new(self.last_id, i.finish(&mut a[5..]).unwrap().0)
     }
 }
@@ -348,7 +356,7 @@ fn web_packet(s: &mut Session, id: u64, op: Op, args: &[u8]) -> Vec<u8> {
     p
 }
 fn web(r: &mut Rig, s: &mut Session, id: u64, op: Op, args: &[u8]) -> Option<(u8, Vec<u8>)> {
-    let mut a = r.node.receive_web(&mut web_packet(s, id, op, args))?;
+    let mut a = r.node.receive_web(false, &mut web_packet(s, id, op, args))?;
     let a = s.open(&mut a).unwrap();
     assert_eq!((a[0], &a[1..9]), (msg::RESP, &id.to_le_bytes()[..]));
     Some((a[9], a[10..].to_vec()))
@@ -385,7 +393,7 @@ fn the_panel_needs_the_current_key() {
     let refused = |r: &mut Rig, b: &mut Browser, prologue: &[u8]| {
         r.tick(HELLO_INTERVAL_MS);
         let (_, mut m) = b.hello(r, prologue);
-        r.node.receive_web(&mut m).is_none()
+        r.node.receive_web(false, &mut m).is_none()
     };
     let web_only = watra_proto::WEB_PROLOGUE;
     assert!(!r.node.has_web() && refused(&mut r, &mut stranger, &web_only));
@@ -418,17 +426,17 @@ fn web_commands_cannot_be_repeated_or_held_back() {
     let mut b = Browser::new(&mut r, &mut hub, 1);
     let mut s = b.connect(&mut r);
     let once = web_packet(&mut s, 1, Op::Set, &LIGHT);
-    assert!(r.node.receive_web(&mut once.clone()).is_some());
-    assert!(r.node.receive_web(&mut once.clone()).is_none());
+    assert!(r.node.receive_web(false, &mut once.clone()).is_some());
+    assert!(r.node.receive_web(false, &mut once.clone()).is_none());
     // Overtaken by a later request: too old.
     let late = web_packet(&mut s, 2, Op::Set, &LIGHT);
     assert!(web(&mut r, &mut s, 3, Op::State, &[]).is_some());
-    r.node.receive_web(&mut late.clone());
+    r.node.receive_web(false, &mut late.clone());
     assert_eq!(r.node.platform.writes, 1);
     // The browser gave up and left, somebody delivers its command later.
     let held = web_packet(&mut s, 4, Op::Set, &LIGHT);
     r.tick(web::QUIET_MS);
-    assert!(r.node.receive_web(&mut held.clone()).is_none());
+    assert!(r.node.receive_web(false, &mut held.clone()).is_none());
     assert_eq!(r.node.platform.writes, 1);
 
     // A recorded hello gets an answer that nobody can use, and disturbs no session.
@@ -437,8 +445,8 @@ fn web_commands_cannot_be_repeated_or_held_back() {
     let (_, m) = b.hello(&r, &watra_proto::WEB_PROLOGUE);
     for _ in 0..10 {
         r.tick(HELLO_INTERVAL_MS);
-        assert!(r.node.receive_web(&mut m.clone()).is_some());
-        assert!(r.node.receive_web(&mut m.clone()).is_none(), "not faster than that");
+        assert!(r.node.receive_web(false, &mut m.clone()).is_some());
+        assert!(r.node.receive_web(false, &mut m.clone()).is_none(), "not faster than that");
     }
     assert!(web(&mut r, &mut s, 2, Op::State, &[]).is_some());
 }
@@ -480,8 +488,46 @@ fn garbage_never_panics() {
     r.node.config.web = Some([3; 32]);
     for kind in 0..=255u8 {
         for len in [0, 1, 4, 5, 12, 30, 61, 100] {
-            assert!(r.node.receive_web(&mut vec![kind; len]).is_none());
+            assert!(r.node.receive_web(false, &mut vec![kind; len]).is_none());
             r.tick(300);
         }
     }
+}
+
+#[test]
+fn tunnel_settings_are_checked_and_erased() {
+    let mut r = Rig::paired();
+    let args = |domain: &str, account: &str, secret: &[u8]| {
+        let mut buf = vec![0; 400];
+        let len = Writer::new(&mut buf)
+            .bytes(domain.as_bytes())
+            .bytes(account.as_bytes())
+            .bytes(secret)
+            .raw(&[1; 16])
+            .finish()
+            .unwrap();
+        buf.truncate(len);
+        buf
+    };
+    let mut run = |args: &[u8]| {
+        let mut out = [0; 16];
+        r.node.execute(Op::Tunnel as u8, &mut Reader(args), &mut Writer::new(&mut out))
+    };
+    let good = args("gate.example.com", "0a", &[9; 32]);
+    for bad in [
+        args("", "0a", &[9; 32]),
+        args("a/#b", "0a", &[9; 32]),
+        args("a.b", "0a", &[]),
+        args(&"a".repeat(200), "0a", &[9; 32]),
+    ] {
+        assert_eq!(run(&bad), Err(Rejected));
+    }
+    for cut in 1..good.len() {
+        assert_eq!(run(&good[..cut]), Err(Rejected));
+    }
+    assert_eq!(run(&good), Ok(Status::Ok));
+    assert!(r.node.config.tunnel.as_ref().is_some_and(|t| t.secret == [9; 32]));
+    let mut out = [0; 16];
+    assert_eq!(r.node.execute(Op::Tunnel as u8, &mut Reader(&[]), &mut Writer::new(&mut out)), Ok(Status::Ok));
+    assert!(r.node.config.tunnel.is_none());
 }

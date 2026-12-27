@@ -1,19 +1,21 @@
 //! `watra-sim <socket> [name]`: USB is a Unix socket, Wi-Fi is UDP on this computer.
 //!
 //! Wi-Fi works after a network is set in the front end, like on a real device. The web panel
-//! is at `http://127.0.0.1:8480`, over the TCP of this computer.
+//! is at `http://127.0.0.1:8480`, over the TCP of this computer. The tunnel to Cloudflare is
+//! the real one.
 
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
     os::unix::net::{UnixListener, UnixStream},
-    sync::mpsc::{Sender, channel},
+    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use watra_panel::http::{Content, Request, Response, parse};
-use watra_proto::{Link, MAX_PACKET, UDP_PORT, cobs};
+use watra_proto::{Link, MAX_PACKET, UDP_PORT, cobs, crypto::Key};
 use watra_sim::Sim;
+use watra_tunnel::{Carrier, Client, Credentials, Wire};
 
 const PANEL_PORT: u16 = 8480;
 
@@ -33,6 +35,7 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
         };
         let response = match content {
             Content::File(f) => Response::file(f),
+            Content::Known => Response::known(),
             Content::Refused(status) => Response::refusal(status),
             Content::Packet(p) => {
                 let (tx, rx) = channel();
@@ -46,6 +49,68 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
             return Ok(());
         }
         input.drain(..len);
+    }
+}
+
+/// The way to Cloudflare, over the TCP of this computer.
+#[derive(Default)]
+struct Internet {
+    /// Connecting takes a while, so another thread does it.
+    opening: Option<Receiver<Option<TcpStream>>>,
+    stream: Option<TcpStream>,
+}
+
+impl Carrier for Internet {
+    fn open(&mut self, host: &str, port: u16, _: Key) {
+        let (tx, rx) = channel();
+        let host = host.to_string();
+        thread::spawn(move || {
+            let to = (host, port).to_socket_addrs().ok().and_then(|mut list| list.find(|a| a.is_ipv4()));
+            let stream = to.and_then(|to| TcpStream::connect_timeout(&to, Duration::from_secs(5)).ok());
+            let _ = tx.send(stream.filter(|s| s.set_nonblocking(true).is_ok()));
+        });
+        *self = Self { opening: Some(rx), stream: None };
+    }
+
+    fn wire(&mut self) -> Wire {
+        match self.opening.as_ref().map(|o| o.try_recv()) {
+            Some(Err(TryRecvError::Empty)) => return Wire::Opening,
+            Some(done) => (self.opening, self.stream) = (None, done.ok().flatten()),
+            None => (),
+        }
+        if self.stream.is_some() { Wire::Open } else { Wire::Closed }
+    }
+
+    fn read(&mut self) -> Vec<u8> {
+        let mut buf = vec![0; 4096];
+        let n = match self.stream.as_mut().map(|s| s.read(&mut buf)) {
+            Some(Ok(n)) if n > 0 => n,
+            Some(Err(e)) if e.kind() == ErrorKind::WouldBlock => 0,
+            _ => {
+                self.stream = None;
+                0
+            }
+        };
+        buf.truncate(n);
+        buf
+    }
+
+    fn waiting(&mut self) -> usize {
+        0
+    }
+
+    fn write(&mut self, mut data: Vec<u8>) {
+        while let Some(s) = self.stream.as_mut().filter(|_| !data.is_empty()) {
+            match s.write(&data) {
+                Ok(n) if n > 0 => drop(data.drain(..n)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(1)),
+                _ => self.stream = None,
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -69,6 +134,7 @@ fn main() -> std::io::Result<()> {
     let mut cable: Option<UnixStream> = None;
     let mut hub: Option<SocketAddr> = None;
     let mut decoder = cobs::Decoder::default();
+    let (mut tunnel, mut internet, start) = (Client::default(), Internet::default(), Instant::now());
     loop {
         if let Ok((s, _)) = usb.accept() {
             s.set_nonblocking(true)?;
@@ -99,8 +165,26 @@ fn main() -> std::io::Result<()> {
             }
         }
         while let Ok((mut packet, answer)) = web_rx.try_recv() {
-            let _ = answer.send(if online { node.receive_web(&mut packet) } else { None });
+            let _ = answer.send(if online { node.receive_web(false, &mut packet) } else { None });
         }
+        let (settings, changed) = &mut node.platform.tunnel;
+        if std::mem::take(changed) || !online {
+            tunnel.stop(&mut internet);
+        }
+        if let Some(t) = settings.clone().filter(|_| online && node.has_web()) {
+            let credentials = Credentials { account: &t.account, secret: &t.secret, id: &t.id };
+            let now = start.elapsed().as_millis() as u64;
+            for (stream, mut packet) in
+                watra_panel::tunnel::poll(&mut tunnel, now, credentials, &mut watra_sim::random, &mut internet)
+            {
+                let answer = node.receive_web(true, &mut packet);
+                watra_panel::tunnel::answer(&mut tunnel, stream, answer);
+            }
+        } else {
+            tunnel.stop(&mut internet);
+        }
+        node.platform.net.tunnel = tunnel.state();
+        node.platform.net.tunnel_detail = tunnel.failure.to_string();
         node.poll();
         for (link, packet) in std::mem::take(&mut node.platform.out) {
             match (link, &mut cable, hub) {

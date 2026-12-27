@@ -1,0 +1,454 @@
+//! A small server that speaks for Cloudflare, and lies on request.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use p256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
+use watra_proto::{
+    crypto::{Key, hmac, sha256},
+    msg::TunnelState,
+};
+
+use crate::{
+    Carrier, Client, Credentials, Failure, Request, Wire,
+    cert::{self, Trust},
+    crypto::{self, Cipher, expand},
+    h2::Http2,
+    hpack, rpc,
+    tls::Tls,
+};
+
+const AUTHORITY: Key = [3; 32];
+const SERVER: Key = [4; 32];
+
+fn der(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let body = parts.concat();
+    let len = body.len();
+    let head = if len < 128 { vec![kind, len as u8] } else { vec![kind, 0x82, (len >> 8) as u8, len as u8] };
+    [head, body].concat()
+}
+
+fn sign(secret: &Key, hash: &Key) -> Vec<u8> {
+    let signature: Signature = SigningKey::from_slice(secret).unwrap().sign_prehash(hash).unwrap();
+    signature.to_der().as_bytes().to_vec()
+}
+
+fn point(secret: &Key) -> Vec<u8> {
+    crypto::public(&crypto::secret(secret).unwrap()).as_bytes().to_vec()
+}
+
+fn certificate(authority: &Key, name: &str) -> Vec<u8> {
+    let empty = der(0x30, &[]);
+    let algorithm =
+        der(0x30, &[&[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7]]);
+    let key = der(0x30, &[&algorithm, &der(3, &[&[0], &point(&SERVER)])]);
+    let names = der(0x30, &[&der(0x82, &[b"other.example"]), &der(0x82, &[name.as_bytes()])]);
+    let other = der(0x30, &[&der(6, &[&[0x55, 0x1d, 0x0f]]), &der(1, &[&[0xff]]), &der(4, &[&[3, 2, 1, 6]])]);
+    let extension = der(0x30, &[&der(6, &[&[0x55, 0x1d, 0x11]]), &der(4, &[&names])]);
+    let extensions = der(0xa3, &[&der(0x30, &[&other, &extension])]);
+    let version = der(0xa0, &[&[2, 1, 2]]);
+    let signed = der(0x30, &[&version, &der(2, &[&[5]]), &empty, &empty, &empty, &empty, &key, &extensions]);
+    der(0x30, &[&signed, &empty, &der(3, &[&[0], &sign(authority, &sha256(&[&signed]))])])
+}
+
+fn trust() -> &'static Trust {
+    Box::leak(Box::new(Trust { authority: point(&AUTHORITY).leak(), name: "h2.cftunnel.com" }))
+}
+
+fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+    [&[kind, 0, (body.len() >> 8) as u8, body.len() as u8], body].concat()
+}
+
+fn plain(kind: u8, body: &[u8]) -> Vec<u8> {
+    [&[kind, 3, 3, (body.len() >> 8) as u8, body.len() as u8], body].concat()
+}
+
+fn sealed(cipher: &mut Cipher, kind: u8, body: &[u8]) -> Vec<u8> {
+    // With some padding.
+    let mut data = [body, &[kind, 0, 0]].concat();
+    let len = data.len() + 16;
+    let head = [23, 3, 3, (len >> 8) as u8, len as u8];
+    cipher.seal(&head, &mut data);
+    [&head[..], &data].concat()
+}
+
+/// How the server lies.
+#[derive(Clone, Copy, PartialEq)]
+enum Lie {
+    None,
+    Authority,
+    Name,
+    /// Has the certificate, but not the key in it.
+    Signature,
+    Finished,
+    NoCertificate,
+}
+
+struct Server {
+    reading: Cipher,
+    writing: Cipher,
+}
+
+/// Runs the handshake up to the first failure.
+fn handshake(lie: Lie) -> Result<(Tls, Server), Failure> {
+    let mut tls = Tls::new(trust(), &[1; 32], &[2; 32]).unwrap();
+    let hello = core::mem::take(tls.output());
+    let mut transcript = hello[5..].to_vec();
+    // The key of the client is at the very end.
+    let shared = crypto::agree(&crypto::secret(&[9; 32]).unwrap(), &hello[hello.len() - 65..]).unwrap();
+    let share = [&[0, 23, 0, 65], &point(&[9; 32])[..]].concat();
+    let extensions = [&[0, 43, 0, 2, 3, 4, 0, 51, 0, share.len() as u8], &share[..]].concat();
+    let body = [&[3, 3], &[7; 32][..], &[0, 0x13, 1, 0, 0, extensions.len() as u8], &extensions].concat();
+    let answer = message(2, &body);
+    transcript.extend(&answer);
+    let early = hmac(&[0; 32], &[&[0; 32]]);
+    let secret = hmac(&expand(&early, "derived", &sha256(&[]), 32), &[&shared]);
+    let hash = sha256(&[&transcript]);
+    let client = expand(&secret, "c hs traffic", &hash, 32);
+    let server = expand(&secret, "s hs traffic", &hash, 32);
+    let mut cipher = Cipher::new(server);
+
+    let mut flight = message(8, &[0, 0]);
+    transcript.extend(&flight);
+    if lie != Lie::NoCertificate {
+        let authority = if lie == Lie::Authority { [5; 32] } else { AUTHORITY };
+        let c = certificate(&authority, if lie == Lie::Name { "*.example.com" } else { "*.cftunnel.com" });
+        let entry = [&[0, (c.len() >> 8) as u8, c.len() as u8], &c[..], &[0, 0]].concat();
+        let m = message(11, &[&[0, 0, (entry.len() >> 8) as u8, entry.len() as u8], &entry[..]].concat());
+        transcript.extend(&m);
+        flight.extend(m);
+        let signed = sha256(&[&[b' '; 64], b"TLS 1.3, server CertificateVerify\0", &sha256(&[&transcript])]);
+        let s = sign(if lie == Lie::Signature { &[6; 32] } else { &SERVER }, &signed);
+        let m = message(15, &[&[4, 3, 0, s.len() as u8], &s[..]].concat());
+        transcript.extend(&m);
+        flight.extend(m);
+    }
+    let mut finished = hmac(&expand(&server, "finished", &[], 32), &[&sha256(&[&transcript])]);
+    finished[0] ^= u8::from(lie == Lie::Finished);
+    let m = message(20, &finished);
+    transcript.extend(&m);
+    flight.extend(m);
+
+    tls.receive(&plain(22, &answer));
+    tls.receive(&plain(20, &[1]));
+    // Cut at a place that has nothing to do with messages.
+    let (a, b) = flight.split_at(flight.len() / 3);
+    let records = [sealed(&mut cipher, 22, a), sealed(&mut cipher, 22, b)].concat();
+    // And delivered in small segments.
+    for part in records.chunks(77) {
+        tls.receive(part);
+        while tls.poll()?.is_some() {}
+    }
+    assert!(tls.is_open());
+    let hash = sha256(&[&transcript]);
+    let master = hmac(&expand(&secret, "derived", &sha256(&[]), 32), &[&[0; 32]]);
+    let out = core::mem::take(tls.output());
+    let mut proof = out[5..].to_vec();
+    Cipher::new(client).open(&out[..5], &mut proof).unwrap();
+    let expected = hmac(&expand(&client, "finished", &[], 32), &[&hash]);
+    assert_eq!(proof, [&[20, 0, 0, 32], &expected[..], &[22]].concat());
+    let reading = Cipher::new(expand(&master, "c ap traffic", &hash, 32));
+    Ok((tls, Server { reading, writing: Cipher::new(expand(&master, "s ap traffic", &hash, 32)) }))
+}
+
+fn receive(tls: &mut Tls, record: &[u8]) -> Result<Vec<u8>, Failure> {
+    tls.receive(record);
+    let mut out = Vec::new();
+    while let Some(data) = tls.poll()? {
+        out.extend(data);
+    }
+    Ok(out)
+}
+
+#[test]
+fn tls_talks_only_to_the_right_server() {
+    assert!(handshake(Lie::None).is_ok());
+    for (lie, why) in [
+        (Lie::Authority, "TlsCertificate"),
+        (Lie::Name, "TlsCertificate"),
+        (Lie::Signature, "TlsSignature"),
+        (Lie::Finished, "TlsFinished"),
+        (Lie::NoCertificate, "TlsMessage"),
+    ] {
+        assert_eq!(handshake(lie).err().unwrap(), why);
+    }
+}
+
+#[test]
+fn tls_data_key_updates_and_changed_records() {
+    let (mut tls, mut server) = handshake(Lie::None).unwrap();
+    assert_eq!(receive(&mut tls, &sealed(&mut server.writing, 23, b"hello")).unwrap(), b"hello");
+    // A ticket, then new keys in both directions.
+    assert_eq!(receive(&mut tls, &sealed(&mut server.writing, 22, &message(4, &[0; 20]))).unwrap(), b"");
+    receive(&mut tls, &sealed(&mut server.writing, 22, &message(24, &[1]))).unwrap();
+    server.writing = server.writing.next();
+    assert_eq!(receive(&mut tls, &sealed(&mut server.writing, 23, b"again")).unwrap(), b"again");
+    let out = core::mem::take(tls.output());
+    let mut body = out[5..].to_vec();
+    server.reading.open(&out[..5], &mut body).unwrap();
+    assert_eq!(body, [24, 0, 0, 1, 0, 22]);
+    server.reading = server.reading.next();
+    tls.send(b"up");
+    let out = core::mem::take(tls.output());
+    let mut body = out[5..].to_vec();
+    server.reading.open(&out[..5], &mut body).unwrap();
+    assert_eq!(body, b"up\x17");
+
+    // A repeated record, a changed one, and one without encryption.
+    let good = sealed(&mut server.writing, 23, b"one");
+    assert!(receive(&mut tls, &good).is_ok());
+    assert!(receive(&mut tls, &good).is_err());
+    for i in 0..good.len() {
+        let (mut tls, mut server) = handshake(Lie::None).unwrap();
+        let mut bad = sealed(&mut server.writing, 23, b"one");
+        bad[i] ^= 1;
+        let got = receive(&mut tls, &bad);
+        // A longer length only waits for more.
+        assert!(got.is_err() || got.unwrap().is_empty(), "byte {i}");
+    }
+    let (mut tls, _) = handshake(Lie::None).unwrap();
+    assert!(receive(&mut tls, &plain(23, b"open")).is_err());
+}
+
+#[test]
+fn certificates_that_are_cut_or_changed_are_refused() {
+    let good = certificate(&AUTHORITY, "*.cftunnel.com");
+    assert_eq!(cert::check(&good, trust()).unwrap(), point(&SERVER));
+    assert!(cert::check(&certificate(&AUTHORITY, "h2.cftunnel.com"), trust()).is_ok());
+    for name in ["cftunnel.com", "*.com", "*.h2.cftunnel.com", "h2.cftunnel.com.evil.example", "*", ""] {
+        assert!(cert::check(&certificate(&AUTHORITY, name), trust()).is_err(), "{name}");
+    }
+    for i in 0..good.len() {
+        assert!(cert::check(&good[..i], trust()).is_err());
+        let mut bad = good.clone();
+        bad[i] ^= 1;
+        assert!(cert::check(&bad, trust()).is_err(), "byte {i}");
+    }
+}
+
+fn frame(kind: u8, flags: u8, stream: u32, body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32).to_be_bytes()[1..], &[kind, flags], &stream.to_be_bytes(), body].concat()
+}
+
+fn headers(list: &[(&str, &str)]) -> Vec<u8> {
+    let mut block = Vec::new();
+    list.iter().for_each(|(n, v)| hpack::encode(&mut block, n, v));
+    block
+}
+
+const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+fn greeted() -> Http2 {
+    let mut h2 = Http2::new();
+    h2.receive(&[PREFACE, &frame(4, 0, 0, &[])].concat()).unwrap();
+    assert!(!h2.output().is_empty());
+    h2
+}
+
+/// The frames in the output: kind, flags, stream and body.
+fn frames(mut out: &[u8]) -> Vec<(u8, u8, u32, Vec<u8>)> {
+    let mut list = Vec::new();
+    while !out.is_empty() {
+        let len = usize::from(out[1]) << 8 | usize::from(out[2]);
+        list.push((out[3], out[4], u32::from(out[8]), out[9..9 + len].to_vec()));
+        out = &out[9 + len..];
+    }
+    list
+}
+
+#[test]
+fn http2_reads_requests_in_any_pieces() {
+    let block = headers(&[(":method", "POST"), (":path", "/packet")]);
+    let (a, b) = block.split_at(9);
+    let padded = [&[2], &[0, 0, 0, 0, 1][..], a, &[0, 0]].concat();
+    let all = [
+        PREFACE.to_vec(),
+        frame(4, 0, 0, &[]),
+        frame(1, 8 | 32, 1, &padded),
+        frame(9, 4, 1, b),
+        frame(0, 0, 1, b"hel"),
+        frame(0, 8 | 1, 1, b"\x01lo\0"),
+    ]
+    .concat();
+    for size in [1, 7, 50, all.len()] {
+        let mut h2 = Http2::new();
+        let got: Vec<Request> = all.chunks(size).flat_map(|p| h2.receive(p).unwrap()).collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!((&got[0].method[..], &got[0].path[..], &got[0].body[..]), ("POST", "/packet", &b"hello"[..]));
+    }
+}
+
+#[test]
+fn http2_shares_the_connection_and_respects_windows() {
+    let mut h2 = greeted();
+    // Room for 3000 bytes on every stream.
+    h2.receive(&frame(4, 0, 0, &[0, 4, 0, 0, 11, 184])).unwrap();
+    for id in [1, 3] {
+        let get = headers(&[(":method", "GET"), (":path", "/")]);
+        assert_eq!(h2.receive(&frame(1, 5, id, &get)).unwrap().len(), 1);
+        h2.respond(id, &[(":status", "200")]);
+        h2.send(id, vec![id as u8; 5000], true);
+    }
+    let run = |h2: &mut Http2| -> Vec<(u32, usize, u8)> {
+        core::iter::from_fn(|| Some(h2.output()).filter(|o| !o.is_empty()))
+            .flat_map(|o| frames(&o))
+            .filter(|f| f.0 == 0)
+            .map(|f| (f.2, f.3.len(), f.1))
+            .collect()
+    };
+    assert_eq!(run(&mut h2), [(1, 2048, 0), (3, 2048, 0), (1, 952, 0), (3, 952, 0)]);
+    h2.receive(&frame(8, 0, 3, &[0, 0, 100, 0])).unwrap();
+    assert_eq!(run(&mut h2), [(3, 2000, 1)]);
+    // The browser gave up.
+    h2.receive(&frame(3, 0, 1, &[0; 4])).unwrap();
+    h2.receive(&frame(8, 0, 1, &[0, 0, 100, 0])).unwrap();
+    assert_eq!(run(&mut h2), []);
+}
+
+#[test]
+fn http2_limits_and_garbage() {
+    let post = headers(&[(":method", "POST"), (":path", "/packet")]);
+    let mut h2 = greeted();
+    h2.receive(&frame(1, 4, 1, &post)).unwrap();
+    assert!(h2.receive(&frame(0, 0, 1, &[0; 1000])).unwrap().is_empty());
+    let r = h2.receive(&frame(0, 0, 1, &[0; 5000])).unwrap();
+    assert!(r[0].cut && r[0].body.len() == 1536);
+    // The answer comes before the end of the request, and stops the rest of it.
+    assert!(h2.receive(&frame(0, 0, 1, &[0; 5000])).unwrap().is_empty());
+    h2.output();
+    h2.respond(1, &[(":status", "413")]);
+    h2.send(1, &b"no"[..], true);
+    h2.output();
+    assert_eq!(frames(&h2.output()).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(0, 1), (3, 1)]);
+    // Requests without an end give way to new ones. When all of them wait for us, a new one is
+    // refused, but the connection goes on.
+    for i in 1..40 {
+        h2.receive(&frame(1, 4, 1 + 2 * i, &post)).unwrap();
+    }
+    let gone = |h2: &mut Http2| frames(&h2.output()).iter().filter(|f| f.0 == 3).map(|f| f.2).collect::<Vec<_>>();
+    assert_eq!(gone(&mut h2), [3, 5, 7, 9, 11, 13, 15]);
+    for i in 40..75 {
+        h2.receive(&frame(1, 5, 1 + 2 * i, &post)).unwrap();
+    }
+    assert_eq!(gone(&mut h2)[32..], [145, 147, 149]);
+    // A WebSocket has no end, so it gets its answer at once.
+    let socket = headers(&[(":path", "/"), ("cf-cloudflared-proxy-connection-upgrade", "websocket")]);
+    assert_eq!(greeted().receive(&frame(1, 4, 1, &socket)).unwrap().len(), 1);
+    // An old number, a header inside of another one, a frame that is too long.
+    assert!(greeted().receive(&frame(1, 4, 2, &post)).is_err());
+    assert!(greeted().receive(&[frame(1, 0, 1, &post), frame(6, 0, 0, &[0; 8])].concat()).is_err());
+    assert!(greeted().receive(&[0, 0x40, 1, 0, 0, 0, 0, 0, 1]).is_err());
+    assert!(Http2::new().receive(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n").is_err());
+    let mut random = 1u32;
+    for _ in 0..20_000 {
+        let mut next = || {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (random >> 16) as u8
+        };
+        let mut h2 = greeted();
+        for _ in 0..4 {
+            let body: Vec<u8> = (0..next() % 30).map(|_| next()).collect();
+            if h2.receive(&frame(next() % 10, next(), (next() % 4).into(), &body)).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+fn answer(words: &[[u8; 8]]) -> Vec<u8> {
+    [&[0; 4], &(words.len() as u32).to_le_bytes()[..], words.as_flattened()].concat()
+}
+
+/// Return of question 1 with results, down to the union in `ConnectionResponse`.
+fn response(which: u8, rest: &[[u8; 8]]) -> Vec<u8> {
+    let mut words = vec![
+        [0, 0, 0, 0, 1, 0, 1, 0],
+        [3, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 2, 0, 1, 0],
+        [1, 0, 0, 0, 0, 0, 0, 0],
+        [0; 8],
+        [0, 0, 0, 0, 0, 0, 2, 0],
+        [4, 0, 0, 0, 0, 0, 1, 0],
+        [0; 8],
+        [0, 0, 0, 0, 1, 0, 1, 0],
+        [which, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    words.extend(rest);
+    answer(&words)
+}
+
+const REFUSED: [[u8; 8]; 5] = [[0, 0, 0, 0, 2, 0, 1, 0], [0; 8], [0; 8], [1, 0, 0, 0, 0x2a, 0, 0, 0], *b"nope\0\0\0\0"];
+
+#[test]
+fn registration_answers() {
+    let refused = response(0, &REFUSED);
+    let accepted = response(1, &[[0; 8]]);
+    assert_eq!(rpc::receive(&mut refused.clone()).unwrap_err(), "nope");
+    for cut in 0..accepted.len() {
+        let mut input = accepted[..cut].to_vec();
+        assert_eq!(rpc::receive(&mut input), Ok(false));
+        input.extend(&accepted[cut..]);
+        assert_eq!(rpc::receive(&mut input), Ok(true));
+        assert!(input.is_empty());
+    }
+    // Pointers may lead anywhere.
+    for good in [&refused, &accepted] {
+        for i in 0..good.len() {
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[i] ^= 1 << bit;
+                let _ = rpc::receive(&mut bad);
+            }
+        }
+    }
+}
+
+/// Plays the network and Cloudflare for a whole [`Client`].
+#[derive(Default)]
+struct Net {
+    open: bool,
+    opened: usize,
+    arrived: Vec<u8>,
+}
+
+impl Carrier for Net {
+    fn open(&mut self, host: &str, port: u16, _: Key) {
+        assert!(host.ends_with(".argotunnel.com") && port == 7844);
+        (self.open, self.opened) = (true, self.opened + 1);
+    }
+    fn wire(&mut self) -> Wire {
+        if self.open { Wire::Open } else { Wire::Closed }
+    }
+    fn read(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.arrived)
+    }
+    fn waiting(&mut self) -> usize {
+        0
+    }
+    fn write(&mut self, data: Vec<u8>) {
+        assert!(!data.windows(4).any(|w| w == [0xab; 4]), "the secret of the tunnel left without encryption");
+    }
+    fn close(&mut self) {
+        self.open = false;
+    }
+}
+
+#[test]
+fn client_tries_again_later_and_later() {
+    let credentials = Credentials { account: "a", secret: &[0xab; 32], id: &[1; 16] };
+    let (mut client, mut net) = (Client::default(), Net::default());
+    let mut attempts = Vec::new();
+    for now in 0..200_000 {
+        let before = net.opened;
+        client.poll(now, credentials, &mut || [1; 32], &mut net);
+        if net.opened > before {
+            attempts.push(now / 1000);
+        }
+        // Someone else answers, or nobody.
+        if attempts.len() < 5 {
+            net.arrived = b"HTTP/1.1 400 Bad Request\r\n".to_vec();
+        }
+    }
+    assert_eq!(attempts, [0, 2, 6, 14, 30, 62, 137]);
+    assert_eq!((client.state(), &client.failure[..]), (TunnelState::Connecting, "Timeout"));
+    client.stop(&mut net);
+    assert!(client.state() == TunnelState::Off && !net.open);
+}

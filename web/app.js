@@ -38,6 +38,7 @@ const ERROR = {
   bad_request: "Sterownik odrzucił te dane.",
   unsupported: "Ten sterownik tego nie potrafi.",
   wrong_key: connection.full ? "Klucz jest nieprawidłowy." : "To nie jest link do panelu.",
+  wrong_token: "To nie jest token tunelu Cloudflare.",
   already_paired: "Sterownik jest już sparowany z innym hubem.",
 };
 const WIFI_FAILURE = {
@@ -46,6 +47,16 @@ const WIFI_FAILURE = {
   FourWayHandshakeTimeout: "złe hasło",
   HandshakeTimeout: "złe hasło",
   Timeout: "przekroczono czas",
+};
+
+const TUNNEL_FAILURE = {
+  NoConnection: "brak połączenia z Cloudflare",
+  Timeout: "Cloudflare nie odpowiada",
+  Lost: "połączenie zostało przerwane",
+  TlsClosed: "Cloudflare zakończył połączenie",
+  Http2GoAway: "Cloudflare zakończył połączenie",
+  TlsCertificate: "to nie jest serwer Cloudflare",
+  TlsSignature: "to nie jest serwer Cloudflare",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -365,7 +376,8 @@ function panelCard(device) {
   const make = h("button", { type: "button" });
   const off = h("button.danger", { type: "button" }, "Wyłącz panel");
   const link = h("div.panel-link", { hidden: true });
-  const root = h("section.card", {}, h("h2", {}, "Panel na telefonie"), note, link, h("div.row.actions", {}, make, off));
+  const tunnel = tunnelPart(device);
+  const root = h("section.card", {}, h("h2", {}, "Panel na telefonie"), note, link, h("div.row.actions", {}, make, off), tunnel.root);
   let on = false;
   make.addEventListener("click", async () => {
     if (on && !(await confirm("Utworzyć nowy link?", "Poprzedni przestanie działać na wszystkich urządzeniach.", "Utwórz nowy link"))) return;
@@ -391,14 +403,60 @@ function panelCard(device) {
       put(make, on ? "Utwórz nowy link" : "Włącz i utwórz link");
       off.hidden = !on;
       make.disabled = off.disabled = !d.online;
+      tunnel.update(d);
     },
   };
 }
 
-async function linkParts({ name, ip, key }) {
+/** The same panel from the internet, through Cloudflare Tunnel. */
+function tunnelPart(device) {
+  const path = `/api/devices/${device.id}/tunnel`;
+  const note = h("p");
+  const domain = h("input", { name: "domain", required: true, maxLength: 100, placeholder: "brama.example.com", autocapitalize: "off", spellcheck: false });
+  const token = h("input", { name: "token", type: "password", required: true, autocomplete: "off" });
+  const save = h("button", {}, "Włącz dostęp z internetu");
+  const off = h("button.danger", { type: "button" }, "Wyłącz dostęp z internetu");
+  const form = h("form.tunnel-form", {},
+    h("label", {}, "Domena", domain),
+    h("label", {}, "Token tunelu z Cloudflare", token),
+    h("p.muted.small", {}, "Token trafia tylko do sterownika. Hub go nie zapamiętuje."),
+    h("div.row", {}, save));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    act(save, async () => {
+      await post(path, { domain: domain.value, token: token.value });
+      token.value = "";
+      toast("Zapisano. Utwórz nowy link, żeby otworzyć panel z internetu.");
+    });
+  });
+  off.addEventListener("click", () => act(off, () => post(path, { domain: "", token: "" })));
+  const root = h("div.tunnel", {}, h("h3", {}, "Dostęp z internetu"), note, form, off);
+  return {
+    root,
+    update(d) {
+      const t = d.net?.tunnel;
+      // Without the panel there is nothing to show to the internet.
+      root.hidden = !t || !d.net.web;
+      if (root.hidden) return;
+      const failure = TUNNEL_FAILURE[t.detail] ?? t.detail;
+      put(note, !t.domain ? "Sterownik może sam połączyć się z Cloudflare i pokazać ten panel pod Twoją domeną. Cloudflare nie widzi poleceń ani stanu, ale podaje stronę, więc musisz mu ufać."
+        : t.state === 2 ? `Panel jest dostępny pod adresem https://${t.domain}`
+        : failure ? `Nie można połączyć z Cloudflare: ${failure}. Próbuję dalej.`
+        : "Łączenie z Cloudflare…");
+      form.hidden = Boolean(t.domain);
+      off.hidden = !t.domain;
+      save.disabled = off.disabled = !d.online;
+    },
+  };
+}
+
+async function linkParts({ name, ip, domain, key }) {
   // Only the hub has this file.
   const { qr } = await import("./qr.js");
-  const links = [`http://${name}/#${key}`, ...(ip ? [`http://${ip}/#${key}`] : [])];
+  const local = `http://${name}/#${key}`;
+  const everywhere = domain && `https://${domain}/#${key}`;
+  // A very long domain does not fit into the code.
+  const best = everywhere?.length <= 134 ? everywhere : local;
   const copy = (text, label) => {
     const b = h("button", { type: "button" }, label);
     b.addEventListener("click", () => act(b, async () => {
@@ -408,12 +466,15 @@ async function linkParts({ name, ip, key }) {
     return b;
   };
   return [
-    picture(qr(links[0])),
+    picture(qr(best)),
     h("div", {},
-      h("p", {}, "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi."),
+      h("p", {}, best === local ? "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi." : "Zeskanuj kod telefonem. Link działa z każdego miejsca."),
       h("p.muted.small", {}, "Link jest kluczem do sterownika. Hub go nie zapamiętuje, więc zniknie po odświeżeniu strony."),
-      h("div.row", {}, copy(links[0], "Kopiuj link"), ...(links[1] ? [copy(links[1], "Kopiuj link z adresem IP")] : [])),
-      h("p.muted.small", {}, `Adres panelu: ${name}. Gdy telefon go nie znajduje, użyj linku z adresem IP.`)),
+      h("div.row", {},
+        ...(everywhere ? [copy(everywhere, "Kopiuj link internetowy")] : []),
+        copy(local, everywhere ? "Kopiuj link domowy" : "Kopiuj link"),
+        ...(ip ? [copy(`http://${ip}/#${key}`, "Kopiuj link z adresem IP")] : [])),
+      h("p.muted.small", {}, `Adres w sieci domowej: ${name}. Gdy telefon go nie znajduje, użyj linku z adresem IP.`)),
   ];
 }
 

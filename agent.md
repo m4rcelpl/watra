@@ -5,7 +5,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 ## Najważniejsze zasady
 
 1. **Piszemy sami.** Biblioteka zewnętrzna wchodzi tylko wtedy, gdy jest niezbędna i wyraźnie zmniejsza ilość kodu, który utrzymujemy. Każda nowa zależność wymaga zgody właściciela i wpisu w tabeli poniżej.
-2. **Żadnej chmury i żadnego cudzego oprogramowania w działaniu.** System ma działać w całości bez internetu.
+2. **Żadnej chmury i żadnego cudzego oprogramowania w działaniu.** System ma działać w całości bez internetu. Jedyny wyjątek to dostęp z internetu przez Cloudflare Tunnel: domyślnie wyłączony i nic od niego nie zależy.
 3. **Bezpieczeństwo przed wygodą.** Nie wolno dodać ścieżki, która omija szyfrowaną sesję, nawet tymczasowo i do testów.
 4. **Redundancja.** Każda funkcja sterownika działa tak samo przez USB, Wi-Fi i Bluetooth. Nic nie może zależeć od jednego łącza.
 5. **Prosto.** Najpierw szukamy rozwiązania, które usuwa kod. Bez warstw i opcji „na przyszłość”.
@@ -18,10 +18,11 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `esp-hal`, `esp-rtos`, `esp-alloc` | firmware | Wymaga ich `esp-radio`: rejestry, przełączanie zadań sterownika, pamięć. Skoro są, używamy też sterowników peryferiów z `esp-hal` |
 | `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
+| `p256`, `aes-gcm` | tunel | Też prymitywy. Cloudflare nie przyjmuje połączenia TLS bez nich |
 
 Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash`, Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
 
-Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, JSON, kod QR i wykres.
+Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, klienta TLS 1.3 i serwer HTTP/2 dla tunelu, JSON, kod QR i wykres.
 
 ## Układ
 
@@ -31,6 +32,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 | `crates/watra-node` | Logika sterownika bez sprzętu: parowanie, sesje, żądania, ustawienia |
 | `crates/watra-net` | Stos IPv4 dla sterownika |
 | `crates/watra-panel` | Panel WWW, który sterownik podaje sam: HTTP i pliki strony |
+| `crates/watra-tunnel` | Klient Cloudflare Tunnel: TLS 1.3, HTTP/2 i rejestracja, bez gniazd |
 | `crates/watra-ble` | Host BLE dla sterownika |
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
 | `firmware` | ESP32-C6, osobny workspace, bo buduje się na inny procesor |
@@ -39,7 +41,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
-`docs/protocol.md` opisuje protokół i model zagrożeń, `PLAN.md` kolejne kroki.
+`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `PLAN.md` kolejne kroki.
 
 ## Zasady kodu
 
@@ -58,7 +60,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, COBS, ARP/IPv4/ICMP/
 - Parowanie i czyszczenie sterownika działa tylko przez kabel USB.
 - Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi.
 - Hub nasłuchuje tylko na `127.0.0.1`, dopóki nie ma TLS.
-- Panel sterownika jest domyślnie wyłączony. Przez jego HTTP idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
+- Panel sterownika jest domyślnie wyłączony, tunel też. Przez ich HTTP idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
 - Zmiana w protokole wymaga testu, który próbuje go oszukać, a zmiana niezgodna wstecz nowej wartości w `Link::prologue`.
 - Nie palimy eFuse'ów (Secure Boot, Flash Encryption) bez wyraźnej zgody właściciela. Tego nie da się cofnąć.
 

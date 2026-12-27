@@ -12,7 +12,7 @@ use esp_hal::{
 };
 use watra_node::{
     AccessPoint, Net, Platform,
-    config::{Config, Store, Wifi},
+    config::{Config, Store, Tunnel, Wifi},
 };
 use watra_proto::{
     Link,
@@ -103,6 +103,10 @@ impl Platform for Esp {
 
     fn wifi_apply(&mut self, wifi: Option<&Wifi>) {
         self.wifi.apply(wifi);
+    }
+
+    fn tunnel_apply(&mut self, tunnel: Option<&Tunnel>) {
+        self.wifi.apply_tunnel(tunnel);
     }
 
     fn wifi_scan(&mut self) {

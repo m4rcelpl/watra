@@ -10,7 +10,7 @@
 use crate::{
     json::Json,
     map,
-    store::{Saved, Store, hex, random},
+    store::{Saved, Store, hex, random, unhex},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -127,6 +127,8 @@ struct Network {
     detail: String,
     /// Whether the device serves its own web panel. None for firmware that cannot.
     web: Option<bool>,
+    /// The way to that panel from the internet: state, domain, and what went wrong.
+    tunnel: Option<(u8, String, String)>,
 }
 
 struct Device {
@@ -173,6 +175,40 @@ pub struct Hub {
 
 pub fn unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Reads the token of Cloudflare: base64 of JSON with the account, the secret and the number of
+/// the tunnel. People copy it together with the command for cloudflared, so take the last word.
+fn tunnel_args(domain: &str, token: &str) -> Option<Vec<u8>> {
+    let domain = domain.trim().trim_start_matches("https://").trim_end_matches('/').to_lowercase();
+    let json = Json::parse(&String::from_utf8(unbase64(token.split_whitespace().last()?)?).ok()?)?;
+    let id = unhex::<16>(&json.get("t").str()?.replace('-', ""))?;
+    let mut args = vec![0; 400];
+    let mut w = Writer::new(&mut args);
+    w.bytes(domain.as_bytes()).bytes(json.get("a").str()?.as_bytes()).bytes(&unbase64(json.get("s").str()?)?).raw(&id);
+    let len = w.finish().ok()?;
+    args.truncate(len);
+    Some(args)
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let (mut out, mut bits, mut n) = (Vec::new(), 0u32, 0);
+    for c in text.trim_end_matches('=').bytes() {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        (bits, n) = (bits << 6 | u32::from(six), n + 6);
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Without padding, for links.
@@ -266,7 +302,7 @@ impl Hub {
 
     /// A Bluetooth device with our service was seen. Connect if it is one of ours.
     pub fn ble_found(&self, peer: BleId, name: &str) {
-        let id = name.strip_prefix("Watra-").and_then(crate::store::unhex::<4>);
+        let id = name.strip_prefix("Watra-").and_then(unhex::<4>);
         let mut i = self.lock();
         if let (Some(id), Some(tx)) = (id, &i.ble)
             && i.devices.iter().any(|d| d.id == id)
@@ -379,8 +415,16 @@ impl Hub {
         Ok(map! {
             "name": format!("watra-{}.local", hex(&d.id)),
             "ip": ip.map(|ip| Ipv4Addr::from(ip).to_string()),
+            "domain": d.net.as_ref().and_then(|n| n.tunnel.as_ref()).map(|t| t.1.as_str()).filter(|d| !d.is_empty()),
             "key": base64url(&[browser.secret, d.saved.public].concat()),
         })
+    }
+
+    /// Lets the web panel of a device out to the internet through Cloudflare Tunnel, or with an
+    /// empty token no more. The token goes to the device and is not kept here.
+    pub fn tunnel(&self, device: &str, domain: &str, token: &str) -> Result<(), String> {
+        let args = if token.is_empty() { Vec::new() } else { tunnel_args(domain, token).ok_or("wrong_token")? };
+        self.request(device, Op::Tunnel, args).map(|_| ())
     }
 
     pub fn clear_scan(&self, device: &str) {
@@ -846,6 +890,10 @@ impl Device {
                     ssid: r.str()?.into(),
                     detail: r.str()?.into(),
                     web: r.u8().ok().map(|v| v != 0),
+                    tunnel: match r.u8() {
+                        Ok(state) => Some((state, r.str()?.into(), r.str()?.into())),
+                        Err(_) => None,
+                    },
                 };
                 let wifi = &mut self.links[Link::Wifi as usize];
                 if net.ip != [0; 4] && wifi.session.is_none() {
@@ -940,6 +988,11 @@ impl Device {
                 "ssid": n.ssid.as_str(),
                 "detail": n.detail.as_str(),
                 "web": n.web,
+                "tunnel": n.tunnel.as_ref().map(|(state, domain, detail)| map! {
+                    "state": *state,
+                    "domain": domain.as_str(),
+                    "detail": detail.as_str(),
+                }),
             }),
             "scan": self.scan.clone().unwrap_or(Json::Null),
         }

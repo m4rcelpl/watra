@@ -1,6 +1,6 @@
 //! TCP for a small server, RFC 9293, reduced to what a page and short requests need.
 //!
-//! Only the other side opens connections. Segments that arrive out of order are dropped and
+//! The other side opens connections, and we open only the one of [`crate::dial`]. Segments that arrive out of order are dropped and
 //! asked for again. What we send stays in place until it is confirmed, so a file in flash
 //! needs no copy in memory.
 
@@ -23,6 +23,7 @@ const MAX_FLIGHT: usize = 4 * MSS;
 const RTO_START_MS: u64 = 500;
 const RTO_MIN_MS: u64 = 300;
 const RTO_MAX_MS: u64 = 2_000;
+const EARLY_MS: u64 = 60;
 const TRIES: u8 = 10;
 const HANDSHAKE_TRIES: u8 = 4;
 /// A quiet connection is closed after this long, and forgotten a little later.
@@ -47,6 +48,8 @@ struct Segment<'a> {
     window: usize,
     /// Largest segment the peer takes, from its options.
     mss: usize,
+    /// Something arrived behind the next byte that the peer waits for, RFC 2018.
+    gap: bool,
     data: &'a [u8],
 }
 
@@ -57,7 +60,8 @@ impl<'a> Segment<'a> {
             return None;
         }
         let (head, data) = p.split_at_checked(offset)?;
-        let mut mss = 536;
+        let ack = be32(head, 8)?;
+        let (mut mss, mut gap) = (536, false);
         let mut options = &head[HEADER..];
         while let [kind, rest @ ..] = options {
             options = match (kind, rest) {
@@ -65,8 +69,11 @@ impl<'a> Segment<'a> {
                 (1, _) => rest,
                 (_, [len, ..]) => {
                     let body = rest.get(1..usize::from(*len).checked_sub(1)?)?;
-                    if let (2, [a, b]) = (kind, body) {
-                        mss = usize::from(u16::from_be_bytes([*a, *b]));
+                    match (kind, body) {
+                        (2, [a, b]) => mss = usize::from(u16::from_be_bytes([*a, *b])),
+                        // A part before that byte only says that it came twice.
+                        (5, _) => gap = body.chunks(8).any(|part| be32(part, 0).is_some_and(|b| before(ack, b))),
+                        _ => (),
                     }
                     &rest[1 + body.len()..]
                 }
@@ -75,10 +82,11 @@ impl<'a> Segment<'a> {
         }
         Some(Self {
             seq: be32(head, 4)?,
-            ack: be32(head, 8)?,
+            ack,
             flags: head[13],
             window: be16(head, 14)?.into(),
             mss: mss.clamp(256, MSS),
+            gap,
             data,
         })
     }
@@ -112,8 +120,9 @@ impl Path {
         let mut f = [0u8; MAX_FRAME];
         let mut end = 34 + HEADER;
         if flags & SYN != 0 {
-            f[end..end + 4].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8]);
-            end += 4;
+            // The largest segment that we take, and "please tell about gaps".
+            f[end..end + 8].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8, 1, 1, 4, 2]);
+            end += 8;
         }
         let offset = (end - 34) / 4;
         for p in parts {
@@ -148,7 +157,9 @@ impl Path {
 pub struct Connection {
     id: u32,
     path: Path,
-    /// The peer proved with its first ACK that it can hear us.
+    /// We opened it, and we decide when it ends.
+    outgoing: bool,
+    /// Both sides know that the other one can hear them.
     open: bool,
 
     input: Vec<u8>,
@@ -173,10 +184,8 @@ pub struct Connection {
     window: usize,
     flight: usize,
     mss: usize,
-    /// How many times in a row the peer confirmed the same byte.
-    repeats: u8,
-    /// The end of what was sent before the last loss, RFC 6582. Until it is confirmed, and for
-    /// the echoes of it, repeated confirmations say nothing about a new loss.
+    /// The end of what was sent before the last loss, RFC 6582. Until it is confirmed, a gap says
+    /// nothing about a new loss.
     recover: u32,
     recovering: bool,
     /// Send only the first missing segment again. The later ones probably arrived.
@@ -214,6 +223,15 @@ impl Connection {
         self.peer_done
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Bytes given to [`Connection::send`] that did not arrive yet.
+    pub fn waiting(&self) -> usize {
+        self.queued
+    }
+
     /// Everything given to [`Connection::send`] has arrived.
     pub fn is_idle(&self) -> bool {
         self.queued == 0
@@ -234,6 +252,24 @@ impl Connection {
 
     /// Returns false when the connection is over.
     fn receive(&mut self, now: u64, s: &Segment) -> bool {
+        if self.outgoing && !self.open {
+            // Only an answer to our own number counts.
+            if s.flags & ACK == 0 || s.ack != self.max || self.max == self.una {
+                return true;
+            }
+            if s.flags & RST != 0 {
+                return false;
+            }
+            if s.flags & SYN == 0 {
+                return true;
+            }
+            (self.open, self.una, self.next) = (true, s.ack, s.ack);
+            (self.timer, self.tries, self.ack_due) = (None, 0, true);
+            (self.rcv_next, self.window, self.mss) = (s.seq.wrapping_add(1), s.window, s.mss);
+            self.active_at = now;
+            self.measure(now);
+            return true;
+        }
         if s.flags & RST != 0 {
             // Only the exact number counts, a guess from outside does not.
             return s.seq != self.rcv_next;
@@ -296,21 +332,15 @@ impl Connection {
         if before(s.ack, self.una) || before(self.max, s.ack) {
             return;
         }
-        let same_window = core::mem::replace(&mut self.window, s.window) == s.window;
+        self.window = s.window;
+        // Later segments arrive, so the first one is lost. On the way over Wi-Fi they keep their
+        // order, so one sign is enough.
+        let lost = s.gap && !self.recovering && before(self.recover, s.ack);
+        if lost {
+            (self.recover, self.recovering, self.resend) = (self.max, true, true);
+            self.flight = (self.flight / 2).max(2 * self.mss);
+        }
         if s.ack == self.una {
-            if self.max != self.una && s.len() == 0 && same_window {
-                self.repeats = self.repeats.saturating_add(1);
-                // Later segments arrive, so this one is lost. With only a few on the way there
-                // will never be three signs of it, RFC 5827.
-                let later = self.max.wrapping_sub(self.una) as usize / self.mss;
-                if usize::from(self.repeats) >= later.clamp(2, 4) - 1
-                    && !self.recovering
-                    && before(self.recover, self.una)
-                {
-                    (self.recover, self.recovering, self.resend) = (self.max, true, true);
-                    self.flight = (self.flight / 2).max(2 * self.mss);
-                }
-            }
             return;
         }
         let acked = s.ack.wrapping_sub(self.una) as usize;
@@ -333,15 +363,25 @@ impl Connection {
             self.next = s.ack;
         }
         self.recovering &= before(s.ack, self.recover);
+        self.resend &= self.recovering;
         if self.recovering {
             // The end of one gap and the start of the next one.
             self.resend = true;
         } else {
             self.flight = (self.flight + acked).min(MAX_FLIGHT);
         }
-        (self.repeats, self.tries, self.probe) = (0, 0, false);
+        (self.tries, self.probe) = (0, false);
         self.measure(now);
-        self.timer = (self.max != self.una).then_some(now + self.rto);
+        self.timer = (self.max != self.una).then_some(now + self.patience());
+    }
+
+    /// How long to wait for a confirmation. When the last segments of a burst are lost, nothing
+    /// tells about it, so the first time ask early, RFC 8985.
+    fn patience(&self) -> u64 {
+        match self.rtt {
+            Some((rtt, _)) if self.tries == 0 => (2 * rtt + EARLY_MS).min(self.rto),
+            _ => self.rto,
+        }
     }
 
     /// Sends what is due, at most one segment. Returns false when the connection is over.
@@ -350,7 +390,7 @@ impl Connection {
         if quiet >= FORGET_MS {
             return false;
         }
-        if self.open && quiet >= IDLE_MS && self.queued == 0 {
+        if self.open && !self.outgoing && quiet >= IDLE_MS && self.queued == 0 {
             self.closing = true;
         }
         if self.timer.is_some_and(|at| now >= at) {
@@ -359,13 +399,18 @@ impl Connection {
                 return false;
             }
             self.timer = None;
-            self.rto = (self.rto * 2).min(RTO_MAX_MS);
-            self.next = self.una;
-            self.flight = 2 * self.mss;
-            // Everything goes out again from here, in order.
-            (self.repeats, self.recover) = (0, self.max);
-            (self.recovering, self.resend) = (false, false);
             self.probe = self.window == 0;
+            if self.open && self.tries == 1 && !self.probe {
+                // The answer tells what else is missing.
+                self.resend = true;
+            } else {
+                self.rto = (self.rto * 2).min(RTO_MAX_MS);
+                self.next = self.una;
+                self.flight = 2 * self.mss;
+                // Everything goes out again from here, in order.
+                self.recover = self.max;
+                (self.recovering, self.resend) = (false, false);
+            }
         }
         let from = if self.resend { self.una } else { self.next };
         let sent = from.wrapping_sub(self.una) as usize;
@@ -375,7 +420,7 @@ impl Connection {
             if sent > 0 {
                 return true;
             }
-            flags |= SYN;
+            flags = if self.outgoing { SYN } else { SYN | ACK };
         } else if sent < self.queued {
             let limit = self.flight.min(self.window.max(self.probe.into()));
             left = (self.queued - sent).min(self.mss).min(limit.saturating_sub(sent));
@@ -388,7 +433,7 @@ impl Connection {
                 flags |= PSH;
             }
             if self.window == 0 && self.timer.is_none() {
-                self.timer = Some(now + self.rto);
+                self.timer = Some(now + self.patience());
             }
         } else if self.closing && !self.closed && sent == self.queued {
             flags |= FIN;
@@ -422,7 +467,7 @@ impl Connection {
                 self.max = end;
             }
             if len > 0 && self.timer.is_none() {
-                self.timer = Some(now + self.rto);
+                self.timer = Some(now + self.patience());
             }
         }
         true
@@ -430,7 +475,7 @@ impl Connection {
 
     /// May be dropped to make room: it has nothing to do.
     fn is_spare(&self) -> bool {
-        !self.open || (self.queued == 0 && self.input.is_empty())
+        !self.outgoing && (!self.open || (self.queued == 0 && self.input.is_empty()))
     }
 }
 
@@ -456,8 +501,9 @@ impl Tcp {
         self.connections.clear();
     }
 
-    pub fn connections(&mut self) -> &mut [Connection] {
-        &mut self.connections
+    /// Those that others opened to us.
+    pub fn connections(&mut self) -> impl Iterator<Item = &mut Connection> {
+        self.connections.iter_mut().filter(|c| !c.outgoing)
     }
 
     /// None if it is over in the meantime.
@@ -467,8 +513,8 @@ impl Tcp {
 
     pub(crate) fn receive(&mut self, now: u64, path: Path, segment: &[u8], tx: &mut impl Transmit) {
         let Some(s) = Segment::parse(segment) else { return };
-        let same = |c: &Connection| (c.path.peer.ip, c.path.peer.port) == (path.peer.ip, path.peer.port);
-        let known = self.connections.iter().position(same).filter(|_| path.port == self.port);
+        let ends = |p: &Path| (p.port, p.peer.ip, p.peer.port);
+        let known = self.connections.iter().position(|c| ends(&c.path) == ends(&path));
         if let Some(i) = known {
             if !self.connections[i].receive(now, &s) {
                 // The last confirmation, if one is due. When it gets lost, a reset follows.
@@ -487,15 +533,27 @@ impl Tcp {
             let Some((oldest, _)) = spare.min_by_key(|(_, c)| c.active_at) else { return };
             self.connections.remove(oldest);
         }
+        self.add(now, path, &s, false);
+    }
+
+    /// Opens a connection. It is gone when nobody answers or the other side refuses.
+    pub(crate) fn connect(&mut self, now: u64, path: Path) -> u32 {
+        // What we do not know yet comes with the answer.
+        let s = Segment { seq: 0, ack: 0, flags: 0, window: 0, mss: MSS, gap: false, data: &[] };
+        self.add(now, path, &s, true)
+    }
+
+    fn add(&mut self, now: u64, path: Path, s: &Segment, outgoing: bool) -> u32 {
         self.last_id = self.last_id.wrapping_add(1);
         self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223 ^ now as u32);
         let first = self.seed;
         self.connections.push(Connection {
             id: self.last_id,
             path,
+            outgoing,
             open: false,
             input: Vec::new(),
-            rcv_next: s.seq.wrapping_add(1),
+            rcv_next: if outgoing { 0 } else { s.seq.wrapping_add(1) },
             peer_done: false,
             ack_due: false,
             out: VecDeque::new(),
@@ -509,7 +567,6 @@ impl Tcp {
             window: s.window,
             flight: 4 * s.mss,
             mss: s.mss,
-            repeats: 0,
             recover: first,
             recovering: false,
             resend: false,
@@ -521,6 +578,15 @@ impl Tcp {
             probe: false,
             active_at: now,
         });
+        self.last_id
+    }
+
+    /// Ends a connection without waiting for the other side.
+    pub(crate) fn drop(&mut self, id: u32, tx: &mut impl Transmit) {
+        if let Some(at) = self.connections.iter().position(|c| c.id == id) {
+            let c = self.connections.remove(at);
+            c.path.send(c.next, c.rcv_next, RST | ACK, 0, core::iter::empty(), tx);
+        }
     }
 
     pub(crate) fn poll(&mut self, now: u64, tx: &mut impl Transmit) {

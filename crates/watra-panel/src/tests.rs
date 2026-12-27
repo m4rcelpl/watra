@@ -7,6 +7,7 @@ fn outcome(input: &str) -> Option<(String, usize, bool)> {
     let what = match r.content {
         Content::File(f) => Response::file(f).head(true).split("\r\n").nth(1).unwrap().into(),
         Content::Packet(p) => String::from_utf8(p.to_vec()).unwrap(),
+        Content::Known => "known".into(),
         Content::Refused(s) => s.into(),
     };
     Some((what, r.len, r.keep))
@@ -25,6 +26,24 @@ fn reads_requests_also_in_pieces() {
     for n in 0..post.len() {
         assert_eq!(outcome(&post[..n]), None, "{n}");
     }
+}
+
+#[test]
+fn a_browser_keeps_the_page_until_it_changes() {
+    let head = Response::file(match parse(b"GET /app.js HTTP/1.1\r\n\r\n").unwrap().content {
+        Content::File(f) => f,
+        _ => panic!("the page has this file"),
+    })
+    .head(true);
+    let version = head.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap();
+    // Cloudflare marks a version as weak when it changes the packing.
+    for known in [version.into(), ["W/", version].concat()] {
+        assert_eq!(status(&["GET /app.js HTTP/1.1\r\nIf-None-Match: ", &known, "\r\n\r\n"].concat()), "known");
+    }
+    let other = "GET /app.js HTTP/1.1\r\nIf-None-Match: \"0\"\r\n\r\n";
+    assert_eq!(status(other), "Content-Type: text/javascript; charset=utf-8");
+    assert!(!Response::known().head(true).contains("Length") && head.contains("gzip"));
+    assert!(Response::packet(Some([1].into())).head(true).contains("no-store"));
 }
 
 #[test]

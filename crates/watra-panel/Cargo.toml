@@ -7,6 +7,8 @@ description = "The web panel that a device serves by itself: files, HTTP and the
 
 [dependencies]
 watra-net = { path = "../watra-net" }
+watra-proto = { path = "../watra-proto" }
+watra-tunnel = { path = "../watra-tunnel" }
 
 [lints]
 workspace = true

@@ -94,6 +94,7 @@ fn main() -> ! {
         config
     });
     wifi.apply(config.wifi.as_ref());
+    wifi.apply_tunnel(config.tunnel.as_ref());
 
     let ble = radio::Ble::new(p.BT);
     let mut node =
@@ -129,8 +130,18 @@ fn main() -> ! {
         node.platform.wifi.answer_to = None;
         let web = node.has_web();
         for mut packet in node.platform.wifi.poll_web(web) {
-            let answer = node.receive_web(&mut packet.data);
+            let answer = node.receive_web(false, &mut packet.data);
             node.platform.wifi.answer_web(&packet, answer);
+        }
+        let Esp { wifi, trng, .. } = &mut node.platform;
+        let mut random = || {
+            let mut key = [0; 32];
+            trng.read(&mut key);
+            key
+        };
+        for (stream, mut packet) in wifi.poll_tunnel(now, web, &mut random) {
+            let answer = node.receive_web(true, &mut packet);
+            node.platform.wifi.answer_tunnel(stream, answer);
         }
         node.poll();
 

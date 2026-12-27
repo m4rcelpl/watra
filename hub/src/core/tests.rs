@@ -244,3 +244,30 @@ fn base64_of_links() {
         assert_eq!(base64url(data), text);
     }
 }
+
+#[test]
+fn hands_the_token_of_a_tunnel_over() {
+    let r = Rig::new("tunnel");
+    r.pair();
+    let base64 = |data: &[u8]| base64url(data).replace('-', "+").replace('_', "/");
+    let secret = base64(&[0xfb; 32]);
+    let id = "0a0b0c0d-0102-0304-0506-0708090a0b0c";
+    let token = base64(format!(r#"{{"a":"00ff","t":"{id}","s":"{secret}="}}"#).as_bytes());
+    let command = format!("sudo cloudflared service install {token}==");
+    assert_eq!(r.hub.tunnel(&r.id(), "gate.example.com", "nonsense"), Err("wrong_token".into()));
+    r.hub.tunnel(&r.id(), " https://Gate.example.com/ ", &command).unwrap();
+    let saved = r.node.lock().unwrap().platform.tunnel.0.clone().unwrap();
+    assert_eq!(
+        (saved.domain.as_str(), saved.account.as_str(), &saved.secret[..]),
+        ("gate.example.com", "00ff", &[0xfb; 32][..])
+    );
+    assert_eq!((saved.id[0], saved.id[15]), (10, 12));
+    let domain =
+        |r: &Rig| r.state().get("devices").list()[0].get("net").get("tunnel").get("domain").str().map(String::from);
+    r.until("domain known", |r| domain(r).as_deref() == Some("gate.example.com"));
+    let state = r.state().to_string();
+    assert!(!state.contains(&secret) && !state.contains("00ff"), "the hub shows no secrets");
+    assert_eq!(r.hub.web(&r.id(), true).unwrap().get("domain").str(), Some("gate.example.com"));
+    r.hub.tunnel(&r.id(), "", "").unwrap();
+    assert!(r.node.lock().unwrap().platform.tunnel.0.is_none());
+}

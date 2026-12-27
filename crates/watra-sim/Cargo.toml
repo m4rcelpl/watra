@@ -9,6 +9,7 @@ description = "Simulated Watra device: the real device logic with fake sensors, 
 watra-panel = { path = "../watra-panel" }
 watra-node = { path = "../watra-node" }
 watra-proto = { path = "../watra-proto" }
+watra-tunnel = { path = "../watra-tunnel" }
 
 [lints]
 workspace = true

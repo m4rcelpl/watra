@@ -10,7 +10,7 @@ Własny, niezależny system smart home. Bez chmury, bez cudzych platform.
 
 ## Start
 
-Potrzebujesz Rusta z celami `riscv32imac-unknown-none-elf` i `wasm32-unknown-unknown`, `espflash`, a na macOS także Xcode Command Line Tools.
+Potrzebujesz Rusta z celami `riscv32imac-unknown-none-elf` i `wasm32-unknown-unknown`, `espflash`, `gzip`, a na macOS także Xcode Command Line Tools.
 
 ```sh
 tools/flash.sh                       # wgraj firmware na podłączoną płytkę
@@ -30,8 +30,20 @@ Sterownik może sam podawać swój panel w sieci domowej. Na stronie sterownika 
 
 Link jest kluczem: kto go ma, ten steruje. Nowy link unieważnia poprzedni. Panel pokazuje stan i przełącza wyjścia, a ustawienia zostają w hubie.
 
+## Panel z internetu
+
+Ten sam panel może działać spoza domu, przez Cloudflare Tunnel, bez otwierania portów i bez dodatkowego urządzenia. Potrzebna jest domena w Cloudflare.
+
+1. W panelu Cloudflare (Zero Trust, Networks, Tunnels) utwórz tunel typu Cloudflared i skopiuj jego token.
+2. W tunelu dodaj publiczną nazwę, na przykład `brama.example.com`, z usługą `http://localhost`. Watra nie używa tego adresu, ale Cloudflare go wymaga.
+3. Na stronie sterownika w hubie, w karcie **Panel na telefonie**, wpisz domenę i token.
+4. Utwórz nowy link i zeskanuj kod. Domena dłuższa niż 38 znaków nie mieści się w kodzie QR, wtedy skopiuj link internetowy.
+
+Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).
+
 ## Dokumentacja
 
 - [agent.md](agent.md): zasady repozytorium
 - [docs/protocol.md](docs/protocol.md): protokół i model zagrożeń
+- [docs/tunnel.md](docs/tunnel.md): dostęp z internetu
 - [PLAN.md](PLAN.md): co dalej

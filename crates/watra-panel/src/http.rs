@@ -12,19 +12,30 @@ const fn file(path: &'static str, kind: &'static str, data: &'static [u8]) -> Fi
     File { path, kind, data }
 }
 
-/// The look is shared with the front end of the hub, only the connection is different.
+/// Changes with every file, in quotes as HTTP wants it.
+const VERSION: &str = env!("PANEL_VERSION");
+
+macro_rules! packed {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".gz"))
+    };
+}
+
+/// Packed with gzip, which every browser understands. The look is shared with the front end of the hub, only the connection is different.
 static FILES: [File; 7] = [
-    file("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
-    file("/style.css", "text/css; charset=utf-8", include_bytes!("../../../web/style.css")),
-    file("/app.js", "text/javascript; charset=utf-8", include_bytes!("../../../web/app.js")),
-    file("/chart.js", "text/javascript; charset=utf-8", include_bytes!("../../../web/chart.js")),
-    file("/connection.js", "text/javascript; charset=utf-8", include_bytes!("../web/connection.js")),
-    file("/protocol.wasm", "application/wasm", include_bytes!(env!("PANEL_WASM"))),
-    file("/icon.svg", "image/svg+xml", include_bytes!("../../../web/icon.svg")),
+    file("/", "text/html; charset=utf-8", packed!("index.html")),
+    file("/style.css", "text/css; charset=utf-8", packed!("style.css")),
+    file("/app.js", "text/javascript; charset=utf-8", packed!("app.js")),
+    file("/chart.js", "text/javascript; charset=utf-8", packed!("chart.js")),
+    file("/connection.js", "text/javascript; charset=utf-8", packed!("connection.js")),
+    file("/protocol.wasm", "application/wasm", packed!("watra_browser.wasm")),
+    file("/icon.svg", "image/svg+xml", packed!("icon.svg")),
 ];
 
 pub enum Content<'a> {
     File(&'static File),
+    /// The browser has this file already.
+    Known,
     /// The body of `POST /packet`.
     Packet(&'a [u8]),
     /// With the status to say so.
@@ -51,7 +62,7 @@ pub fn parse(input: &[u8]) -> Option<Request<'_>> {
     else {
         return bad;
     };
-    let (mut length, mut keep) = (None, version == "HTTP/1.1");
+    let (mut length, mut keep, mut known) = (None, version == "HTTP/1.1", "");
     for line in lines {
         let Some((name, value)) = line.split_once(':') else { return bad };
         let value = value.trim();
@@ -62,6 +73,8 @@ pub fn parse(input: &[u8]) -> Option<Request<'_>> {
                 Ok(n) if digits && length.is_none() => length = Some(n),
                 _ => return bad,
             }
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            known = value;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             return refused("411 Length Required", input.len());
         } else if name.eq_ignore_ascii_case("connection") && value.eq_ignore_ascii_case("close") {
@@ -74,48 +87,85 @@ pub fn parse(input: &[u8]) -> Option<Request<'_>> {
         return refused("413 Content Too Large", input.len());
     }
     let body = input.get(start..len)?;
-    let path = target.split('?').next().unwrap_or_default();
-    let content = match (method, path) {
-        ("POST", "/packet") => Content::Packet(body),
-        ("GET", _) => FILES.iter().find(|f| f.path == path).map_or(Content::Refused("404 Not Found"), Content::File),
-        _ => Content::Refused("405 Method Not Allowed"),
-    };
-    Some(Request { content, len, keep })
+    Some(Request { content: route(method, target, known, body), len, keep })
 }
 
+/// What a request asks for, no matter how it came here. `known` are the versions that the browser
+/// has, from `If-None-Match`.
+pub fn route<'a>(method: &str, target: &str, known: &str, body: &'a [u8]) -> Content<'a> {
+    let path = target.split('?').next().unwrap_or_default();
+    match (method, path) {
+        ("POST", "/packet") => Content::Packet(body),
+        ("GET", _) => match FILES.iter().find(|f| f.path == path) {
+            None => Content::Refused("404 Not Found"),
+            Some(_) if known.contains(VERSION) => Content::Known,
+            Some(f) => Content::File(f),
+        },
+        _ => Content::Refused("405 Method Not Allowed"),
+    }
+}
+
+/// The page may load only its own files, and no other page may use it.
+const RULES: [(&str, &str); 4] = [
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; \
+         connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    ),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+];
+
 pub struct Response {
-    status: &'static str,
+    pub status: &'static str,
     kind: &'static str,
+    /// A file of the page, or the news that it is still the same.
+    page: bool,
     pub body: Cow<'static, [u8]>,
 }
 
 impl Response {
     pub fn file(f: &'static File) -> Self {
-        Self { status: "200 OK", kind: f.kind, body: f.data.into() }
+        Self { status: "200 OK", kind: f.kind, page: true, body: f.data.into() }
+    }
+
+    pub fn known() -> Self {
+        Self { status: "304 Not Modified", kind: "text/plain", page: true, body: Cow::Borrowed(&[]) }
     }
 
     pub fn refusal(status: &'static str) -> Self {
-        Self { status, kind: "text/plain", body: status.as_bytes().into() }
+        Self { status, kind: "text/plain", page: false, body: status.as_bytes().into() }
     }
 
     /// A refused packet gets no reason, like on every other link.
     pub fn packet(answer: Option<Vec<u8>>) -> Self {
         match answer {
-            Some(a) => Self { status: "200 OK", kind: "application/octet-stream", body: a.into() },
+            Some(a) => Self { status: "200 OK", kind: "application/octet-stream", page: false, body: a.into() },
             None => Self::refusal("403 Forbidden"),
         }
     }
 
+    /// Without those that only matter for one connection.
+    pub fn headers(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        // A browser may keep the page, but must ask every time whether it is still the same.
+        let page = [("Cache-Control", "private, no-cache"), ("ETag", VERSION), ("Content-Encoding", "gzip")];
+        let answer = [("Cache-Control", "no-store")];
+        let (page, answer) = if self.page { (&page[..], &[][..]) } else { (&[][..], &answer[..]) };
+        let kept: Vec<_> = page.iter().chain(answer).copied().collect();
+        [("Content-Type", self.kind)].into_iter().chain(kept).chain(RULES)
+    }
+
     pub fn head(&self, keep: bool) -> String {
-        format!(
-            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: {}\r\nCache-Control: no-store\r\n\
-             Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
-             img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'\r\n\
-             X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n\r\n",
-            self.status,
-            self.kind,
-            self.body.len(),
-            if keep { "keep-alive" } else { "close" },
-        )
+        let connection = if keep { "keep-alive" } else { "close" };
+        let mut head = format!("HTTP/1.1 {}\r\n", self.status);
+        for (name, value) in self.headers() {
+            head += &format!("{name}: {value}\r\n");
+        }
+        // This answer never has a body, and a length would be that of the file.
+        if !self.status.starts_with("304") {
+            head += &format!("Content-Length: {}\r\n", self.body.len());
+        }
+        head + &format!("Connection: {connection}\r\n\r\n")
     }
 }

@@ -3,12 +3,12 @@
 use std::{collections::HashMap, fs::File, io::Read, time::Instant};
 use watra_node::{
     AccessPoint, Net, Node, Platform,
-    config::{Config, Wifi},
+    config::{Config, Tunnel, Wifi},
 };
 use watra_proto::{
     Link,
     crypto::Key,
-    msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, NetState, Status, Unit, gpio},
+    msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, NetState, Status, TunnelState, Unit, gpio},
 };
 
 const fn entity(id: u8, kind: Kind, unit: Unit, flags: u8, name: &'static str) -> Entity<'static> {
@@ -35,9 +35,22 @@ pub struct Sim {
     /// How long it wants to sleep.
     pub asleep: Option<u32>,
     pub net: Net,
+    /// The tunnel in the settings, and whether it has just changed.
+    pub tunnel: (Option<Tunnel>, bool),
     /// What a real device keeps in its flash.
     pub saved: Option<Config>,
     scan: bool,
+}
+
+fn offline() -> Net {
+    Net {
+        state: NetState::Off,
+        ip: [0; 4],
+        ssid: String::new(),
+        detail: String::new(),
+        tunnel: TunnelState::Off,
+        tunnel_detail: String::new(),
+    }
 }
 
 pub fn random() -> Key {
@@ -61,7 +74,8 @@ impl Sim {
             writes: 0,
             rebooted: false,
             asleep: None,
-            net: Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() },
+            net: offline(),
+            tunnel: (config.tunnel.clone(), true),
             saved: Some(config.clone()),
             scan: false,
         };
@@ -123,9 +137,12 @@ impl Platform for Sim {
     }
     fn wifi_apply(&mut self, wifi: Option<&Wifi>) {
         self.net = match wifi {
-            None => Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() },
-            Some(w) => Net { state: NetState::Online, ip: [127, 0, 0, 1], ssid: w.ssid.clone(), detail: String::new() },
+            None => offline(),
+            Some(w) => Net { state: NetState::Online, ip: [127, 0, 0, 1], ssid: w.ssid.clone(), ..offline() },
         };
+    }
+    fn tunnel_apply(&mut self, tunnel: Option<&Tunnel>) {
+        self.tunnel = (tunnel.cloned(), true);
     }
     fn wifi_scan(&mut self) {
         self.scan = true;

@@ -21,7 +21,9 @@ use esp_radio::{
 };
 use watra_net::{Endpoint, Stack};
 use watra_node::{AccessPoint, Net, config};
-use watra_proto::{UDP_PORT, frag, msg::NetState, msg::UNKNOWN};
+use watra_panel::tunnel::{self, Line};
+use watra_proto::{UDP_PORT, crypto::Key, frag, msg::NetState, msg::UNKNOWN};
+use watra_tunnel::{Client, Credentials};
 
 use crate::platform::now_ms;
 
@@ -44,6 +46,8 @@ pub struct Wifi {
     shared: Rc<RefCell<Shared>>,
     task: Pin<Box<dyn Future<Output = ()>>>,
     linked: bool,
+    tunnel: Client,
+    tunnel_to: Option<config::Tunnel>,
     /// Last address the hub proved to own.
     pub hub: Option<Endpoint>,
     /// Source of the packet being handled right now.
@@ -67,6 +71,8 @@ impl Wifi {
             task: Box::pin(connection(controller, shared.clone())),
             shared,
             linked: false,
+            tunnel: Client::default(),
+            tunnel_to: None,
             hub: None,
             answer_to: None,
         }
@@ -90,6 +96,33 @@ impl Wifi {
 
     pub fn answer_web(&mut self, to: &watra_panel::Packet, answer: Option<Vec<u8>>) {
         to.answer(&mut self.stack.tcp, answer);
+    }
+
+    /// Starts anew with these settings.
+    pub fn apply_tunnel(&mut self, to: Option<&config::Tunnel>) {
+        self.stop_tunnel();
+        self.tunnel_to = to.cloned();
+    }
+
+    fn stop_tunnel(&mut self) {
+        let Self { port, stack, tunnel, .. } = self;
+        tunnel.stop(&mut Line { stack, now: now_ms(), tx: |f: &[u8]| transmit(port, f) });
+    }
+
+    /// The same for browsers that come from the internet. Every packet comes with the number
+    /// for [`Wifi::answer_tunnel`].
+    pub fn poll_tunnel(&mut self, now: u64, on: bool, random: &mut dyn FnMut() -> Key) -> Vec<(u32, Vec<u8>)> {
+        let Self { port, stack, tunnel, tunnel_to, .. } = self;
+        let Some(to) = tunnel_to.as_ref().filter(|_| on && stack.ip().is_some()) else {
+            self.stop_tunnel();
+            return Vec::new();
+        };
+        let to = Credentials { account: &to.account, secret: &to.secret, id: &to.id };
+        tunnel::poll(tunnel, now, to, random, &mut Line { stack, now, tx: |f: &[u8]| transmit(port, f) })
+    }
+
+    pub fn answer_tunnel(&mut self, stream: u32, answer: Option<Vec<u8>>) {
+        tunnel::answer(&mut self.tunnel, stream, answer);
     }
 
     pub fn apply(&mut self, wifi: Option<&config::Wifi>) {
@@ -125,6 +158,8 @@ impl Wifi {
             ip: ip.unwrap_or_default(),
             ssid: s.wanted.as_ref().map(|w| w.ssid.clone()).unwrap_or_default(),
             detail: s.failure.clone(),
+            tunnel: self.tunnel.state(),
+            tunnel_detail: self.tunnel.failure.clone().into_owned(),
         }
     }
 

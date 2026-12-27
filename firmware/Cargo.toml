@@ -11,6 +11,7 @@ watra-net = { path = "../crates/watra-net" }
 watra-node = { path = "../crates/watra-node" }
 watra-panel = { path = "../crates/watra-panel" }
 watra-proto = { path = "../crates/watra-proto" }
+watra-tunnel = { path = "../crates/watra-tunnel" }
 
 # The Wi-Fi and Bluetooth driver, and what it requires: register access, the scheduler for
 # its tasks and its allocator. Versions are pinned because the driver is a release candidate.

@@ -9,6 +9,7 @@
 extern crate alloc;
 
 pub mod http;
+pub mod tunnel;
 
 use alloc::vec::Vec;
 use http::{Content, Request, Response};
@@ -45,7 +46,7 @@ fn send(c: &mut Connection, r: Response, keep: bool) {
 pub fn poll(tcp: &mut Tcp) -> Vec<Packet> {
     let mut packets = Vec::new();
     // One request at a time: the next one waits until the previous answer has arrived.
-    for c in tcp.connections().iter_mut().filter(|c| c.is_idle()) {
+    for c in tcp.connections().filter(|c| c.is_idle()) {
         let Some(Request { content, len, keep }) = http::parse(c.input()) else {
             if c.input().len() == WINDOW {
                 send(c, Response::refusal("413 Content Too Large"), false);
@@ -57,6 +58,7 @@ pub fn poll(tcp: &mut Tcp) -> Vec<Packet> {
         };
         match content {
             Content::File(f) => send(c, Response::file(f), keep),
+            Content::Known => send(c, Response::known(), keep),
             Content::Refused(status) => send(c, Response::refusal(status), keep),
             Content::Packet(data) => {
                 packets.push(Packet { data: data.to_vec(), connection: c.id(), keep });

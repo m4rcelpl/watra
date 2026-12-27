@@ -15,6 +15,22 @@ pub struct Wifi {
     pub password: String,
 }
 
+/// How the web panel gets out to the internet through Cloudflare.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Tunnel {
+    /// Where the panel is found. Only for people, the device does not need it.
+    pub domain: String,
+    pub account: String,
+    pub secret: Vec<u8>,
+    pub id: [u8; 16],
+}
+
+impl Tunnel {
+    pub fn read(r: &mut Reader) -> Result<Self, Rejected> {
+        Ok(Self { domain: r.str()?.into(), account: r.str()?.into(), secret: r.bytes()?.into(), id: r.array()? })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub secret: Key,
@@ -24,16 +40,17 @@ pub struct Config {
     pub power_save: bool,
     /// Public key of the browser that may use the web panel. Without it there is no panel.
     pub web: Option<Key>,
+    pub tunnel: Option<Tunnel>,
 }
 
 impl Config {
     /// A factory-fresh device with a new identity.
     pub fn new(secret: Key) -> Self {
-        Self { secret, hub: None, name: String::new(), wifi: None, power_save: false, web: None }
+        Self { secret, hub: None, name: String::new(), wifi: None, power_save: false, web: None, tunnel: None }
     }
 
     fn encode(&self) -> Result<Vec<u8>, Rejected> {
-        let mut buf = vec![0; 512];
+        let mut buf = vec![0; 1000];
         let mut w = Writer::new(&mut buf);
         w.u8(VERSION).raw(&self.secret);
         w.bytes(self.hub.as_ref().map_or(&[], |k| &k[..])).bytes(self.name.as_bytes());
@@ -43,6 +60,10 @@ impl Config {
         }
         w.u8(self.power_save as u8);
         w.bytes(self.web.as_ref().map_or(&[], |k| &k[..]));
+        w.u8(self.tunnel.is_some() as u8);
+        if let Some(t) = &self.tunnel {
+            w.bytes(t.domain.as_bytes()).bytes(t.account.as_bytes()).bytes(&t.secret).raw(&t.id);
+        }
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -67,7 +88,8 @@ impl Config {
         let power_save = r.u8().is_ok_and(|v| v != 0);
         // And here those from before the web panel.
         let web = r.bytes().ok().and_then(|k| k.try_into().ok());
-        Ok(Self { secret, hub, name, wifi, power_save, web })
+        let tunnel = r.u8().is_ok_and(|v| v != 0).then(|| Tunnel::read(&mut r)).transpose()?;
+        Ok(Self { secret, hub, name, wifi, power_save, web, tunnel })
     }
 }
 
@@ -164,7 +186,7 @@ mod tests {
     fn reads_settings_of_older_firmware() {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
-        for _ in ["web", "power_save"] {
+        for _ in ["tunnel", "web", "power_save"] {
             body.pop();
             assert!(Config::decode(&body).unwrap() == old);
         }
@@ -181,6 +203,7 @@ mod tests {
         c.wifi = Some(Wifi { ssid: "a".into(), password: "b".into() });
         c.power_save = true;
         c.web = Some([5; 32]);
+        c.tunnel = Some(Tunnel { domain: "a.b".into(), account: "c".into(), secret: vec![1; 32], id: [2; 16] });
         store.save(&c, false);
         assert!(Store::open(store.flash.clone()).1.unwrap() == c);
 

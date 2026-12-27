@@ -20,7 +20,8 @@ fn reply(discover: &[u8], kind: u8) -> Vec<u8> {
     m[0] = 2;
     m[16..20].copy_from_slice(&IP);
     m.truncate(240);
-    m.extend([53, 1, kind, 54, 4, 10, 0, 0, 1, 51, 4, 0, 0, 0, 100, 255]);
+    m.extend([53, 1, kind, 54, 4, 10, 0, 0, 1, 51, 4, 0, 0, 0, 100]);
+    m.extend([1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 0, 1, 6, 8, 10, 0, 0, 1, 8, 8, 8, 8, 255]);
     let mut frame = Vec::new();
     let to = Endpoint { mac: [0xff; 6], ip: [255; 4], port: 68 };
     wire::udp(PEER, SERVER, 67, to, &m, &mut |x: &[u8]| {
@@ -155,6 +156,7 @@ struct Client {
     ack: u32,
     port: u16,
     received: Vec<u8>,
+    early: std::collections::BTreeMap<u32, Vec<u8>>,
     done: bool,
 }
 
@@ -187,7 +189,16 @@ fn parts(f: &[u8]) -> (u32, u32, u8, &[u8]) {
 
 impl Client {
     fn connect(s: Stack, port: u16) -> Self {
-        let mut c = Self { s, now: 100, seq: u32::MAX - 5, ack: 0, port, received: vec![], done: false };
+        let mut c = Self {
+            s,
+            now: 100,
+            seq: u32::MAX - 5,
+            ack: 0,
+            port,
+            received: vec![],
+            early: Default::default(),
+            done: false,
+        };
         c.s.serve(true);
         let mut syn = segment(port, 80, c.seq, 0, SYN, &[]);
         // An offer of large segments, like the one of every real peer.
@@ -212,8 +223,38 @@ impl Client {
         let f = segment(self.port, 80, self.seq, self.ack, ACK, data);
         self.give(&f)
     }
+    /// Confirms everything in order, and tells about what waits behind a gap.
+    fn confirm(&mut self) {
+        let Some((from, data)) = self.early.iter().next() else {
+            self.say(&[]);
+            return;
+        };
+        let to = from.wrapping_add(data.len() as u32);
+        let options = [&[1, 1, 5, 10], &from.to_be_bytes()[..], &to.to_be_bytes()].concat();
+        let mut f = segment(self.port, 80, self.seq, self.ack, ACK, &options);
+        f[46] = 8 << 4;
+        f[50..52].fill(0);
+        let sum = checksum(pseudo_sum(SERVER, IP, TCP, f.len() - 34), &f[34..]);
+        f[50..52].copy_from_slice(&sum.to_be_bytes());
+        self.give(&f);
+    }
+    /// Takes a segment like a real peer, which keeps those that came too early.
+    fn take(&mut self, f: &[u8]) {
+        let (seq, _, flags, data) = parts(f);
+        if seq == self.ack {
+            self.received.extend(data);
+            self.ack = seq.wrapping_add(data.len() as u32 + u32::from(flags & 1));
+            self.done |= flags & 1 != 0;
+            while let Some(data) = self.early.remove(&self.ack) {
+                self.received.extend(&data);
+                self.ack = self.ack.wrapping_add(data.len() as u32);
+            }
+        } else if seq.wrapping_sub(self.ack) < 1 << 20 && !data.is_empty() {
+            self.early.insert(seq, data.to_vec());
+        }
+    }
     fn conn(&mut self) -> &mut tcp::Connection {
-        &mut self.s.tcp.connections()[0]
+        self.s.tcp.connections().next().unwrap()
     }
     /// One millisecond. `lost` decides the fate of every frame of ours.
     fn step(&mut self, mut lost: impl FnMut() -> bool) {
@@ -223,14 +264,9 @@ impl Client {
             if lost() {
                 continue;
             }
-            let (seq, _, flags, data) = parts(&f);
-            if seq == self.ack {
-                self.received.extend(data);
-                self.ack = seq.wrapping_add(data.len() as u32 + u32::from(flags & 1));
-                self.done |= flags & 1 != 0;
-            }
-            if (!data.is_empty() || flags & 1 != 0) && !lost() {
-                self.say(&[]);
+            self.take(&f);
+            if f.len() > 54 && !lost() || self.done {
+                self.confirm();
             }
         }
     }
@@ -256,7 +292,7 @@ fn tcp_delivers_everything_over_a_bad_network() {
                 random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
                 (random >> 16) % 100 < bad
             });
-            assert!(c.now < 45_000, "{bad}% loss: {} bytes", c.received.len());
+            assert!(c.now < 5_000, "{bad}% loss: {} bytes", c.received.len());
         }
         assert!(c.received == file, "{bad}% loss");
         if bad == 0 {
@@ -267,7 +303,7 @@ fn tcp_delivers_everything_over_a_bad_network() {
         let fin = segment(5000, 80, c.seq, c.ack, ACK | 1, &[]);
         let last = c.give(&fin);
         assert_eq!(parts(&last[0]).1, c.seq.wrapping_add(1));
-        assert!(c.s.tcp.connections().is_empty());
+        assert!(c.s.tcp.connections().next().is_none());
     }
 }
 
@@ -296,12 +332,12 @@ fn tcp_forgets_silent_peers_and_survives_a_flood() {
     s.serve(true);
     for port in 0..1000 {
         s.receive(5, &segment(port, 80, 1, 0, SYN, &[]), &mut |_: &[u8]| true);
-        assert!(s.tcp.connections().len() <= 8);
+        assert!(s.tcp.connections().count() <= 8);
     }
     for now in 5..14_000 {
         s.poll(now, &mut |_: &[u8]| true);
     }
-    assert!(s.tcp.connections().is_empty());
+    assert!(s.tcp.connections().next().is_none());
     // Finished requests give way to new connections, a running one does not.
     let mut c = Client::connect(s, 7000);
     c.conn().send(vec![1; 9000]);
@@ -316,9 +352,9 @@ fn tcp_forgets_silent_peers_and_survives_a_flood() {
 fn tcp_reset_needs_the_exact_number() {
     let mut c = Client::connect(bound(), 5000);
     c.give(&segment(5000, 80, c.seq.wrapping_add(1), 0, 4, &[]));
-    assert_eq!(c.s.tcp.connections().len(), 1);
+    assert_eq!(c.s.tcp.connections().count(), 1);
     c.give(&segment(5000, 80, c.seq, 0, 4, &[]));
-    assert!(c.s.tcp.connections().is_empty());
+    assert!(c.s.tcp.connections().next().is_none());
 }
 
 #[test]
@@ -326,9 +362,18 @@ fn tcp_is_silent_until_it_serves() {
     let mut s = bound();
     let syn = segment(1, 80, 1, 0, SYN, &[]);
     let https = segment(1, 443, 1, 0, SYN, &[]);
-    let mut c = Client { s: bound(), now: 5, seq: 0, ack: 0, port: 1, received: vec![], done: false };
+    let mut c = Client {
+        s: bound(),
+        now: 5,
+        seq: 0,
+        ack: 0,
+        port: 1,
+        received: vec![],
+        early: Default::default(),
+        done: false,
+    };
     assert!(c.give(&syn).is_empty() && c.give(&https).is_empty());
-    assert!(c.s.tcp.connections().is_empty());
+    assert!(c.s.tcp.connections().next().is_none());
     // A browser that tries HTTPS first must learn at once that there is none.
     s.serve(true);
     c.s = s;
@@ -355,7 +400,7 @@ fn tcp_garbage_never_panics() {
         c.give(&f);
         c.now += u64::from(next() % 8 == 0);
         c.s.poll(c.now, &mut |_: &[u8]| true);
-        if c.s.tcp.connections().is_empty() {
+        if c.s.tcp.connections().next().is_none() {
             let (now, s) = (c.now, c.s);
             c = Client::connect(s, 5000);
             c.now = c.now.max(now);
@@ -408,14 +453,102 @@ fn tcp_does_not_repeat_itself_on_a_slow_way() {
         }
         while late.front().is_some_and(|l| l.0 <= c.now) {
             let f = late.pop_front().unwrap().1;
-            let (seq, _, _, data) = parts(&f);
-            if seq == c.ack {
-                c.received.extend(data);
-                c.ack = seq.wrapping_add(data.len() as u32);
-            }
-            c.say(&[]);
+            c.take(&f);
+            c.confirm();
         }
         assert!(c.now < 10_000);
     }
     assert!(bytes < 60_000, "sent {bytes} bytes for 40000");
+}
+
+/// A frame from the router, which is also the name server.
+fn from_router(port: u16, to: u16, data: &[u8]) -> Vec<u8> {
+    let mut f = Vec::new();
+    wire::udp(PEER, SERVER, port, Endpoint { mac: US, ip: IP, port: to }, data, &mut |x: &[u8]| {
+        f = x.to_vec();
+        true
+    });
+    f
+}
+
+/// A segment from a server on the internet.
+fn from_far(to: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) -> Vec<u8> {
+    let mut f = segment(7844, to, seq, ack, flags, data);
+    let len = f.len() - 34;
+    wire::headers(&mut f, PEER, US, FAR, IP, TCP, len);
+    f[50..52].fill(0);
+    let sum = checksum(pseudo_sum(FAR, IP, TCP, len), &f[34..]);
+    f[50..52].copy_from_slice(&sum.to_be_bytes());
+    f
+}
+
+const FAR: Ip = [198, 41, 192, 7];
+
+#[test]
+fn dials_a_name_on_the_internet() {
+    let mut s = bound();
+    s.serve(true);
+    s.dial.start(10, "region1.example.com", 7844, [1, 2, 3, 4]);
+    // Who is the router? A stranger answers for somebody else first.
+    let ask = run(|mut tx| s.poll(10, &mut tx)).remove(0);
+    assert_eq!((&ask[..6], &ask[20..22], &ask[38..42]), (&[0xff; 6][..], &[0, 1][..], &SERVER[..]));
+    let arp = |ip: Ip, mac: Mac| [&US[..], &PEER, &[8, 6, 0, 1, 8, 0, 6, 4, 0, 2], &mac, &ip, &US, &IP].concat();
+    s.receive(11, &arp([10, 0, 0, 9], [6; 6]), &mut |_: &[u8]| true);
+    assert!(run(|mut tx| s.poll(12, &mut tx)).is_empty());
+    s.receive(13, &arp(SERVER, PEER), &mut |_: &[u8]| true);
+
+    let question = run(|mut tx| s.poll(14, &mut tx)).remove(0);
+    let port = wire::be16(&question, 34).unwrap();
+    assert_eq!((&question[..6], wire::be16(&question, 36)), (&PEER[..], Some(53)));
+    let mut answer = question[HEADERS..].to_vec();
+    (answer[2], answer[3], answer[7]) = (0x81, 0x80, 2);
+    // An alias, then the address.
+    answer.extend([0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 2, 0xc0, 12]);
+    answer.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4]);
+    answer.extend(FAR);
+    let mut guess = answer.clone();
+    guess[1] ^= 1;
+    for wrong in [from_router(53, port, &guess), from_router(53, port ^ 1, &answer)] {
+        s.receive(15, &wrong, &mut |_: &[u8]| true);
+        assert!(run(|mut tx| s.poll(15, &mut tx)).is_empty() && s.dial.is_looking());
+    }
+    for n in 0..answer.len() {
+        assert!(dns::answer(&answer[..n], &question[HEADERS..]).is_none());
+    }
+    s.receive(16, &from_router(53, port, &answer), &mut |_: &[u8]| true);
+
+    // The way to it leads through the router again.
+    let syn = run(|mut tx| s.poll(17, &mut tx)).remove(0);
+    let seq = wire::be32(&syn, 38).unwrap();
+    assert_eq!((&syn[..6], &syn[30..34], syn[47]), (&PEER[..], &FAR[..], SYN));
+    // A wrong number does not count, whatever it says.
+    for flags in [SYN | ACK, 4 | ACK, 4] {
+        s.receive(18, &from_far(port, 500, seq, flags, &[]), &mut |_: &[u8]| true);
+        assert!(!s.dial.connection(&mut s.tcp).unwrap().is_open());
+    }
+    s.receive(19, &from_far(port, 500, seq.wrapping_add(1), SYN | ACK, &[]), &mut |_: &[u8]| true);
+    let c = s.dial.connection(&mut s.tcp).unwrap();
+    assert!(c.is_open());
+    c.send(&b"hello"[..]);
+    let out = run(|mut tx| s.poll(20, &mut tx)).remove(0);
+    assert_eq!((wire::be32(&out, 42), out[47] & ACK, &out[54..]), (Some(501), ACK, &b"hello"[..]));
+    s.receive(21, &from_far(port, 501, seq.wrapping_add(6), ACK, b"yes"), &mut |_: &[u8]| true);
+    let c = s.dial.connection(&mut s.tcp).unwrap();
+    assert_eq!((c.input(), c.waiting()), (&b"yes"[..], 0));
+    // It does not look like a visitor, and does not have to make room for one.
+    assert_eq!(s.tcp.connections().count(), 0);
+    for port in 0..20 {
+        s.receive(22, &segment(port, 80, 1, 0, SYN, &[]), &mut |_: &[u8]| true);
+    }
+    assert!(s.dial.connection(&mut s.tcp).is_some());
+    let bye = run(|mut tx| s.dial.stop(&mut s.tcp, &mut tx));
+    assert_eq!(bye[0][47], 4 | ACK);
+}
+
+#[test]
+fn dial_gives_up_when_nobody_answers() {
+    let mut s = bound();
+    s.dial.start(10, "example.com", 1, [1, 2, 3, 4]);
+    let sent = run(|mut tx| (10..11_000).for_each(|now| s.poll(now, &mut tx)));
+    assert!(sent.len() == 15 && !s.dial.is_looking() && s.dial.connection(&mut s.tcp).is_none());
 }

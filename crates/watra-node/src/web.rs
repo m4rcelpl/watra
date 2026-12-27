@@ -37,7 +37,9 @@ pub struct Sessions {
     active: Vec<Browser>,
     /// Answered, but the browser has not proven yet that it received the answer.
     pending: Option<Session>,
-    next_hello_at: u64,
+    /// For the home network and for the internet, so that strangers there cannot lock the
+    /// people at home out.
+    next_hello_at: [u64; 2],
 }
 
 impl<P: Platform> Node<P> {
@@ -47,24 +49,25 @@ impl<P: Platform> Node<P> {
     }
 
     /// Handles one packet from a browser and returns the answer. None means refused.
-    pub fn receive_web(&mut self, packet: &mut [u8]) -> Option<Vec<u8>> {
+    pub fn receive_web(&mut self, internet: bool, packet: &mut [u8]) -> Option<Vec<u8>> {
         if !self.has_web() {
             return None;
         }
         match packet.first() {
-            Some(&packet::HELLO) => self.web_hello(packet).ok(),
+            Some(&packet::HELLO) => self.web_hello(internet, packet).ok(),
             Some(&packet::DATA) => self.web_data(packet).ok(),
             _ => None,
         }
     }
 
-    fn web_hello(&mut self, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
+    fn web_hello(&mut self, internet: bool, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
         let browser = self.config.web.ok_or(Rejected)?;
         let now = self.platform.now_ms();
-        if now < self.web.next_hello_at {
+        let next_at = &mut self.web.next_hello_at[usize::from(internet)];
+        if now < *next_at {
             return Err(Rejected);
         }
-        self.web.next_hello_at = now + HELLO_INTERVAL_MS;
+        *next_at = now + HELLO_INTERVAL_MS;
         let id: [u8; 4] = *packet.get(1..5).and_then(|b| b.first_chunk()).ok_or(Rejected)?;
         let (responder, _) = Responder::read(&self.keys, &browser, &WEB_PROLOGUE, &mut packet[5..])?;
         let mut out = vec![0; ANSWER_LEN];

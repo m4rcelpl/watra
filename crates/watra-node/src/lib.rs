@@ -11,12 +11,12 @@ pub mod config;
 mod web;
 
 use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
-use config::{Config, Wifi};
+use config::{Config, Tunnel, Wifi};
 use watra_proto::{
     Link, MAX_PACKET, MAX_PLAIN,
     codec::{Reader, Writer},
     crypto::{Key, Rejected, device_id},
-    msg::{self, Entity, Info, Kind, NetState, Op, Status},
+    msg::{self, Entity, Info, Kind, NetState, Op, Status, TunnelState},
     noise::{self, Keypair, Responder},
     packet::{self, PairInfo},
     session::{Session, session_id},
@@ -47,6 +47,8 @@ pub struct Net {
     pub ssid: String,
     /// Why the last attempt failed.
     pub detail: String,
+    pub tunnel: TunnelState,
+    pub tunnel_detail: String,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -78,6 +80,7 @@ pub trait Platform {
 
     fn net(&self) -> Net;
     fn wifi_apply(&mut self, wifi: Option<&Wifi>);
+    fn tunnel_apply(&mut self, tunnel: Option<&Tunnel>);
     fn wifi_scan(&mut self);
     /// The result of a finished scan, once.
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>>;
@@ -349,6 +352,12 @@ impl<P: Platform> Node<P> {
                 self.platform.save(&self.config, true);
                 self.last_net = None;
             }
+            Op::Tunnel => {
+                self.config.tunnel = if args.0.is_empty() { None } else { Some(checked(Tunnel::read(args)?)?) };
+                self.platform.save(&self.config, true);
+                self.platform.tunnel_apply(self.config.tunnel.as_ref());
+                self.last_net = None;
+            }
             Op::State => {
                 let entities = self.platform.entities();
                 out.u8(entities.len() as u8);
@@ -398,9 +407,11 @@ impl<P: Platform> Node<P> {
         let net = self.platform.net();
         if self.last_net.as_ref() != Some(&net) {
             let web = self.config.web.is_some();
+            let domain = self.config.tunnel.as_ref().map(|t| t.domain.clone()).unwrap_or_default();
             self.push(|w| {
                 w.u8(msg::NET).u8(net.state as u8).raw(&net.ip);
                 w.bytes(net.ssid.as_bytes()).bytes(net.detail.as_bytes()).u8(web as u8);
+                w.u8(net.tunnel as u8).bytes(domain.as_bytes()).bytes(net.tunnel_detail.as_bytes());
             });
             self.last_net = Some(net);
         }
@@ -452,6 +463,14 @@ impl<P: Platform> Node<P> {
             self.platform.send(link, &out[..len]);
         }
     }
+}
+
+/// Refuses what cannot be a tunnel, and what would not fit into the settings.
+fn checked(t: Tunnel) -> Result<Tunnel, Rejected> {
+    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    let fits =
+        matches!(t.domain.len(), 1..=100) && matches!(t.account.len(), 1..=64) && matches!(t.secret.len(), 1..=64);
+    if fits && plain(&t.domain) && plain(&t.account) { Ok(t) } else { Err(Rejected) }
 }
 
 /// Builds the answer to a request.

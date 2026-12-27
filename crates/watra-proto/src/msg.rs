@@ -17,7 +17,7 @@ pub const PONG: u8 = 4;
 pub const STATE: u8 = 5;
 /// `[SCAN][count u8]([rssi i8][secured u8][ssid])*`
 pub const SCAN: u8 = 6;
-/// `[NET][NetState u8][ip 4][ssid][detail][web panel on u8]`
+/// `[NET][NetState u8][ip 4][ssid][detail][web panel on u8][TunnelState u8][domain][detail of the tunnel]`
 pub const NET: u8 = 7;
 /// `[SLEEP][seconds u32]`: the device turns its radios off now and is back after this time.
 pub const SLEEP: u8 = 8;
@@ -47,12 +47,15 @@ pub enum Op {
     WebKey = 11,
     /// Answers with `[count u8]([entity u8][value i32])*`, for a browser that gets no pushes.
     State = 12,
+    /// `[domain][account][secret][tunnel id 16]`: also serves the web panel through Cloudflare
+    /// Tunnel. Without arguments it stops and forgets the secret.
+    Tunnel = 13,
 }
 
 impl Op {
     pub fn from_u8(v: u8) -> Option<Self> {
         use Op::*;
-        [Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, WebKey, State]
+        [Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, WebKey, State, Tunnel]
             .into_iter()
             .find(|op| *op as u8 == v)
     }
@@ -140,6 +143,15 @@ pub enum NetState {
     Online = 2,
     /// The last attempt failed. Retries go on.
     Failed = 3,
+}
+
+/// Of the way from the internet to the web panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum TunnelState {
+    Off = 0,
+    Connecting = 1,
+    Online = 2,
 }
 
 pub struct Info<'a> {
