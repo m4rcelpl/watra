@@ -10,7 +10,7 @@
 ## Do sprawdzenia na sprzęcie
 
 - [x] Połączenie Wi-Fi z prawdziwą siecią i sterowanie bez kabla.
-- [ ] Bluetooth między płytką a macOS. Sprawdzają go dotąd tylko testy.
+- [x] Bluetooth między płytką a macOS: sterowanie, skan sieci i powrót po restarcie przy odciętym USB i Wi-Fi.
 
 ## Następne
 
