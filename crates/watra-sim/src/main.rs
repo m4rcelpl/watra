@@ -29,10 +29,12 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
     let mut input = Vec::new();
     loop {
         let Some(Request { content, len, keep }) = parse(&input, false) else {
+            if input.len() > MAX_REQUEST {
+                return Ok(());
+            }
             let mut buf = [0; 4096];
             match stream.read(&mut buf)? {
                 0 => return Ok(()),
-                _ if input.len() > MAX_REQUEST => return Ok(()),
                 n => input.extend(&buf[..n]),
             }
             continue;

@@ -270,6 +270,10 @@ impl<P: Platform> Node<P> {
         if self.config.pin.is_none() {
             return self.reset();
         }
+        // A network that the hub was still trying goes with it.
+        if self.trial.as_ref().is_some_and(|t| t.phone.is_none()) {
+            self.cancel_trial();
+        }
         self.config.hub = None;
         // Saving power means to sleep until the hub comes.
         self.config.power_save = false;
@@ -572,7 +576,8 @@ impl<P: Platform> Node<P> {
         let scan = self.platform.wifi_scan_result();
         let scanned = scan.is_some();
         self.scan = scan.or(self.scan.take());
-        if !Link::ALL.iter().any(|l| self.is_live(*l)) {
+        // A removed hub has a session until the last answer is out, but learns nothing new.
+        if self.leave_at.is_some() || !Link::ALL.iter().any(|l| self.is_live(*l)) {
             return;
         }
         if scanned && let Some(found) = self.scan.clone() {
