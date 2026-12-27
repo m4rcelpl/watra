@@ -496,12 +496,15 @@ async function showLink(id, control, who, key) {
   const text = h("input", { readOnly: true, value: url, ariaLabel: "Link" });
   const copy = h("button", { type: "button" }, "Kopiuj link");
   copy.addEventListener("click", () => act(copy, async () => {
-    text.select();
-    // Safari on a phone selects nothing without it.
-    text.setSelectionRange(0, url.length);
-    // Only a page with HTTPS gets the first one.
-    if (navigator.clipboard) await navigator.clipboard.writeText(url);
-    else if (!document.execCommand("copy")) throw new Error("Zaznacz link i skopiuj go ręcznie.");
+    try {
+      // Only a page with HTTPS has it.
+      await navigator.clipboard.writeText(url);
+    } catch {
+      text.select();
+      // Safari on a phone selects nothing without it.
+      text.setSelectionRange(0, url.length);
+      if (!document.execCommand("copy")) throw new Error("Zaznacz link i skopiuj go ręcznie.");
+    }
     copy.textContent = "Skopiowano";
   }));
   const send = h("button.primary", { type: "button", hidden: !navigator.share }, "Wyślij…");

@@ -176,20 +176,19 @@ impl<P: Platform> Node<P> {
         if !args.0.is_empty() || !is_pin || !is_free || !pulse || !is_name(&new.name) {
             return Err(Rejected);
         }
-        let old = match new.id {
+        match new.id {
             0 if config.controls.len() == CONTROLS => return Ok(Status::Failed),
             0 => {
                 new.id = next_control(&mut config);
                 config.controls.push(new.clone());
-                None
             }
             id => {
-                let c = config.controls.iter_mut().find(|c| c.id == id).ok_or(Rejected)?;
-                Some(core::mem::replace(c, new.clone()))
+                *config.controls.iter_mut().find(|c| c.id == id).ok_or(Rejected)? = new.clone();
             }
-        };
+        }
         let status = self.change(config, false, |node| {
-            old.iter().for_each(|c| node.release(c));
+            // The pin stays the same, so it goes to its new rest at once, without floating in between.
+            node.pulses.retain(|p| p.0 != new.id);
             node.platform.write(new.pin, new.level(false));
         });
         if status == Status::Ok {
