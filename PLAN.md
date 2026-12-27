@@ -14,7 +14,7 @@
 - [x] Aktywacja: wgrywanie z panelu na komputerze, własna sieć nowego sterownika ze stroną konfiguracji, zapis dopiero po sprawdzeniu sieci
 - [x] PIN zamiast linku z kluczem, osobne hasło Bluetooth, wszystkie ustawienia i reset w panelu sterownika
 - [ ] **Następny krok:** dodawanie sterownika do huba przez sieć, bez kabla, lżejszym protokołem niż HTTP, ale nadal szyfrowanym. Sesja po UDP już jest, brakuje parowania za zgodą kogoś, kto zna PIN
-- [ ] Bluetooth z iPhone'a: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja
+- [ ] Bluetooth z iPhone'a, odłożony: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja. Na razie iPhone łączy się przez sieć
 - [ ] Impuls na wyjściu (włącz na pół sekundy), potrzebny do bramy
 
 ## Do sprawdzenia na sprzęcie
@@ -26,7 +26,7 @@
 - [x] Pierwsza konfiguracja telefonem w sieci `Watra-xxxxxxxx` i logowanie PIN-em.
 - [x] Sterowanie przez Bluetooth z Chrome na macOS.
 - [ ] Czy strona konfiguracji otwiera się sama na Androidzie i iPhonie.
-- [ ] Światło diody RGB na GPIO15.
+- [x] Światło diody RGB na GPIO15, włączane z panelu po zalogowaniu.
 - [ ] Reset przytrzymaniem BOOT.
 - [ ] Bluetooth z telefonu z Androidem, razem z podłączonym hubem.
 - [ ] Panel na prawdziwym telefonie, po nazwie `.local`.
@@ -41,7 +41,7 @@
 - [ ] Po usunięciu z huba sterownik kończy sesję po 300 ms, a hub ponawia pytanie dopiero po 400 ms. Gdy zginie pierwsza odpowiedź, hub zgłosi błąd, choć usunięcie się udało.
 - [ ] Reset przyciskiem BOOT w chwili zasypiania zadziała dopiero po obudzeniu, czyli do 5 minut później.
 - [ ] Zmiana PIN-u w czasie, gdy inny telefon zmienia sieć, od razu przywraca starą sieć. Odpowiedź dla telefonu może wtedy zginąć, choć PIN się zmienił.
-- [ ] Sprawdzić na płytce po rozdzieleniu praw: pierwszą konfigurację, logowanie PIN-em, hasło Bluetooth i tunel.
+- [ ] Sprawdzić na płytce po rozdzieleniu praw: pierwszą konfigurację, hasło Bluetooth i tunel. Logowanie PIN-em działa.
 
 ## Następne
 
