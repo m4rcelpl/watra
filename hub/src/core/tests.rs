@@ -272,13 +272,17 @@ fn sees_a_board_without_our_firmware_and_lends_its_port() {
     assert_eq!(found(&hub)[0].get("firmware"), &Json::Bool(false));
 
     let h = hub.clone();
-    thread::spawn(move || {
+    let other = thread::spawn(move || {
         while !h.is_flashing("silent") {
             thread::sleep(Duration::from_millis(5));
         }
+        // Somebody clicks in another window. That must not end the first one either.
+        assert_eq!(h.lend_port(port), Err("busy".into()));
+        assert!(h.is_flashing("silent"));
         h.port_closed(port);
     });
     assert_eq!(hub.lend_port(port), Ok("silent".into()));
+    other.join().unwrap();
     assert_eq!(found(&hub)[0].get("flashing"), &Json::Bool(true));
     hub.take_port_back("silent");
     assert!(found(&hub).is_empty());

@@ -29,6 +29,9 @@ pub const CONNECTIONS: usize = 3;
 /// strangers cannot occupy all slots.
 const AUTH_TIMEOUT_MS: u64 = 15_000;
 const QUEUE: usize = 32;
+/// Places in the queue that notifications leave free. Without them one connection that is far away
+/// would keep the answers to all the others out.
+const ANSWERS: usize = 8;
 
 const COMMAND: u8 = 1;
 const ACL: u8 = 2;
@@ -143,9 +146,9 @@ impl Peripheral {
         }
     }
 
-    /// Room in the queue, in pieces. Check it first so that packets are never cut in half.
+    /// Room for notifications, in pieces. Check it first so that packets are never cut in half.
     pub fn room(&self) -> usize {
-        QUEUE.saturating_sub(self.queue.len())
+        (QUEUE - ANSWERS).saturating_sub(self.queue.len())
     }
 
     /// Queues one notification: `head` followed by `data`.
@@ -340,6 +343,10 @@ impl Peripheral {
     }
 
     fn l2cap(&mut self, conn: u16, cid: u16, body: &[u8], hci: &mut impl Controller) {
+        // Whoever asks without taking the answers gets no more of them.
+        if self.queue.len() + (4 + body.len()).div_ceil(self.acl_len) > QUEUE {
+            return;
+        }
         let mut pdu = Vec::with_capacity(4 + body.len());
         pdu.extend((body.len() as u16).to_le_bytes());
         pdu.extend(cid.to_le_bytes());

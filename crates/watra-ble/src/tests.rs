@@ -110,6 +110,24 @@ fn pipe_with_flow_control_and_reassembly() {
 }
 
 #[test]
+fn questions_without_end_do_not_fill_the_memory() {
+    let mut r = Rig::connected();
+    r.att(&[2, 247, 0]);
+    r.att(&[0x12, 9, 0, 1, 0]);
+    // The controller never says that anything was sent.
+    for i in 0..100 {
+        r.p.notify(0x40, i, &[9; 243], &mut |x: &[u8]| r.sent.push(x.to_vec()));
+    }
+    assert_eq!((r.p.queue.len(), r.p.room()), (QUEUE - ANSWERS, 0));
+    for _ in 0..100 {
+        r.acl(2, &[3, 0, 4, 0, 0x0a, 3, 0]);
+        r.acl(2, &[2, 0, 5, 0, 0x12, 1]);
+        r.acl(2, &[1, 0, 6, 0, 1]);
+    }
+    assert_eq!(r.p.queue.len(), QUEUE);
+}
+
+#[test]
 fn drops_strangers_and_advertises_again() {
     let mut r = Rig::connected();
     r.p.trust(0x40, 1);

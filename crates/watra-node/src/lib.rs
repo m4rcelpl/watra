@@ -143,6 +143,8 @@ pub struct Node<P> {
     setup_until: u64,
     leave_at: Option<u64>,
     reboot_at: Option<u64>,
+    /// Everything was reset. Only the last answer may still get out, and nothing is saved again.
+    erased: bool,
     /// With power saving on, sleep starts here.
     awake_until: u64,
     /// The hub has sent a request since the start.
@@ -172,6 +174,7 @@ impl<P: Platform> Node<P> {
             setup_until: 0,
             leave_at: None,
             reboot_at: None,
+            erased: false,
             contacted: false,
             sleep_at: None,
         }
@@ -219,11 +222,19 @@ impl<P: Platform> Node<P> {
     }
 
     fn pairing(&mut self, packet: &[u8]) {
+        if self.erased {
+            return;
+        }
         let (kind, body) = (packet[0], &packet[1..]);
         match (kind, body) {
             (packet::PAIR_QUERY, []) => (),
             (packet::PAIR_SET, key) if self.config.hub.is_none() => {
                 let Ok(key) = Key::try_from(key) else { return };
+                // Whoever holds the cable is the owner, so a setup by somebody else ends here.
+                if self.trial.as_ref().is_some_and(|t| t.setup.is_some()) {
+                    self.cancel_trial();
+                }
+                self.phones.guests.clear();
                 self.config.hub = Some(key);
                 self.platform.save(&self.config, false);
             }
@@ -239,8 +250,13 @@ impl<P: Platform> Node<P> {
 
     /// Erases every setting and takes a new identity, so old sessions and keys are worthless.
     pub fn reset(&mut self) {
-        self.config = Config::new(self.platform.random());
-        self.platform.save(&self.config, true);
+        if self.erased {
+            return;
+        }
+        self.erased = true;
+        self.trial = None;
+        let config = Config::new(self.platform.random());
+        self.platform.save(&config, true);
         self.reboot_at = Some(self.platform.now_ms() + GOODBYE_MS);
     }
 
@@ -268,6 +284,14 @@ impl<P: Platform> Node<P> {
         Ok(())
     }
 
+    /// Goes back to the network in the settings.
+    fn cancel_trial(&mut self) {
+        if self.trial.take().is_some_and(|t| t.started) {
+            self.platform.wifi_apply(self.config.wifi.as_ref());
+        }
+        self.last_net = None;
+    }
+
     /// Keeps the new network if it works, and goes back to the old one if it does not.
     fn watch_trial(&mut self, now: u64) {
         let Some(t) = &mut self.trial else { return };
@@ -284,8 +308,9 @@ impl<P: Platform> Node<P> {
             if let Some(s) = t.setup {
                 self.config.name = s.name;
                 (self.config.pin, self.config.bluetooth) = (Some(s.pin), s.bluetooth);
-                self.config.phones = vec![s.phone];
-                self.phones.keep_only(Some(s.phone));
+                // Its key was made on an open network, at an address that any other device can have.
+                // So it only sees how this ends, and logs in with the PIN at home.
+                self.phones.guests.retain(|k| *k == s.phone);
                 self.setup_until = now + SETUP_LINGER_MS;
             }
             self.platform.save(&self.config, true);
@@ -372,7 +397,7 @@ impl<P: Platform> Node<P> {
             self.seal(link, &answer);
             return;
         }
-        let stale = id <= self.newest_request;
+        let stale = self.erased || id <= self.newest_request;
         let out = respond(id, |w| {
             if stale {
                 return Status::Stale;
@@ -458,7 +483,6 @@ impl<P: Platform> Node<P> {
                 self.config.pin = password(args.str()?)?;
                 // Whoever knew the old one is out at once, and the keys are gone from flash.
                 self.config.phones.retain(|k| Some(*k) == phone);
-                self.phones.keep_only(phone);
                 self.platform.save(&self.config, true);
                 self.last_net = None;
             }

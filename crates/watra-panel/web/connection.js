@@ -17,6 +17,8 @@ const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
 const POWER_SAVE = 7;
 const UNKNOWN = -(2 ** 31);
 const STORAGE = "watra-key";
+/** Every new device has this address, so whatever is stored for it can be read by the next one. */
+const SHARED = location.hostname === "192.168.4.1";
 const PERIOD = 1000;
 
 const fail = (code, more = {}) => Object.assign(new Error(code), { code, ...more });
@@ -81,6 +83,8 @@ const unbase64 = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replac
 
 // The key: our secret and the public key of the device, 32 bytes each. The device gives it for
 // the PIN, once. Private windows may refuse to store it, then it lasts until the page is closed.
+// The key for a first setup always does: the device forgets it soon, and a page that is opened
+// again has to ask whether the device is still new.
 
 function load() {
   try {
@@ -91,6 +95,7 @@ function load() {
   }
 }
 function store(bytes) {
+  if (SHARED) return;
   try {
     localStorage.setItem(STORAGE, btoa(String.fromCharCode(...bytes)));
   } catch {}
@@ -174,7 +179,7 @@ async function register(password) {
   // It did not know the password: this is somebody else.
   if (!device) throw fail("impostor");
   [key, ready] = [join(secret, device), false];
-  store(key);
+  if (password) store(key);
 }
 
 async function handshake() {

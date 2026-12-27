@@ -324,11 +324,11 @@ fn http2_limits_and_garbage() {
         h2.receive(&frame(1, 4, 1 + 2 * i, &post)).unwrap();
     }
     let gone = |h2: &mut Http2| frames(&h2.output()).iter().filter(|f| f.0 == 3).map(|f| f.2).collect::<Vec<_>>();
-    assert_eq!(gone(&mut h2), [3, 5, 7, 9, 11, 13, 15]);
+    assert_eq!(gone(&mut h2), (1..32).map(|i| 1 + 2 * i).collect::<Vec<_>>());
     for i in 40..75 {
         h2.receive(&frame(1, 5, 1 + 2 * i, &post)).unwrap();
     }
-    assert_eq!(gone(&mut h2)[32..], [145, 147, 149]);
+    assert_eq!(gone(&mut h2), [65, 67, 69, 71, 73, 75, 77, 79, 145, 147, 149]);
     // A WebSocket has no end, so it gets its answer at once.
     let socket = headers(&[(":path", "/"), ("cf-cloudflared-proxy-connection-upgrade", "websocket")]);
     assert_eq!(greeted().receive(&frame(1, 4, 1, &socket)).unwrap().len(), 1);
@@ -351,6 +351,22 @@ fn http2_limits_and_garbage() {
             }
         }
     }
+}
+
+#[test]
+fn http2_keeps_little_of_what_strangers_send() {
+    let long = "x".repeat(5000);
+    let upgrade = "cf-cloudflared-proxy-connection-upgrade";
+    let list = [(":method", &long[..]), (":path", &long), ("if-none-match", &long), (upgrade, &long)];
+    let r = greeted().receive(&frame(1, 5, 1, &headers(&list[..3]))).unwrap().remove(0);
+    assert_eq!((&r.method[..], &r.path[..], &r.known[..]), ("", "", ""));
+    // Still no request from the internet.
+    assert_eq!(greeted().receive(&frame(1, 5, 1, &headers(&list[3..]))).unwrap()[0].upgrade.as_deref(), Some(""));
+    // Started and given up, many times in one piece.
+    let get = headers(&[(":method", "GET"), (":path", "/")]);
+    let burst: Vec<u8> =
+        (0..500).flat_map(|i| [frame(1, 5, 1 + 2 * i, &get), frame(3, 0, 1 + 2 * i, &[0; 4])]).flatten().collect();
+    assert!(greeted().receive(&burst).unwrap().is_empty());
 }
 
 fn answer(words: &[[u8; 8]]) -> Vec<u8> {
@@ -429,6 +445,33 @@ impl Carrier for Net {
     fn close(&mut self) {
         self.open = false;
     }
+}
+
+#[test]
+fn data_waits_in_tcp_until_there_is_time_for_it() {
+    let (tls, mut server) = handshake(Lie::None).unwrap();
+    let mut session = crate::Session {
+        tls,
+        h2: Http2::new(),
+        control: None,
+        answer: Vec::new(),
+        registered: true,
+        started: 0,
+        heard: 0,
+        asked: false,
+    };
+    let credentials = Credentials { account: "a", secret: &[0xab; 32], id: &[1; 16] };
+    let mut record = |data: &[u8]| sealed(&mut server.writing, 23, data);
+    let mut net = Net { open: true, arrived: record(PREFACE), ..Default::default() };
+    (0..9).for_each(|_| net.arrived.extend(record(&frame(6, 0, 0, &[0; 8]))));
+    let next = record(&frame(6, 0, 0, &[0; 8]));
+    for _ in 0..10 {
+        session.poll(1, credentials, &mut net).unwrap();
+        net.arrived.clone_from(&next);
+    }
+    assert!(!net.arrived.is_empty());
+    session.poll(1, credentials, &mut net).unwrap();
+    assert!(net.arrived.is_empty());
 }
 
 #[test]

@@ -61,14 +61,15 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 | `LOGIN_REFUSED` | Złe hasło i liczba sekund do następnej próby |
 | `PHONE_HELLO` | Handshake jak u huba, ze skrótem klucza telefonu i prologiem `watra2/h` |
 
-- Sterownik pamięta do 7 telefonów. Następny wypiera najstarszy. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił.
+- Sterownik pamięta do 7 telefonów. Następny wypiera najstarszy razem z jego sesją. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił.
+- Logowanie jest ważne tylko z hasłem, z którym się zaczęło. Rozpoczęte przed zmianą hasła, przed parowaniem albo przed końcem pierwszej konfiguracji przepada.
 - Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Pięć jest bez kary, potem przerwa rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu.
-- Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu.
-- Sterownik trzyma tylko weryfikatory haseł, nie same hasła. PIN-u o 6 znakach nie obroni to przed kimś, kto odczyta flash.
+- Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu. Samo hasło Bluetooth nie otwiera panelu w sieci ani w internecie, do tego potrzebny jest PIN.
+- Nowe hasło idzie do sterownika w zaszyfrowanej sesji, bo to on odrzuca zbyt proste. Trzyma potem tylko weryfikatory, nie same hasła. PIN-u o 6 znakach nie obroni to przed kimś, kto odczyta flash.
 
 ### Sesja telefonu
 
-- Zamiast znacznika czasu, bo zegary telefonów się różnią: powtórzone `HELLO` nie staje się sesją, numery żądań w sesji muszą rosnąć, a sesja bez ruchu wygasa po 10 s. Polecenie przytrzymane przez napastnika jest potem bezużyteczne.
+- Zamiast znacznika czasu, bo zegary telefonów się różnią: powtórzone `HELLO` nie staje się sesją, numery żądań w sesji muszą rosnąć, a sesja bez ruchu wygasa po 10 s, licząc od handshake'u. Przy każdym pakiecie sterownik sprawdza też, czy nadal zna klucz tego telefonu. Polecenie przytrzymane przez napastnika jest potem bezużyteczne.
 - Telefon może wszystko poza tym, co odcięłoby właściciela: nie usunie sieci ani PIN-u i nie włączy usypiania.
 - Odrzucony pakiet dostaje `403` bez wyjaśnienia. Milczenie nic by nie dało, bo HTTP i tak zdradza, że sterownik istnieje.
 - Otwarty panel przedłuża czuwanie sterownika w trybie oszczędzania.
@@ -84,9 +85,10 @@ Nowy sterownik, czyli bez huba, PIN-u i telefonów, tworzy otwartą sieć `Watra
 - Logowanie działa wtedy z pustym hasłem i tylko w tej sieci. Pakiety są więc szyfrowane, a hasła domowej sieci nie podsłucha nikt, kto tylko słucha.
 - Telefon może wtedy wyłącznie obejrzeć stan, wyszukać sieci i wysłać `Setup`: nazwę, sieć, PIN i hasło Bluetooth razem.
 - Sterownik łączy się z podaną siecią i zapisuje wszystko naraz dopiero po otrzymaniu adresu. Po nieudanej próbie, najwyżej 30 s, nic się nie zmienia, a telefon dostaje powód. Tak samo działa późniejsza zmiana sieci: wraca poprzednia.
-- Po udanej konfiguracji sieć sterownika działa jeszcze 2 minuty, żeby telefon poznał nowy adres.
+- Po udanej konfiguracji sieć sterownika działa jeszcze 2 minuty, żeby telefon poznał nowy adres. Do tego czasu może już tylko patrzeć, a potem jego klucz przepada i w domu loguje się PIN-em. Strona nie zapisuje tego klucza, bo adres `192.168.4.1` ma każdy nowy sterownik.
+- Sparowanie po kablu przerywa trwającą konfigurację: kto ma kabel, jest właścicielem.
 
-Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
+Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Od tej chwili do restartu sterownik niczego już nie przyjmuje ani nie zapisuje. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
 
 ## Encje
 
@@ -101,7 +103,7 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 | Powtórzenie lub opóźnienie pakietu | Okno liczników, znacznik czasu, numery żądań |
 | Fałszywy punkt dostępowy | Co najmniej WPA2, a protokół i tak nie ufa sieci |
 | Zajęcie połączeń Bluetooth | Są trzy, a każde bez sesji Watra kończy się po 15 s |
-| Podsłuch lub fałszywe polecenia w panelu bez huba | Ta sama sesja co na innych łączach, hasło nigdy nie jest wysyłane |
+| Podsłuch lub fałszywe polecenia w panelu bez huba | Ta sama sesja co na innych łączach, logowanie nie wysyła hasła |
 | Zgadywanie PIN-u | Jedna próba na logowanie, po pięciu rosnące przerwy, brak oczywistych haseł |
 | Podsłuch przez pośrednika tunelu | Ta sama sesja, klucz nie opuszcza telefonu |
 | Zalewanie handshake'ami z internetu | Osobny limit prób, więc sieć domowa działa dalej |

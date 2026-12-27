@@ -11,6 +11,8 @@
 //! a repeated hello never becomes a session, requests in a session have growing numbers, and
 //! a session without traffic ends after [`QUIET_MS`]. A command that somebody held back is
 //! worthless after that time.
+//!
+//! A session is worth as much as its key: every packet checks that the device still knows it.
 
 use alloc::{vec, vec::Vec};
 use watra_proto::{
@@ -53,10 +55,18 @@ struct Phone {
     last_rx: u64,
 }
 
+struct Login {
+    number: u32,
+    expires: u64,
+    /// What it started with. The login is worthless as soon as another password is needed.
+    password: Key,
+    device: login::Device,
+}
+
 #[derive(Default)]
 struct Logins {
     next_at: u64,
-    pending: Vec<(u32, u64, login::Device)>,
+    pending: Vec<Login>,
     failures: u32,
     closed_until: u64,
 }
@@ -65,20 +75,12 @@ struct Logins {
 pub struct Phones {
     active: Vec<Phone>,
     /// Answered, but the phone has not proven yet that it received the answer.
-    pending: Option<(Key, Session)>,
+    pending: Option<Phone>,
     next_hello_at: [u64; 3],
     logins: [Logins; 3],
-    /// Phones that may set a new device up. They are forgotten when that is done.
-    guests: Vec<Key>,
-}
-
-impl Phones {
-    /// Everybody but this one has to log in again.
-    pub fn keep_only(&mut self, key: Option<Key>) {
-        self.active.retain(|p| Some(p.key) == key);
-        self.pending = None;
-        self.guests.clear();
-    }
+    /// Phones that may set a new device up. The one that did it may watch until the network of the
+    /// device ends, and then has to log in like any other. Their keys are never saved.
+    pub guests: Vec<Key>,
 }
 
 /// The number that connects the packets of one login, and the rest.
@@ -115,13 +117,29 @@ impl<P: Platform> Node<P> {
             }
     }
 
+    /// A phone from Bluetooth does not open the panel: that takes a PIN.
     pub(crate) fn has_panel(&self) -> bool {
-        self.config.pin.is_some() || !self.config.phones.is_empty()
+        self.config.pin.is_some()
+    }
+
+    /// The password that a login from there needs now.
+    fn password(&self, place: Place) -> Option<Key> {
+        match place {
+            Place::Bluetooth => self.config.bluetooth,
+            Place::Home if self.is_new() => Some(login::verifier("")),
+            _ => self.config.pin,
+        }
+    }
+
+    /// Phones that may have a session now.
+    fn known(&self) -> Vec<Key> {
+        let guests: &[Key] = if self.wants_setup_network() { &self.phones.guests } else { &[] };
+        [&self.config.phones, guests].concat()
     }
 
     /// Handles one packet from a phone and returns the answer. None means refused.
     pub fn receive_web(&mut self, place: Place, packet: &mut [u8]) -> Option<Vec<u8>> {
-        if !self.serves(place) {
+        if self.erased || !self.serves(place) {
             return None;
         }
         match packet.first() {
@@ -135,12 +153,7 @@ impl<P: Platform> Node<P> {
     }
 
     fn login(&mut self, place: Place, packet: &[u8]) -> Result<Vec<u8>, Rejected> {
-        let password = match place {
-            Place::Bluetooth => self.config.bluetooth,
-            Place::Home if self.is_new() => Some(login::verifier("")),
-            _ => self.config.pin,
-        }
-        .ok_or(Rejected)?;
+        let password = self.password(place).ok_or(Rejected)?;
         let (number, point) = numbered(packet)?;
         let now = self.platform.now_ms();
         let l = &mut self.phones.logins[place as usize];
@@ -156,24 +169,25 @@ impl<P: Platform> Node<P> {
         let mut out = vec![packet::LOGIN_ANSWER];
         out.extend(number.to_le_bytes());
         out.extend(device.point());
-        l.pending.retain(|p| p.1 > now && p.0 != number);
+        l.pending.retain(|p| p.expires > now && p.number != number);
         if l.pending.len() == LOGINS {
             l.pending.remove(0);
         }
-        l.pending.push((number, now + LOGIN_MS, device));
+        l.pending.push(Login { number, expires: now + LOGIN_MS, password, device });
         Ok(out)
     }
 
     fn login_proof(&mut self, place: Place, packet: &[u8]) -> Result<Vec<u8>, Rejected> {
         let (number, proof) = numbered(packet)?;
         let now = self.platform.now_ms();
+        let password = self.password(place);
         let l = &mut self.phones.logins[place as usize];
         if now < l.closed_until {
             return Ok(refused(l.closed_until - now));
         }
-        let at = l.pending.iter().position(|p| p.0 == number && p.1 > now).ok_or(Rejected)?;
-        let (_, _, device) = l.pending.remove(at);
-        let Ok((phone, done)) = device.finish(&proof, &self.keys.public) else {
+        l.pending.retain(|p| p.expires > now && Some(p.password) == password);
+        let at = l.pending.iter().position(|p| p.number == number).ok_or(Rejected)?;
+        let Ok((phone, done)) = l.pending.remove(at).device.finish(&proof, &self.keys.public) else {
             l.failures = l.failures.saturating_add(1);
             let pause = match l.failures.checked_sub(FREE_FAILURES) {
                 None => 0,
@@ -212,32 +226,34 @@ impl<P: Platform> Node<P> {
         *next_at = now + HELLO_INTERVAL_MS;
         let (head, noise) = packet.split_first_chunk_mut::<9>().ok_or(Rejected)?;
         let [_, a, b, c, d, who @ ..] = *head;
-        let known = if self.is_new() { &self.phones.guests } else { &self.config.phones };
-        let phone = *known.iter().find(|k| device_id(k) == who).ok_or(Rejected)?;
+        let phone = *self.known().iter().find(|k| device_id(k) == who).ok_or(Rejected)?;
         let (responder, _) = Responder::read(&self.keys, &phone, &PHONE_PROLOGUE, noise)?;
         let mut out = vec![0; ANSWER_LEN];
         out[0] = packet::ANSWER;
         out[1..5].copy_from_slice(&[a, b, c, d]);
         let (keys, _) = responder.answer(self.platform.random(), &[], &mut out[5..])?;
-        self.phones.pending = Some((phone, Session::new(u32::from_le_bytes([a, b, c, d]), keys)));
+        let session = Session::new(u32::from_le_bytes([a, b, c, d]), keys);
+        self.phones.pending = Some(Phone { key: phone, session, newest_request: 0, last_rx: now });
         Ok(out)
     }
 
     fn phone_data(&mut self, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
         let now = self.platform.now_ms();
         let id = session_id(packet).ok_or(Rejected)?;
+        let known = self.known();
         let phones = &mut self.phones;
-        phones.active.retain(|p| now - p.last_rx < QUIET_MS);
+        let valid = |p: &Phone| now - p.last_rx < QUIET_MS && known.contains(&p.key);
+        phones.active.retain(valid);
+        phones.pending.take_if(|p| !valid(p));
         let plain = match &mut phones.pending {
-            Some((_, s)) if s.id == id => {
-                let plain = s.open(packet)?;
+            Some(p) if p.session.id == id => {
+                let plain = p.session.open(packet)?;
                 // A second session with the same number would never be found.
                 phones.active.retain(|p| p.session.id != id);
                 if phones.active.len() == SESSIONS {
                     phones.active.remove(0);
                 }
-                let (key, session) = phones.pending.take().ok_or(Rejected)?;
-                phones.active.push(Phone { key, session, newest_request: 0, last_rx: now });
+                phones.active.extend(phones.pending.take());
                 plain
             }
             _ => phones.active.iter_mut().find(|p| p.session.id == id).ok_or(Rejected)?.session.open(packet)?,
@@ -271,7 +287,7 @@ impl<P: Platform> Node<P> {
             let allowed = match Op::from_u8(op) {
                 None => false,
                 Some(Op::Info | Op::State | Op::Net | Op::Identify | Op::WifiScan) => true,
-                Some(op) if self.is_new() => op == Op::Setup,
+                Some(op) if !self.config.phones.contains(&phone.key) => op == Op::Setup && self.is_new(),
                 // These only make sense for a hub, or would lock the owner out: a device asleep, or
                 // without a network, or without a PIN.
                 Some(Op::Setup | Op::Refresh | Op::Unpair | Op::WifiClear) => false,

@@ -471,6 +471,9 @@ impl Hub {
     pub fn lend_port(&self, port: u64) -> Result<String, String> {
         let name = self.update(|i| {
             let p = i.ports.iter().find(|p| p.id == port).ok_or("unknown_port")?;
+            if i.flashing.contains(&p.name) {
+                return Err("busy".into());
+            }
             i.flashing.push(p.name.clone());
             Ok::<_, String>(p.name.clone())
         })?;

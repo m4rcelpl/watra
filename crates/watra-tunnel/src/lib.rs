@@ -230,13 +230,19 @@ impl Session {
             Wire::Closed => return Err("NoConnection".into()),
             Wire::Open => (),
         }
-        let data = carrier.read();
-        if !data.is_empty() {
-            (self.heard, self.asked) = (now, false);
-            self.tls.receive(&data);
+        let mut plain = self.tls.poll()?;
+        if plain.is_none() {
+            // Only now, so that at most one record waits here. The rest waits in the TCP window,
+            // and that slows the other side down.
+            let data = carrier.read();
+            if !data.is_empty() {
+                (self.heard, self.asked) = (now, false);
+                self.tls.receive(&data);
+                plain = self.tls.poll()?;
+            }
         }
         let mut requests = Vec::new();
-        if let Some(plain) = self.tls.poll()? {
+        if let Some(plain) = plain {
             requests = self.h2.receive(&plain)?;
             requests.retain_mut(|r| self.is_foreign(r, credentials));
             self.register()?;

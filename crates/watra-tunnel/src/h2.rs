@@ -14,6 +14,12 @@ pub const MAX_BODY: usize = 1536;
 /// Headers of one request, packed.
 const MAX_BLOCK: usize = 16 * 1024;
 const MAX_STREAMS: usize = 32;
+/// Requests that still wait for their end. Only they hold data of strangers, so this and the two
+/// limits around it are what the internet can take from the memory.
+const MAX_UNFINISHED: usize = 8;
+/// Longest header that we read. No name of a file or of a version is longer, so a longer one
+/// means nothing to us.
+const MAX_VALUE: usize = 128;
 /// Data in one frame. Small enough that a short answer does not wait long behind a file.
 const PIECE: usize = 2048;
 
@@ -159,6 +165,10 @@ impl Http2 {
             rest = tail;
             let stream = word(&head[5..])? & 0x7fff_ffff;
             requests.extend(self.handle(head[3], head[4], stream, body)?);
+            if head[3] == RST_STREAM {
+                // Nobody waits for the answer, and there may be hundreds of them in one piece.
+                requests.retain(|r| r.stream != stream);
+            }
         }
         self.input = rest.to_vec();
         Ok(requests)
@@ -224,12 +234,15 @@ impl Http2 {
         }
         let Some((id, end, block)) = self.block.take() else { return Ok(None) };
         let mut request = Request { stream: id, ..Default::default() };
-        let take = |name: String, value| match name.as_str() {
-            ":method" => request.method = value,
-            ":path" => request.path = value,
-            "if-none-match" => request.known = value,
-            "cf-cloudflared-proxy-connection-upgrade" => request.upgrade = Some(value),
-            _ => (),
+        let take = |name: String, value: String| {
+            let value = if value.len() > MAX_VALUE { String::new() } else { value };
+            match name.as_str() {
+                ":method" => request.method = value,
+                ":path" => request.path = value,
+                "if-none-match" => request.known = value,
+                "cf-cloudflared-proxy-connection-upgrade" => request.upgrade = Some(value),
+                _ => (),
+            }
         };
         self.headers.decode(&block, take).map_err(|_| "Http2Headers")?;
         if let Some(s) = self.stream(id) {
@@ -240,7 +253,8 @@ impl Http2 {
             return Err("Http2Stream".into());
         }
         self.newest = id;
-        if self.streams.len() >= MAX_STREAMS {
+        let unfinished = self.streams.iter().filter(|s| s.request.is_some()).count();
+        if self.streams.len() >= MAX_STREAMS || unfinished >= MAX_UNFINISHED {
             // Whoever starts requests and never ends them must not keep the others out.
             let Some(stuck) = self.streams.iter().position(|s| s.request.is_some()) else {
                 self.frame(RST_STREAM, 0, id, &REFUSED_STREAM.to_be_bytes());

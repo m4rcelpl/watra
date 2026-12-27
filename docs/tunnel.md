@@ -71,7 +71,7 @@ Mierzone przy połączonym Bluetooth, który dzieli radio z Wi-Fi. Bez niego pob
 - Token podaje hub albo zalogowany telefon przez szyfrowaną sesję. Hub go nie zapisuje. Na płytce leży we flashu tak jak hasło Wi-Fi: kto ma płytkę w ręku, może go odczytać. Sam token nie steruje bramą, ale pozwala podstawić pod domeną fałszywą stronę, dlatego po utracie płytki trzeba go unieważnić w Cloudflare.
 - **Cloudflare może podmienić stronę**, a podmieniona strona mogłaby wykraść PIN lub klucz z telefonu. Tego szyfrowanie pakietów nie zatrzyma. To cena za zwykłą przeglądarkę zamiast aplikacji.
 - Panel staje się widoczny dla całego internetu. Pakiety bez klucza są odrzucane, a po pięciu błędnych PIN-ach logowanie z internetu zamyka się na coraz dłużej. Każda próba kosztuje obliczenia, więc sterownik przyjmuje z internetu najwyżej cztery na sekundę, a sieć domowa ma osobny limit. Kto zalewa panel, może więc utrudnić logowanie z internetu, ale nie z domu. Dodatkową zaporą może być Cloudflare Access przed domeną.
-- Z jednego żądania sterownik przyjmuje najwyżej 1536 bajtów treści. Żądania bez końca ustępują miejsca nowym.
+- Z jednego żądania sterownik przyjmuje najwyżej 1536 bajtów treści i nagłówki do 128 znaków, a niedokończonych żądań pamięta najwyżej 8. Najstarsze ustępują miejsca nowym. Z TCP czyta dopiero wtedy, gdy przetworzy to, co już ma, więc obcy z internetu nie zapełni mu pamięci.
 - Protokół jest nieoficjalny. Cloudflare może go zmienić bez zapowiedzi, dlatego brama nie może mieć tunelu jako jedynego sposobu otwarcia.
 
 ## Próba bez konta
