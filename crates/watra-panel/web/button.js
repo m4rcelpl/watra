@@ -25,6 +25,8 @@ let refusals = 0;
 let kept = false;
 let timer = null;
 let quiet = null;
+/** Only the newest look at the device goes on. */
+let generation = 0;
 
 function read(text) {
   const bytes = unbase64(text);
@@ -65,16 +67,19 @@ async function describe() {
 }
 
 async function look() {
+  const mine = ++generation;
   clearTimeout(timer);
-  if (document.hidden) return;
+  if (document.hidden || busy) return;
   let pause = PERIOD;
   try {
     // In two steps, so that somebody who has already pressed goes first.
     await exclusive(open);
+    if (mine !== generation) return;
     const state = await exclusive(async () => {
       await open();
       return session.state();
     });
+    if (mine !== generation) return;
     value = state.values.get(link.id) ?? null;
     connected("good", "Połączono");
     // By itself, so that a press can go first.
@@ -84,6 +89,7 @@ async function look() {
       keepPage();
     }
   } catch (e) {
+    if (mine !== generation) return;
     value = null;
     if (e.code === "refused") refusals++;
     // The device also refuses when many call at once, so only several in a row mean anything.
@@ -96,8 +102,8 @@ async function look() {
       pause = 600;
     }
   }
+  if (mine !== generation) return;
   draw();
-  clearTimeout(timer);
   timer = setTimeout(look, pause);
 }
 
@@ -135,6 +141,7 @@ button.addEventListener("click", async () => {
   if (busy) return;
   const what = link.pulse ? PRESS : value === ON ? OFF : ON;
   busy = true;
+  generation++;
   clearTimeout(timer);
   say("", "");
   draw();

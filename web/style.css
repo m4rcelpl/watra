@@ -181,7 +181,7 @@ input[type=range] { padding: 0; border: 0; background: none; accent-color: var(-
 .setting > .body { padding: .5rem 0 1rem; }
 
 /* The page behind a link: one button, for a thumb in a car. */
-.one { min-height: 100dvh; max-width: 30rem; margin: 0 auto; padding: 1.25rem 1.25rem calc(1.25rem + env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto auto; gap: 1rem; text-align: center; }
+.one { min-height: 100dvh; max-width: 30rem; margin: 0 auto; padding: calc(1.25rem + env(safe-area-inset-top)) calc(1.25rem + env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) calc(1.25rem + env(safe-area-inset-left)); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto auto; gap: 1rem; text-align: center; }
 .one h1 { overflow-wrap: anywhere; font-size: 2rem; }
 .one .press { min-height: 14rem; font-size: 2rem; border-radius: 28px; }
 .chip { justify-self: center; display: inline-flex; align-items: center; gap: .5rem; color: var(--muted); font-size: .9375rem; }

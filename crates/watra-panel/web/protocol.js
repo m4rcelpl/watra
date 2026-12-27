@@ -3,6 +3,7 @@
 // HTTP and Bluetooth carry only sealed packets, so neither the network nor another page can read
 // or forge anything. The cryptography is the code of the firmware, compiled to WebAssembly.
 
+const MAX_PACKET = 1200;
 const MSG = { request: 1, response: 2 };
 export const OP = {
   info: 1, set: 3, identify: 4, name: 5, "wifi-scan": 6, wifi: 7, reboot: 9, state: 12, tunnel: 13,
@@ -18,17 +19,25 @@ const PATIENCE = 5000;
 export const fail = (code, more = {}) => Object.assign(new Error(code), { code, ...more });
 export const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
-const wasm = (async () => {
+let wasm = null;
+/** Asked for once. A bad moment of the network must not last until somebody reloads the page. */
+const load = () => (wasm ??= (async () => {
   const r = await fetch("/protocol.bin");
+  if (!r.ok) throw fail("unreachable");
   const { instance } = await WebAssembly.instantiate(await r.arrayBuffer());
   return instance.exports;
-})();
+})().catch((e) => {
+  wasm = null;
+  throw e;
+}));
 // Whoever needs it learns about a failure. Until then it is not an error of its own.
-wasm.catch(() => {});
+load().catch(() => {});
 
 /** Runs one function of the protocol: bytes in, bytes out. Null means refused. */
 export async function run(name, input) {
-  const x = await wasm;
+  // Longer than any packet of ours, the login page of a hotel for example. It would not fit.
+  if (input.length > MAX_PACKET) return null;
+  const x = await load();
   const at = x.buffer();
   const memory = () => new Uint8Array(x.memory.buffer);
   memory().set(input, at);

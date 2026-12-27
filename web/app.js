@@ -246,7 +246,7 @@ function sensorCard(device, entity) {
   return {
     root,
     update(e, now, online, d) {
-      if (wanted && online) load();
+      if (wanted && (online || connection.hub)) load();
       if (local && online && previous && now - previous > 90000) load();
       if (online) previous = now;
       const saving = d.entities.some((x) => x.name === "power_save" && x.value);
@@ -321,17 +321,22 @@ function powerCard(device, entity) {
 /** A button or a switch that the owner made out of a pin. */
 function controlCard(device, entity) {
   const pulse = entity.kind === KIND.button;
-  const press = h("button.press", { type: "button" }, "Łączenie…");
+  const press = h("button.press", { type: "button", disabled: true }, "Łączenie…");
   const name = h("h2");
   const state = h("p.small.muted", { role: "status" });
   const manage = device.limited ? null : managePart(device, entity);
   let on = false;
   let done = 0;
-  press.addEventListener("click", () => act(press, async () => {
-    await post(`/api/devices/${device.id}/set`, { entity: entity.id, value: pulse ? PRESS : on ? 0 : 1 });
-    done = Date.now();
-    put(state, "Gotowe, sterownik potwierdził.");
-  }));
+  let usable = false;
+  press.addEventListener("click", async () => {
+    await act(press, async () => {
+      await post(`/api/devices/${device.id}/set`, { entity: entity.id, value: pulse ? PRESS : on ? 0 : 1 });
+      done = Date.now();
+      put(state, "Gotowe, sterownik potwierdził.");
+    });
+    // The connection may have ended meanwhile.
+    press.disabled = !usable;
+  });
   return {
     root: h("section.card.control", {}, name, press, state, ...(manage ? [manage.root] : [])),
     update(e, _, online) {
@@ -340,9 +345,11 @@ function controlCard(device, entity) {
       put(press, pulse ? "Naciśnij" : e.value === null ? "Łączenie…" : on ? "Wyłącz" : "Włącz");
       press.classList.toggle("on", on);
       if (!pulse) press.ariaPressed = String(on);
+      // A switch needs to know its state, or a tap would do the opposite of what it says.
+      const now = online && (pulse || e.value !== null);
       // The button itself waits for the answer to a press.
-      if (online !== this.wasOnline) press.disabled = !online;
-      this.wasOnline = online;
+      if (now !== usable) press.disabled = !now;
+      usable = now;
       if (Date.now() - done > 4000) put(state, !online ? "Brak połączenia" : on ? "Włączone" : pulse ? "" : "Wyłączone");
     },
   };
@@ -463,8 +470,11 @@ function managePart(device, entity) {
   }
   root.addEventListener("toggle", () => {
     remember(id, root.open);
-    if (root.open) load();
+    if (!root.open) body.replaceChildren();
+    else if (!body.childElementCount) load();
   });
+  // The page was built again with this part open.
+  if (root.open) load();
   return { root };
 }
 
@@ -482,6 +492,8 @@ async function showLink(id, control, who, key) {
   const copy = h("button", { type: "button" }, "Kopiuj link");
   copy.addEventListener("click", () => act(copy, async () => {
     text.select();
+    // Safari on a phone selects nothing without it.
+    text.setSelectionRange(0, url.length);
     // Only a page with HTTPS gets the first one.
     if (navigator.clipboard) await navigator.clipboard.writeText(url);
     else if (!document.execCommand("copy")) throw new Error("Zaznacz link i skopiuj go ręcznie.");
@@ -701,7 +713,7 @@ function ways(d) {
   const all = { wifi: ["busy", "sprawdzam"], internet: ["busy", "sprawdzam"], bluetooth: ["busy", "sprawdzam"] };
   if (!n) return all;
   const { domain, state, detail } = n.tunnel ?? {};
-  all.wifi = n.trying ? ["busy", "sprawdzam"] : [["off", "nieustawione"], ["busy", "łączy się"], ["good", "połączono"], ["bad", "brak sieci"]][n.state] ?? ["busy", "łączy się"];
+  all.wifi = n.trying ? ["busy", "sprawdzam"] : [["off", "brak"], ["busy", "łączy się"], ["good", "połączono"], ["bad", "brak sieci"]][n.state] ?? ["busy", "łączy się"];
   all.internet = !domain ? ["off", "wyłączony"] : state === 2 ? ["good", "działa"] : detail ? ["bad", "nie działa"] : ["busy", "łączy się"];
   all.bluetooth = n.bluetooth ? ["good", "włączony"] : ["off", "wyłączony"];
   if (!d.online) for (const k of Object.keys(all)) all[k] = ["off", "nie wiadomo"];
@@ -858,10 +870,14 @@ function tunnelCard(device) {
 /** Finds the board among others, and explains its light. */
 function lightPart(device) {
   const show = h("button", { type: "button" }, "Zaświeć diodę");
-  show.addEventListener("click", () => act(show, async () => {
-    await post(`/api/devices/${device.id}/identify`);
-    toast("Dioda świeci mocno na biało przez 5 sekund.");
-  }));
+  let online = true;
+  show.addEventListener("click", async () => {
+    await act(show, async () => {
+      await post(`/api/devices/${device.id}/identify`);
+      toast("Dioda świeci mocno na biało przez 5 sekund.");
+    });
+    show.disabled = !online;
+  });
   const legend = [
     ["good", "Zielona", "wszystko działa"],
     ["good blink", "Miga na zielono", "uruchamia się albo łączy z siecią"],
@@ -874,8 +890,8 @@ function lightPart(device) {
     root: setting("light", "Dioda na płytce", h("p", {}, "Na co dzień świeci najsłabiej, jak się da. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę."), h("div.row", {}, show),
       h("ul.legend", {}, ...legend.map(([kind, name, what]) => h("li", {}, h(`span.dot.${kind.replace(" ", ".")}`), h("span", {}, h("b", {}, name), `: ${what}`))))).root,
     update(d) {
-      if (d.online !== this.was) show.disabled = !d.online;
-      this.was = d.online;
+      if (d.online !== online) show.disabled = !d.online;
+      online = d.online;
     },
   };
 }

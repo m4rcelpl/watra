@@ -7,7 +7,7 @@ fn outcome(input: &str) -> Option<(String, usize, bool)> {
     let what = match r.content {
         Content::File(f, k) => Response::file(f, k).head(true).split("\r\n").nth(1).unwrap().into(),
         Content::Packet(p) => String::from_utf8(p.to_vec()).unwrap(),
-        Content::Known(_) => "known".into(),
+        Content::Known(..) => "known".into(),
         Content::Elsewhere => "elsewhere".into(),
         Content::Refused(s) => s.into(),
     };
@@ -44,7 +44,8 @@ fn a_browser_keeps_the_page_until_it_changes() {
     }
     let other = "GET /app.js HTTP/1.1\r\nIf-None-Match: \"0\"\r\n\r\n";
     assert_eq!(status(other), "Content-Type: text/javascript; charset=utf-8");
-    assert!(!Response::known(Keep::Ask).head(true).contains("Length") && head.contains("gzip"));
+    let Content::Known(f, Keep::Ask) = route("GET", "/", version, &[]) else { panic!("the browser has it already") };
+    assert!(!Response::known(f, Keep::Ask).head(true).contains("Length") && head.contains("gzip"));
     assert!(Response::packet(Some([1].into())).head(true).contains("no-store"));
 }
 
@@ -61,8 +62,9 @@ fn versions_never_mix() {
     // Also when the browser asks again, or the copy would be worth less afterwards.
     let etag = ["\"", version, "\""].concat();
     let again = route("GET", &["/app.js?v=", version].concat(), &etag, &[]);
-    assert!(matches!(again, Content::Known(Keep::Forever)));
-    assert!(Response::known(Keep::Forever).head(true).contains("immutable"));
+    let Content::Known(f, Keep::Forever) = again else { panic!("the browser has it already") };
+    let head = Response::known(f, Keep::Forever).head(true);
+    assert!(head.contains("immutable") && head.contains("Type: text/javascript"), "{head}");
     assert_eq!(page("/app.js?v=0123456789abcdef"), "refused");
     assert_eq!(page("/app.js?v="), "refused");
     for path in ["/", "/przycisk", "/offline.js", "/przycisk?from=home"] {

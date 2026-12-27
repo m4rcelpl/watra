@@ -40,9 +40,11 @@ self.addEventListener("activate", (e) => e.waitUntil((async () => {
   await self.clients.claim();
 })()));
 
-// A page that came from the network asks for a copy when it is done with its own work.
+// A page that came from the network asks for a copy when it is done with its own work. One that came
+// from the copy is looked after below.
 self.addEventListener("message", (e) => {
-  if (PAGES.includes(e.data)) e.waitUntil(renew(e.data));
+  if (!PAGES.includes(e.data)) return;
+  e.waitUntil(caches.open(CACHE).then((c) => c.match(e.data)).then((copy) => copy || renew(e.data)));
 });
 
 self.addEventListener("fetch", (e) => {

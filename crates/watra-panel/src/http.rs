@@ -56,7 +56,7 @@ pub enum Keep {
 pub enum Content<'a> {
     File(&'static File, Keep),
     /// The browser has this file already.
-    Known(Keep),
+    Known(&'static File, Keep),
     /// The body of `POST /packet`.
     Packet(&'a [u8]),
     /// On the network of the device itself every other page leads to the panel.
@@ -130,7 +130,7 @@ pub fn route<'a>(method: &str, target: &str, known: &str, body: &'a [u8]) -> Con
         ("POST", "/packet") => Content::Packet(body),
         ("GET", _) => match FILES.iter().find(|f| f.path == path) {
             None => Content::Refused("404 Not Found"),
-            Some(_) if known.contains(TAG) => Content::Known(keep),
+            Some(f) if known.contains(TAG) => Content::Known(f, keep),
             Some(f) => Content::File(f, keep),
         },
         _ => Content::Refused("405 Method Not Allowed"),
@@ -168,9 +168,9 @@ impl Response {
         Self { status: "200 OK", kind: f.kind, page: Some(keep), elsewhere: false, body: f.data.into() }
     }
 
-    pub fn known(keep: Keep) -> Self {
-        let body = Cow::Borrowed(&[][..]);
-        Self { status: "304 Not Modified", kind: "text/plain", page: Some(keep), elsewhere: false, body }
+    /// With the same headers as the file, because a browser takes them over into its copy.
+    pub fn known(f: &'static File, keep: Keep) -> Self {
+        Self { status: "304 Not Modified", body: Cow::Borrowed(&[]), ..Self::file(f, keep) }
     }
 
     /// Leads to the page. A phone that looks for the internet takes this as "you have to log in first".
