@@ -32,6 +32,8 @@ pub struct Sim {
     pub writes: u32,
     pub rebooted: bool,
     pub net: Net,
+    /// What a real device keeps in its flash.
+    pub saved: Option<Config>,
     scan: bool,
 }
 
@@ -43,6 +45,12 @@ pub fn random() -> Key {
 
 impl Sim {
     pub fn node(name: &str) -> Node<Sim> {
+        let mut config = Config::new(random());
+        config.name = name.into();
+        Self::start(config)
+    }
+
+    pub fn start(config: Config) -> Node<Sim> {
         let sim = Sim {
             start: Instant::now(),
             out: Vec::new(),
@@ -50,10 +58,9 @@ impl Sim {
             writes: 0,
             rebooted: false,
             net: Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() },
+            saved: None,
             scan: false,
         };
-        let mut config = Config::new(random());
-        config.name = name.into();
         Node::new(sim, config)
     }
 }
@@ -74,7 +81,9 @@ impl Platform for Sim {
     fn send(&mut self, link: Link, packet: &[u8]) {
         self.out.push((link, packet.to_vec()));
     }
-    fn save(&mut self, _: &Config, _: bool) {}
+    fn save(&mut self, config: &Config, _: bool) {
+        self.saved = Some(config.clone());
+    }
     fn reboot(&mut self) {
         self.rebooted = true;
     }

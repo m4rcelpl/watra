@@ -651,7 +651,6 @@ impl Device {
     }
 
     fn answered(&mut self, link: Link, from: Path, answer: &mut [u8]) -> Result<(), Rejected> {
-        let first = self.active().is_none();
         let l = &mut self.links[link as usize];
         let h = l.handshake.take().ok_or(Rejected)?;
         let (keys, _) = h.state.finish(answer)?;
@@ -659,12 +658,11 @@ impl Device {
         l.session = Some(Session::new(h.session, keys));
         l.path = Some(from);
         (l.since, l.last_rx, l.last_ping, l.failures) = (now, now, None, 0);
-        if first {
-            // Perhaps the device restarted, with other firmware and settings.
-            self.seq = 0;
-            self.enqueue(Op::Info);
-            self.enqueue(Op::Refresh);
-        }
+        // Perhaps the device restarted, with other firmware and settings, and numbers its
+        // reports from the start. Other links may still look alive, so they prove nothing.
+        self.seq = 0;
+        self.enqueue(Op::Info);
+        self.enqueue(Op::Refresh);
         Ok(())
     }
 

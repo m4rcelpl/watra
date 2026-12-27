@@ -4,7 +4,7 @@ use super::*;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::sync_channel,
     },
     thread,
@@ -20,7 +20,8 @@ struct Rig {
     node: Arc<Mutex<Node<Sim>>>,
     /// Packets vanish on the cable while this is set, but it looks connected.
     cut: Arc<AtomicBool>,
-    port: u64,
+    port: Arc<AtomicU64>,
+    usb: SyncSender<Vec<u8>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -32,10 +33,10 @@ impl Rig {
         let (cut, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (usb_tx, usb_rx) = sync_channel::<Vec<u8>>(64);
         let (ble_tx, ble_rx) = channel();
-        let port = hub.port_opened("test", usb_tx);
+        let port = Arc::new(AtomicU64::new(hub.port_opened("test", usb_tx.clone())));
         hub.set_ble(Some(ble_tx), "on");
 
-        let (h, n, c, s) = (hub.clone(), node.clone(), cut.clone(), stop.clone());
+        let (h, n, c, s, usb) = (hub.clone(), node.clone(), cut.clone(), stop.clone(), port.clone());
         thread::spawn(move || {
             while !s.load(Ordering::Relaxed) {
                 let out = {
@@ -57,7 +58,9 @@ impl Rig {
                 };
                 for (link, mut p) in out {
                     match link {
-                        Link::Usb if !c.load(Ordering::Relaxed) => h.receive(Path::Usb(port), &mut p),
+                        Link::Usb if !c.load(Ordering::Relaxed) => {
+                            h.receive(Path::Usb(usb.load(Ordering::Relaxed)), &mut p)
+                        }
                         Link::Ble => h.receive(Path::Ble(PEER), &mut p),
                         _ => (),
                     }
@@ -66,7 +69,7 @@ impl Rig {
                 thread::sleep(Duration::from_millis(2));
             }
         });
-        Rig { hub, node, cut, port, stop }
+        Rig { hub, node, cut, port, usb: usb_tx, stop }
     }
 
     fn state(&self) -> Json {
@@ -95,9 +98,12 @@ impl Rig {
     fn light(&self, value: i32) -> Result<Vec<u8>, String> {
         self.hub.request(&self.id(), Op::Set, [&[2], &value.to_le_bytes()[..]].concat())
     }
+    fn port(&self) -> u64 {
+        self.port.load(Ordering::Relaxed)
+    }
     fn pair(&self) {
         self.until("device on the port", |r| !r.state().get("found").list().is_empty());
-        self.hub.pair(self.port).unwrap();
+        self.hub.pair(self.port()).unwrap();
         self.until("usb", |r| r.link(0, "active"));
     }
 }
@@ -133,7 +139,7 @@ fn requests_survive_the_loss_of_a_link() {
     r.light(3).unwrap();
     assert_eq!(r.writes(), 3);
 
-    r.hub.port_closed(r.port);
+    r.hub.port_closed(r.port());
     assert!(r.link(2, "active"));
     r.light(4).unwrap();
     r.hub.ble_gone(PEER);
@@ -142,12 +148,35 @@ fn requests_survive_the_loss_of_a_link() {
 }
 
 #[test]
+fn a_quick_restart_does_not_freeze_the_values() {
+    let r = Rig::new("restart");
+    r.pair();
+    r.hub.ble_found(PEER, &format!("Watra-{}", r.id()));
+    r.until("bluetooth in reserve", |r| r.link(2, "up"));
+    // Every change is one more numbered report, so the device is far ahead of a fresh one.
+    for value in 1..=30 {
+        r.light(value).unwrap();
+    }
+    let light = |r: &Rig| r.hub.lock().devices[0].values.get(&2).copied();
+    r.until("light on", |r| light(r) == Some(30));
+
+    // Back before the hub notices that Bluetooth is gone: only the cable starts again.
+    {
+        let mut node = r.node.lock().unwrap();
+        *node = Sim::start(node.platform.saved.clone().unwrap());
+        r.hub.port_closed(r.port());
+        r.port.store(r.hub.port_opened("test", r.usb.clone()), Ordering::Relaxed);
+    }
+    r.until("light off after the restart", |r| light(r) == Some(0));
+}
+
+#[test]
 fn pairs_names_and_forgets() {
     let r = Rig::new("pairing");
     // A stranger in the air is not contacted.
     r.hub.ble_found(PEER, "Watra-00000000");
     r.pair();
-    assert_eq!(r.hub.pair(r.port), Err("already_paired".into()));
+    assert_eq!(r.hub.pair(r.port()), Err("already_paired".into()));
     r.hub.rename(&r.id(), "Kuchnia").unwrap();
     let saved = r.hub.lock().store.devices().unwrap();
     assert_eq!((saved.len(), saved[0].name.as_str()), (1, "Kuchnia"));
