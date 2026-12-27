@@ -17,6 +17,8 @@ const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
 const POWER_SAVE = 7;
 const UNKNOWN = -(2 ** 31);
 const STORAGE = "watra-key";
+/** The key for the password of Bluetooth. It works only there, and only to use the device. */
+const BLUETOOTH_STORAGE = "watra-key-bluetooth";
 /** Every new device has this address, so whatever is stored for it can be read by the next one. */
 const SHARED = location.hostname === "192.168.4.1";
 const PERIOD = 1000;
@@ -86,18 +88,18 @@ const unbase64 = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replac
 // The key for a first setup always does: the device forgets it soon, and a page that is opened
 // again has to ask whether the device is still new.
 
-function load() {
+function load(where) {
   try {
-    const bytes = unbase64(localStorage.getItem(STORAGE));
+    const bytes = unbase64(localStorage.getItem(where));
     return bytes.length === 64 ? bytes : null;
   } catch {
     return null;
   }
 }
-function store(bytes) {
+function store(where, bytes) {
   if (SHARED) return;
   try {
-    localStorage.setItem(STORAGE, btoa(String.fromCharCode(...bytes)));
+    localStorage.setItem(where, btoa(String.fromCharCode(...bytes)));
   } catch {}
 }
 
@@ -161,6 +163,8 @@ export const canBluetooth = Boolean(navigator.bluetooth);
 
 let way = http;
 let key = null;
+/** Whether the key is the one that only works over Bluetooth. */
+let limited = false;
 let ready = false;
 let last = 0;
 
@@ -178,8 +182,8 @@ async function register(password) {
   const device = await run("finish", await ask(PACKET.proof, proof));
   // It did not know the password: this is somebody else.
   if (!device) throw fail("impostor");
-  [key, ready] = [join(secret, device), false];
-  if (password) store(key);
+  [key, ready, limited] = [join(secret, device), false, way !== http];
+  if (password) store(limited ? BLUETOOTH_STORAGE : STORAGE, key);
 }
 
 async function handshake() {
@@ -230,7 +234,7 @@ async function describe() {
     links: [], net: null, scan: null, ...device,
     id: hex(await run("identify", key.subarray(32))).join(""),
     name, model, firmware, mac, online: true, seen: null, wakes: null, power_save: null,
-    entities: visible,
+    entities: visible, limited,
   };
 }
 
@@ -280,7 +284,13 @@ async function tick(mine) {
     // Bluetooth it says nothing at all instead of refusing.
     const refused = e.code === "refused" || e.code === "silent";
     refusals = refused ? refusals + 1 : 0;
-    if (refusals >= (e.code === "silent" ? 2 : 4)) return begin();
+    if (refusals >= (e.code === "silent" ? 2 : 4)) {
+      // The PIN has changed, but the password of Bluetooth may still be the same.
+      const other = way !== http && !limited && load(BLUETOOTH_STORAGE);
+      if (!other) return begin();
+      [key, limited, refusals] = [other, true, 0];
+      return again();
+    }
     pause = refused ? 300 + Math.random() * 300 : 2000;
     // Without a description there is nothing to show yet.
     if (device?.entities) {
@@ -323,7 +333,7 @@ document.addEventListener("visibilitychange", () => {
 export function connect(h) {
   handlers = h;
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/offline.js").catch(() => {});
-  key = load();
+  key = load(STORAGE);
   if (key) again();
   else begin();
 }
@@ -340,6 +350,7 @@ export async function useBluetooth() {
   const peer = await navigator.bluetooth.requestDevice({ filters: [{ services: [uuid(1)] }] });
   way = new Bluetooth(peer);
   ready = false;
+  if (!key) [key, limited] = [load(BLUETOOTH_STORAGE), true];
   if (key) again();
   else handlers.locked();
 }

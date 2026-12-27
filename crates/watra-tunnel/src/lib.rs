@@ -230,8 +230,11 @@ impl Session {
             Wire::Closed => return Err("NoConnection".into()),
             Wire::Open => (),
         }
-        let mut plain = self.tls.poll()?;
-        if plain.is_none() {
+        // Everything that arrives can add something to send, so while the other side takes nothing,
+        // we take nothing either.
+        let full = self.h2.waiting() >= QUEUE;
+        let mut plain = if full { None } else { self.tls.poll()? };
+        if plain.is_none() && !full {
             // Only now, so that at most one record waits here. The rest waits in the TCP window,
             // and that slows the other side down.
             let data = carrier.read();

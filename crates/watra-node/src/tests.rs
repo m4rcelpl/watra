@@ -502,7 +502,8 @@ fn a_new_device_lets_a_phone_do_only_the_setup() {
     assert!(r.node.receive_web(Place::Home, &mut late).is_none());
     // The same session goes on, but only so that the phone sees the new address.
     assert_eq!(web(&mut r, &mut s, 3, Op::Net, &[]).unwrap().0, 0);
-    for (i, op) in [Op::Set, Op::Pin, Op::Tunnel, Op::Reset, Op::Setup].into_iter().enumerate() {
+    let more = [Op::Set, Op::Pin, Op::Tunnel, Op::Reset, Op::Setup, Op::Identify, Op::WifiScan];
+    for (i, op) in more.into_iter().enumerate() {
         assert_eq!(web(&mut r, &mut s, 4 + i as u64, op, &LIGHT).unwrap().0, Status::Unsupported as u8);
     }
     let mut s = owner.connect(&mut r);
@@ -559,6 +560,30 @@ fn a_login_ends_with_the_password_that_it_started_with() {
     assert!(r.node.receive_web(Place::Internet, &mut pin).is_none());
     assert!(r.node.receive_web(Place::Bluetooth, &mut bluetooth).is_none());
     assert!(r.node.config.phones == phones);
+    // Also when the other password changes, or when a hub comes.
+    let mut bluetooth = unfinished(&mut r, Place::Bluetooth, "garaz-78", 9);
+    assert_eq!(web(&mut r, &mut s, 3, Op::Pin, &texts(&["inny-pin"])).unwrap().0, 0);
+    assert!(r.node.receive_web(Place::Bluetooth, &mut bluetooth).is_none());
+    let mut pin = unfinished(&mut r, Place::Home, "inny-pin", 10);
+    r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &[9; 32][..]].concat());
+    assert!(r.node.is_paired() && r.node.receive_web(Place::Home, &mut pin).is_none());
+}
+
+#[test]
+fn a_phone_that_was_thrown_out_changes_no_network() {
+    let (mut r, mut lost) = alone();
+    r.node.config.wifi = Some(Wifi { ssid: "stara".into(), password: "haslo123".into() });
+    let mut s = lost.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::WifiSet, &texts(&["obca", "haslo123"])).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    let mut mine = Phone::new(2);
+    mine.login(&mut r, Place::Home, PIN).unwrap();
+    let mut s = mine.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Pin, &texts(&["nowy-pin"])).unwrap().0, 0);
+    comes_online(&mut r);
+    assert_eq!(r.node.platform.applied, [Some("obca".into()), Some("stara".into())]);
+    assert!(r.node.trial.is_none() && r.node.config.wifi.as_ref().unwrap().ssid == "stara");
 }
 
 #[test]
@@ -572,13 +597,15 @@ fn the_cable_ends_a_setup_by_somebody_else() {
     let mut late = unfinished(&mut r, Place::Home, "", 7);
     r.tick(GOODBYE_MS);
     r.node.poll();
+    // A second try that has not started yet does not hide the first one.
+    assert_eq!(web(&mut r, &mut s, 2, Op::Setup, &setup).unwrap().0, 0);
     r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &[9; 32][..]].concat());
     comes_online(&mut r);
     assert_eq!(r.node.platform.applied, [Some("obca".into()), None]);
     let c = &r.node.config;
     assert!(c.hub == Some([9; 32]) && c.wifi.is_none() && c.pin.is_none() && c.bluetooth.is_none());
     assert!(c.phones.is_empty() && c.name.is_empty());
-    assert!(web(&mut r, &mut s, 2, Op::Net, &[]).is_none());
+    assert!(web(&mut r, &mut s, 3, Op::Net, &[]).is_none());
     assert!(r.node.receive_web(Place::Home, &mut late).is_none());
 }
 
@@ -696,16 +723,53 @@ fn bluetooth_has_a_password_of_its_own_and_can_be_off() {
     assert_eq!(new.login(&mut r, Place::Bluetooth, PIN), Err(No::Until(0)));
     new.login(&mut r, Place::Bluetooth, "garaz-77").unwrap();
     assert!(new.try_connect(&mut r, Place::Bluetooth).is_some());
-    // A phone from Bluetooth alone opens no panel.
-    let pin = r.node.config.pin.take();
-    for (place, open) in [(Place::Home, false), (Place::Internet, false), (Place::Bluetooth, true)] {
-        assert!(!r.node.is_new() && r.node.serves(place) == open);
-        assert_eq!(new.try_connect(&mut r, place).is_some(), open);
+    // It opens nothing else, also not with a session that began over Bluetooth.
+    for place in [Place::Home, Place::Internet] {
+        assert!(r.node.serves(place) && new.try_connect(&mut r, place).is_none());
     }
+    let mut over = new.try_connect(&mut r, Place::Bluetooth).unwrap();
+    assert!(web(&mut r, &mut over, 1, Op::State, &[]).is_none());
+    let ask = |r: &mut Rig, s: &mut Session, id: u64, op: Op, args: &[u8]| {
+        let mut a = r.node.receive_web(Place::Bluetooth, &mut web_packet(s, id, op, args))?;
+        Some(s.open(&mut a).unwrap()[9])
+    };
+    // It uses the device and changes nothing about it.
+    r.node.platform.saved = None;
+    for (i, (op, args)) in
+        [(Op::Info, &[][..]), (Op::State, &[]), (Op::Net, &[]), (Op::Identify, &[]), (Op::Set, &LIGHT)]
+            .into_iter()
+            .enumerate()
+    {
+        assert_eq!(ask(&mut r, &mut over, 2 + i as u64, op, args), Some(0));
+    }
+    let wifi = texts(&["obca", "haslo123"]);
+    for (i, op) in (0..=255).filter_map(Op::from_u8).enumerate() {
+        if !matches!(op, Op::Info | Op::State | Op::Net | Op::Identify | Op::Set) {
+            assert_eq!(ask(&mut r, &mut over, 10 + i as u64, op, &wifi), Some(Status::Unsupported as u8));
+        }
+    }
+    let saving = [msg::POWER_SAVE, 1, 0, 0, 0];
+    assert_eq!(ask(&mut r, &mut over, 50, Op::Set, &saving), Some(Status::Unsupported as u8));
+    assert!(r.node.platform.saved.is_none() && r.node.trial.is_none());
+    // The one with the PIN may do everything here too.
+    let mut s = p.try_connect(&mut r, Place::Bluetooth).unwrap();
+    assert_eq!(ask(&mut r, &mut s, 1, Op::Rename, &texts(&["Brama"])), Some(0));
+    // Without a PIN there is only Bluetooth.
+    let pin = r.node.config.pin.take();
+    assert!(!r.node.is_new() && !r.node.serves(Place::Home) && !r.node.serves(Place::Internet));
     r.node.config.pin = pin;
+
+    let mut s = p.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Bluetooth, &texts(&["garaz-78"])).unwrap().0, 0);
+    assert!(ask(&mut r, &mut over, 60, Op::State, &[]).is_none(), "out with the old password");
+    assert!(new.try_connect(&mut r, Place::Bluetooth).is_none());
+    new.login(&mut r, Place::Bluetooth, "garaz-78").unwrap();
     let mut s = p.connect(&mut r);
     assert_eq!(web(&mut r, &mut s, 1, Op::Bluetooth, &[0]).unwrap().0, 0);
     assert!(!r.node.uses_bluetooth() && new.try_connect(&mut r, Place::Bluetooth).is_none());
+    for place in [Place::Home, Place::Internet] {
+        assert!(new.try_connect(&mut r, place).is_none());
+    }
 }
 
 #[test]

@@ -38,8 +38,10 @@ pub struct Config {
     pub name: String,
     pub wifi: Option<Wifi>,
     pub power_save: bool,
-    /// Public keys of the phones that logged in, the newest one last.
+    /// Public keys of the phones that logged in with the PIN, the newest one last.
     pub phones: Vec<Key>,
+    /// And of those that only know the password for Bluetooth.
+    pub bluetooth_phones: Vec<Key>,
     pub tunnel: Option<Tunnel>,
     /// Opens the web panel. This and the next one are kept as `login::verifier`.
     pub pin: Option<Key>,
@@ -60,6 +62,7 @@ impl Config {
             wifi: None,
             power_save: false,
             phones: Vec::new(),
+            bluetooth_phones: Vec::new(),
             tunnel: None,
             pin: None,
             bluetooth: None,
@@ -76,7 +79,8 @@ impl Config {
             w.bytes(n.ssid.as_bytes()).bytes(n.password.as_bytes());
         }
         w.u8(self.power_save as u8);
-        w.bytes(&self.phones.concat());
+        // Here were phones, without a word on whether they knew the PIN.
+        w.bytes(&[]);
         w.u8(self.tunnel.is_some() as u8);
         if let Some(t) = &self.tunnel {
             w.bytes(t.domain.as_bytes()).bytes(t.account.as_bytes()).bytes(&t.secret).raw(&t.id);
@@ -84,6 +88,7 @@ impl Config {
         for password in [&self.pin, &self.bluetooth] {
             w.bytes(password.as_ref().map_or(&[], |k| &k[..]));
         }
+        w.bytes(&self.phones.concat()).bytes(&self.bluetooth_phones.concat());
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -106,12 +111,14 @@ impl Config {
         };
         // Settings saved before 0.2 end here.
         let power_save = r.u8().is_ok_and(|v| v != 0);
-        // And here those from before the web panel.
-        let phones = r.bytes().map(|k| k.as_chunks().0.to_vec()).unwrap_or_default();
+        // And here those from before the web panel. The phones in this place have to log in again.
+        let _ = r.bytes();
         let tunnel = r.u8().is_ok_and(|v| v != 0).then(|| Tunnel::read(&mut r)).transpose()?;
         let mut password = || r.bytes().ok().and_then(|k| k.try_into().ok());
         let (pin, bluetooth) = (password(), password());
-        Ok(Self { secret, hub, name, wifi, power_save, phones, tunnel, pin, bluetooth })
+        let mut keys = || r.bytes().map(|k| k.as_chunks().0.to_vec()).unwrap_or_default();
+        let (phones, bluetooth_phones) = (keys(), keys());
+        Ok(Self { secret, hub, name, wifi, power_save, phones, bluetooth_phones, tunnel, pin, bluetooth })
     }
 }
 
@@ -208,10 +215,37 @@ mod tests {
     fn reads_settings_of_older_firmware() {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
-        for _ in ["bluetooth", "pin", "tunnel", "phones", "power_save"] {
+        for _ in ["bluetooth_phones", "phones", "bluetooth", "pin", "tunnel", "old phones", "power_save"] {
             body.pop();
             assert!(Config::decode(&body).unwrap() == old);
         }
+        // Phones from before the two kinds were told apart: nobody knows what they may do.
+        body.extend([0, 32]);
+        body.extend([5; 32]);
+        body.extend([0, 32]);
+        body.extend([3; 32]);
+        body.push(0);
+        let c = Config::decode(&body).unwrap();
+        assert!(c.pin == Some([3; 32]) && c.phones.is_empty() && c.bluetooth_phones.is_empty());
+    }
+
+    #[test]
+    fn the_longest_settings_fit() {
+        let text = |n| "x".repeat(n);
+        let c = Config {
+            hub: Some([8; 32]),
+            name: text(crate::NAME),
+            wifi: Some(Wifi { ssid: text(32), password: text(63) }),
+            phones: vec![[5; 32]; PHONES],
+            bluetooth_phones: vec![[6; 32]; PHONES],
+            pin: Some([3; 32]),
+            bluetooth: Some([4; 32]),
+            tunnel: Some(Tunnel { domain: text(100), account: text(64), secret: vec![1; 64], id: [2; 16] }),
+            ..Config::new([7; 32])
+        };
+        let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));
+        store.save(&c, false);
+        assert!(Store::open(store.flash).1.unwrap() == c);
     }
 
     #[test]

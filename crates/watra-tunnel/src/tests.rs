@@ -8,7 +8,7 @@ use watra_proto::{
 };
 
 use crate::{
-    Carrier, Client, Credentials, Failure, Request, Wire,
+    Carrier, Client, Credentials, Failure, QUEUE, Request, Session, Wire,
     cert::{self, Trust},
     crypto::{self, Cipher, expand},
     h2::Http2,
@@ -423,6 +423,8 @@ struct Net {
     open: bool,
     opened: usize,
     arrived: Vec<u8>,
+    /// Written, but not taken by the other side.
+    stuck: usize,
 }
 
 impl Carrier for Net {
@@ -437,7 +439,7 @@ impl Carrier for Net {
         core::mem::take(&mut self.arrived)
     }
     fn waiting(&mut self) -> usize {
-        0
+        self.stuck
     }
     fn write(&mut self, data: Vec<u8>) {
         assert!(!data.windows(4).any(|w| w == [0xab; 4]), "the secret of the tunnel left without encryption");
@@ -450,7 +452,7 @@ impl Carrier for Net {
 #[test]
 fn data_waits_in_tcp_until_there_is_time_for_it() {
     let (tls, mut server) = handshake(Lie::None).unwrap();
-    let mut session = crate::Session {
+    let mut session = Session {
         tls,
         h2: Http2::new(),
         control: None,
@@ -472,6 +474,24 @@ fn data_waits_in_tcp_until_there_is_time_for_it() {
     assert!(!net.arrived.is_empty());
     session.poll(1, credentials, &mut net).unwrap();
     assert!(net.arrived.is_empty());
+
+    // Questions from somebody who takes no answers.
+    net.stuck = QUEUE;
+    for _ in 0..100 {
+        net.arrived = record(&frame(6, 0, 0, &[0; 8]).repeat(200));
+        session.poll(1, credentials, &mut net).unwrap();
+        if session.h2.waiting() >= QUEUE {
+            break;
+        }
+    }
+    let most = session.h2.waiting();
+    net.arrived = record(&frame(6, 0, 0, &[0; 8]));
+    session.poll(1, credentials, &mut net).unwrap();
+    assert!(session.h2.waiting() == most && most < 2 * QUEUE && !net.arrived.is_empty());
+    net.stuck = 0;
+    session.poll(1, credentials, &mut net).unwrap();
+    session.poll(1, credentials, &mut net).unwrap();
+    assert!(session.h2.waiting() == 0 && net.arrived.is_empty());
 }
 
 #[test]

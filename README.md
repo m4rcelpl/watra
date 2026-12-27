@@ -39,11 +39,11 @@ Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. 
 
 - PIN ma co najmniej 6 znaków, mogą to być też litery. Oczywiste, jak `123456`, są odrzucane. Zmiana PIN-u wylogowuje wszystkie inne telefony.
 - Po 5 błędnych próbach logowanie zamyka się na 30 s, a każda następna wydłuża przerwę, najwyżej do godziny.
-- Nie pamiętasz PIN-u albo zmieniłeś router? Przytrzymaj przycisk BOOT przez 10 sekund. Dioda miga na czerwono, a potem sterownik wraca do ustawień fabrycznych. Ustawienia zmienisz też przez Bluetooth albo z huba po kablu.
+- Nie pamiętasz PIN-u albo zmieniłeś router? Przytrzymaj przycisk BOOT przez 10 sekund. Dioda miga na czerwono, a potem sterownik wraca do ustawień fabrycznych. Bez kasowania ustawienia zmienisz z huba po kablu albo przez Bluetooth telefonem, który zalogował się wcześniej PIN-em.
 
 ## Bluetooth z telefonu
 
-Po ustawieniu osobnego hasła Bluetooth można sterować także bez sieci Wi-Fi. Przeglądarki pozwalają na to tylko na stronie z HTTPS, więc panel trzeba raz otworzyć przez dostęp z internetu. Potem działa też bez sieci. Obsługuje to Chrome na Androidzie i na komputerze. Safari na iPhonie nie obsługuje Bluetooth na stronach.
+Po ustawieniu osobnego hasła Bluetooth można sterować także bez sieci Wi-Fi. Samo to hasło pozwala tylko sterować i tylko przez Bluetooth. Telefon zalogowany PIN-em może przez Bluetooth wszystko. Przeglądarki pozwalają na to tylko na stronie z HTTPS, więc panel trzeba raz otworzyć przez dostęp z internetu. Potem działa też bez sieci. Obsługuje to Chrome na Androidzie i na komputerze. Safari na iPhonie nie obsługuje Bluetooth na stronach.
 
 ## Hub
 

@@ -146,14 +146,21 @@ impl Peripheral {
         }
     }
 
-    /// Room for notifications, in pieces. Check it first so that packets are never cut in half.
-    pub fn room(&self) -> usize {
-        (QUEUE - ANSWERS).saturating_sub(self.queue.len())
+    /// Whether there is room for a packet, split into notifications. Check it first so that packets
+    /// are never cut in half.
+    pub fn fits(&self, conn: u16, len: usize) -> bool {
+        self.piece_len(conn).is_some_and(|size| self.has_room(len.div_ceil(size - 1), size - 1))
+    }
+
+    fn has_room(&self, notifications: usize, data: usize) -> bool {
+        // Around the data are 4 bytes of L2CAP, 3 of ATT and the head.
+        let parts = notifications * (8 + data).div_ceil(self.acl_len);
+        self.queue.len() + parts + ANSWERS <= QUEUE
     }
 
     /// Queues one notification: `head` followed by `data`.
     pub fn notify(&mut self, conn: u16, head: u8, data: &[u8], hci: &mut impl Controller) {
-        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || self.room() == 0 {
+        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || !self.has_room(1, data.len()) {
             return;
         }
         let mut pdu = Vec::with_capacity(4 + data.len());

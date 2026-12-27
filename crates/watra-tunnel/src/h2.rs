@@ -132,6 +132,11 @@ impl Http2 {
         self.out.extend(body);
     }
 
+    /// Bytes of answers that nobody took with [`Http2::output`] yet.
+    pub fn waiting(&self) -> usize {
+        self.out.len()
+    }
+
     pub fn ping(&mut self) {
         self.frame(PING, 0, 0, b"watra-up");
     }

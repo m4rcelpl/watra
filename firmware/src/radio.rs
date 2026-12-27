@@ -428,7 +428,7 @@ impl Ble {
 
     pub fn send_to(&mut self, conn: u16, packet: &[u8]) {
         let Some(size) = self.host.piece_len(conn) else { return };
-        if packet.len().div_ceil(size - 1) > self.host.room() {
+        if !self.host.fits(conn, packet.len()) {
             return;
         }
         let Self { hci, host, .. } = self;

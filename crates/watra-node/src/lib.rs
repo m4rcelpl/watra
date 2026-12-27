@@ -102,6 +102,8 @@ struct Trial {
     starts: u64,
     started: bool,
     wifi: Wifi,
+    /// Who asked for it. None for the hub.
+    phone: Option<Key>,
     setup: Option<Setup>,
 }
 
@@ -109,7 +111,6 @@ struct Setup {
     name: String,
     pin: Key,
     bluetooth: Option<Key>,
-    phone: Key,
 }
 
 #[derive(Default)]
@@ -235,6 +236,7 @@ impl<P: Platform> Node<P> {
                     self.cancel_trial();
                 }
                 self.phones.guests.clear();
+                self.phones.stop_logins();
                 self.config.hub = Some(key);
                 self.platform.save(&self.config, false);
             }
@@ -272,29 +274,39 @@ impl<P: Platform> Node<P> {
         self.leave_at = Some(self.platform.now_ms() + GOODBYE_MS);
     }
 
-    fn try_wifi(&mut self, ssid: &str, password: &str, setup: Option<Setup>) -> Result<(), Rejected> {
+    fn try_wifi(
+        &mut self,
+        ssid: &str,
+        password: &str,
+        phone: Option<Key>,
+        setup: Option<Setup>,
+    ) -> Result<(), Rejected> {
         // An open network has no password, WPA2 needs 8 to 63 characters.
         if ssid.is_empty() || ssid.len() > 32 || !matches!(password.len(), 0 | 8..=63) {
             return Err(Rejected);
         }
         let wifi = Wifi { ssid: ssid.into(), password: password.into() };
         self.failed = Default::default();
-        self.trial = Some(Trial { starts: self.platform.now_ms() + GOODBYE_MS, started: false, wifi, setup });
+        self.trial = Some(Trial { starts: self.platform.now_ms() + GOODBYE_MS, started: false, wifi, phone, setup });
         self.last_net = None;
         Ok(())
     }
 
     /// Goes back to the network in the settings.
     fn cancel_trial(&mut self) {
-        if self.trial.take().is_some_and(|t| t.started) {
-            self.platform.wifi_apply(self.config.wifi.as_ref());
-        }
+        self.trial = None;
+        // Also when it has not started: it may have replaced one that has.
+        self.platform.wifi_apply(self.config.wifi.as_ref());
         self.last_net = None;
     }
 
     /// Keeps the new network if it works, and goes back to the old one if it does not.
     fn watch_trial(&mut self, now: u64) {
         let Some(t) = &mut self.trial else { return };
+        // Somebody lost the right to change the network while it was being tried.
+        if t.setup.is_none() && t.phone.is_some_and(|k| !self.config.phones.contains(&k)) {
+            return self.cancel_trial();
+        }
         self.awake_until = self.awake_until.max(now + COMMAND_MS);
         let Some(age) = now.checked_sub(t.starts) else { return };
         if !t.started {
@@ -310,7 +322,8 @@ impl<P: Platform> Node<P> {
                 (self.config.pin, self.config.bluetooth) = (Some(s.pin), s.bluetooth);
                 // Its key was made on an open network, at an address that any other device can have.
                 // So it only sees how this ends, and logs in with the PIN at home.
-                self.phones.guests.retain(|k| *k == s.phone);
+                self.phones.guests.retain(|k| Some(*k) == t.phone);
+                self.phones.stop_logins();
                 self.setup_until = now + SETUP_LINGER_MS;
             }
             self.platform.save(&self.config, true);
@@ -468,7 +481,7 @@ impl<P: Platform> Node<P> {
             }
             Op::WifiSet => {
                 let (ssid, password) = (args.str()?, args.str()?);
-                self.try_wifi(ssid, password, None)?;
+                self.try_wifi(ssid, password, phone, None)?;
             }
             Op::WifiClear => {
                 self.trial = None;
@@ -483,19 +496,23 @@ impl<P: Platform> Node<P> {
                 self.config.pin = password(args.str()?)?;
                 // Whoever knew the old one is out at once, and the keys are gone from flash.
                 self.config.phones.retain(|k| Some(*k) == phone);
+                self.config.bluetooth_phones.clear();
+                self.phones.stop_logins();
                 self.platform.save(&self.config, true);
                 self.last_net = None;
             }
             Op::Bluetooth => {
                 self.config.bluetooth = password(args.str()?)?;
+                self.config.bluetooth_phones.clear();
+                self.phones.stop_logins();
                 self.platform.save(&self.config, true);
                 self.last_net = None;
             }
             Op::Setup => {
                 let (name, ssid, key) = (args.str()?, args.str()?, args.str()?);
                 let (pin, bluetooth) = (password(args.str()?)?, password(args.str()?)?);
-                let (Some(pin), Some(phone), true) = (pin, phone, name.len() <= NAME) else { return Err(Rejected) };
-                self.try_wifi(ssid, key, Some(Setup { name: name.into(), pin, bluetooth, phone }))?;
+                let (Some(pin), true) = (pin, name.len() <= NAME) else { return Err(Rejected) };
+                self.try_wifi(ssid, key, phone, Some(Setup { name: name.into(), pin, bluetooth }))?;
             }
             Op::Net => {
                 self.encode_net(&self.platform.net(), out);

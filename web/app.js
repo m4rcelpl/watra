@@ -614,11 +614,14 @@ class DevicePage {
       return p.root;
     });
     this.links = linksRow();
-    this.whole = [panelCard(device), bluetoothCard(device), wifiCard(device), factsCard()];
+    // Who came with the password of Bluetooth may use the device, but not change it.
+    this.whole = device.limited ? [factsCard()] : [panelCard(device), bluetoothCard(device), wifiCard(device), factsCard()];
+    const settings = device.limited ? [] : [rename, reboot, reset, ...(connection.hub ? [forget] : [])];
     const pins = of(KIND.gpio, pinRow);
     this.head = h("div", {}, this.name, this.sub);
     this.root = h("div.device", {},
-      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, rename, reboot, reset, ...(connection.hub ? [forget] : []))),
+      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, ...settings)),
+      ...(device.limited ? [h("p.muted", {}, "Hasło Bluetooth pozwala tylko sterować. Ustawienia zmienia telefon zalogowany PIN-em.")] : []),
       ...(connection.hub ? [this.links.root] : []),
       h("div.pair", {}, ...of(KIND.sensor, sensorCard), ...of(KIND.light, lightCard)),
       ...of(KIND.switch, switchCard),
@@ -732,7 +735,7 @@ class SetupPage {
 }
 
 /** The page is built again only when the device describes itself differently. */
-const shape = (d) => d.entities.map((e) => `${e.id}:${e.kind}:${e.flags}`).join();
+const shape = (d) => [d.limited, ...d.entities.map((e) => `${e.id}:${e.kind}:${e.flags}`)].join();
 
 let page = null;
 let selected = null;

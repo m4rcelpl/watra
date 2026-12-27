@@ -61,16 +61,17 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 | `LOGIN_REFUSED` | Złe hasło i liczba sekund do następnej próby |
 | `PHONE_HELLO` | Handshake jak u huba, ze skrótem klucza telefonu i prologiem `watra2/h` |
 
-- Sterownik pamięta do 7 telefonów. Następny wypiera najstarszy razem z jego sesją. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił.
-- Logowanie jest ważne tylko z hasłem, z którym się zaczęło. Rozpoczęte przed zmianą hasła, przed parowaniem albo przed końcem pierwszej konfiguracji przepada.
+- Sterownik pamięta do 7 telefonów z PIN-em i do 7 z hasłem Bluetooth. Następny wypiera najstarszy razem z jego sesją. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił, a zmiana hasła Bluetooth wszystkie, które się nim zalogowały. Usunięty telefon nie dokończy też zmiany sieci, którą zaczął.
+- Zmiana PIN-u lub hasła Bluetooth, parowanie i koniec pierwszej konfiguracji unieważniają wszystkie rozpoczęte logowania.
 - Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Pięć jest bez kary, potem przerwa rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu.
-- Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu. Samo hasło Bluetooth nie otwiera panelu w sieci ani w internecie, do tego potrzebny jest PIN.
+- Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu. Samo hasło Bluetooth pozwala tylko oglądać stan i sterować, i tylko przez Bluetooth. Telefon z PIN-em ma pełne prawa na każdym łączu.
 - Nowe hasło idzie do sterownika w zaszyfrowanej sesji, bo to on odrzuca zbyt proste. Trzyma potem tylko weryfikatory, nie same hasła. PIN-u o 6 znakach nie obroni to przed kimś, kto odczyta flash.
 
 ### Sesja telefonu
 
 - Zamiast znacznika czasu, bo zegary telefonów się różnią: powtórzone `HELLO` nie staje się sesją, numery żądań w sesji muszą rosnąć, a sesja bez ruchu wygasa po 10 s, licząc od handshake'u. Przy każdym pakiecie sterownik sprawdza też, czy nadal zna klucz tego telefonu. Polecenie przytrzymane przez napastnika jest potem bezużyteczne.
-- Telefon może wszystko poza tym, co odcięłoby właściciela: nie usunie sieci ani PIN-u i nie włączy usypiania.
+- Sesja działa tylko tam, gdzie się zaczęła: w domu, z internetu albo przez Bluetooth.
+- Telefon z PIN-em może wszystko poza tym, co odcięłoby właściciela: nie usunie sieci ani PIN-u i nie włączy usypiania.
 - Odrzucony pakiet dostaje `403` bez wyjaśnienia. Milczenie nic by nie dało, bo HTTP i tak zdradza, że sterownik istnieje.
 - Otwarty panel przedłuża czuwanie sterownika w trybie oszczędzania.
 
