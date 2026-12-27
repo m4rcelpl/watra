@@ -1,13 +1,13 @@
-use crate::http::{Content, Response, parse};
+use crate::http::{Content, Keep, Response, parse, route};
 use alloc::{string::String, vec::Vec};
 
 /// What the device does with a request: the path it serves, the packet, or the status.
 fn outcome(input: &str) -> Option<(String, usize, bool)> {
     let r = parse(input.as_bytes(), false)?;
     let what = match r.content {
-        Content::File(f) => Response::file(f).head(true).split("\r\n").nth(1).unwrap().into(),
+        Content::File(f, k) => Response::file(f, k).head(true).split("\r\n").nth(1).unwrap().into(),
         Content::Packet(p) => String::from_utf8(p.to_vec()).unwrap(),
-        Content::Known => "known".into(),
+        Content::Known(..) => "known".into(),
         Content::Elsewhere => "elsewhere".into(),
         Content::Refused(s) => s.into(),
     };
@@ -31,11 +31,12 @@ fn reads_requests_also_in_pieces() {
 
 #[test]
 fn a_browser_keeps_the_page_until_it_changes() {
-    let head = Response::file(match parse(b"GET /app.js HTTP/1.1\r\n\r\n", false).unwrap().content {
-        Content::File(f) => f,
+    let head = match parse(b"GET /app.js HTTP/1.1\r\n\r\n", false).unwrap().content {
+        Content::File(f, keep) => Response::file(f, keep),
         _ => panic!("the page has this file"),
-    })
+    }
     .head(true);
+    assert!(head.contains("no-cache"));
     let version = head.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap();
     // Cloudflare marks a version as weak when it changes the packing.
     for known in [version.into(), ["W/", version].concat()] {
@@ -43,8 +44,32 @@ fn a_browser_keeps_the_page_until_it_changes() {
     }
     let other = "GET /app.js HTTP/1.1\r\nIf-None-Match: \"0\"\r\n\r\n";
     assert_eq!(status(other), "Content-Type: text/javascript; charset=utf-8");
-    assert!(!Response::known().head(true).contains("Length") && head.contains("gzip"));
+    let Content::Known(f, Keep::Ask) = route("GET", "/", version, &[]) else { panic!("the browser has it already") };
+    assert!(!Response::known(f, Keep::Ask).head(true).contains("Length") && head.contains("gzip"));
     assert!(Response::packet(Some([1].into())).head(true).contains("no-store"));
+}
+
+#[test]
+fn versions_never_mix() {
+    let page = |path: &str| match route("GET", path, "", &[]) {
+        Content::File(f, keep) => Response::file(f, keep).head(true),
+        _ => String::from("refused"),
+    };
+    let html = page("/");
+    let version = html.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap().trim_matches('"');
+    let now = page(&["/app.js?v=", version].concat());
+    assert!(now.contains("immutable") && now.contains("public"));
+    // Also when the browser asks again, or the copy would be worth less afterwards.
+    let etag = ["\"", version, "\""].concat();
+    let again = route("GET", &["/app.js?v=", version].concat(), &etag, &[]);
+    let Content::Known(f, Keep::Forever) = again else { panic!("the browser has it already") };
+    let head = Response::known(f, Keep::Forever).head(true);
+    assert!(head.contains("immutable") && head.contains("Type: text/javascript"), "{head}");
+    assert_eq!(page("/app.js?v=0123456789abcdef"), "refused");
+    assert_eq!(page("/app.js?v="), "refused");
+    for path in ["/", "/przycisk", "/offline.js", "/przycisk?from=home"] {
+        assert!(page(path).contains("private, no-cache"), "{path}");
+    }
 }
 
 #[test]

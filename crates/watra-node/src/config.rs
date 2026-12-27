@@ -4,6 +4,8 @@ use alloc::{string::String, vec, vec::Vec};
 use watra_proto::codec::{Reader, Writer};
 use watra_proto::crypto::{Key, Rejected, sha256};
 
+use crate::controls::{Control, Share};
+
 const VERSION: u8 = 1;
 const MAGIC: [u8; 4] = *b"WTRA";
 pub const SECTOR: usize = 4096;
@@ -47,6 +49,10 @@ pub struct Config {
     pub pin: Option<Key>,
     /// Lets phones in over Bluetooth. Without it only the hub may use Bluetooth.
     pub bluetooth: Option<Key>,
+    pub controls: Vec<Control>,
+    /// Number of the control that was added last.
+    pub last_control: u8,
+    pub shares: Vec<Share>,
 }
 
 /// As many as fit into one field of the settings.
@@ -66,11 +72,14 @@ impl Config {
             tunnel: None,
             pin: None,
             bluetooth: None,
+            controls: Vec::new(),
+            last_control: 0,
+            shares: Vec::new(),
         }
     }
 
     fn encode(&self) -> Result<Vec<u8>, Rejected> {
-        let mut buf = vec![0; 1000];
+        let mut buf = vec![0; SECTOR - HEADER];
         let mut w = Writer::new(&mut buf);
         w.u8(VERSION).raw(&self.secret);
         w.bytes(self.hub.as_ref().map_or(&[], |k| &k[..])).bytes(self.name.as_bytes());
@@ -89,6 +98,10 @@ impl Config {
             w.bytes(password.as_ref().map_or(&[], |k| &k[..]));
         }
         w.bytes(&self.phones.concat()).bytes(&self.bluetooth_phones.concat());
+        w.u8(self.last_control).u8(self.controls.len() as u8);
+        self.controls.iter().for_each(|c| c.write(&mut w));
+        w.u8(self.shares.len() as u8);
+        self.shares.iter().for_each(|s| s.write(&mut w));
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -118,7 +131,25 @@ impl Config {
         let (pin, bluetooth) = (password(), password());
         let mut keys = || r.bytes().map(|k| k.as_chunks().0.to_vec()).unwrap_or_default();
         let (phones, bluetooth_phones) = (keys(), keys());
-        Ok(Self { secret, hub, name, wifi, power_save, phones, bluetooth_phones, tunnel, pin, bluetooth })
+        // Those from before the controls end here.
+        let last_control = r.u8().unwrap_or(0);
+        let controls = (0..r.u8().unwrap_or(0)).map(|_| Control::read(&mut r)).collect::<Result<_, _>>()?;
+        let shares = (0..r.u8().unwrap_or(0)).map(|_| Share::read(&mut r)).collect::<Result<_, _>>()?;
+        Ok(Self {
+            secret,
+            hub,
+            name,
+            wifi,
+            power_save,
+            phones,
+            bluetooth_phones,
+            tunnel,
+            pin,
+            bluetooth,
+            controls,
+            last_control,
+            shares,
+        })
     }
 }
 
@@ -154,7 +185,7 @@ impl<F: Flash> Store<F> {
     }
 
     fn load(&mut self, sector: usize) -> Option<(u32, Config)> {
-        let mut buf = vec![0; 1024];
+        let mut buf = vec![0; SECTOR];
         self.flash.read(sector, &mut buf);
         let mut r = Reader(&buf);
         if r.array().ok()? != MAGIC {
@@ -167,9 +198,10 @@ impl<F: Flash> Store<F> {
         (sum == checksum(seq, body)).then(|| Config::decode(body).ok().map(|c| (seq, c)))?
     }
 
-    /// `wipe` also erases the old copy, so that secrets do not stay in flash.
-    pub fn save(&mut self, config: &Config, wipe: bool) {
-        let Ok(body) = config.encode() else { return };
+    /// `wipe` also erases the old copy, so that secrets do not stay in flash. Returns false when the
+    /// new one cannot be read back, and then the old one stays.
+    pub fn save(&mut self, config: &Config, wipe: bool) -> bool {
+        let Ok(body) = config.encode() else { return false };
         let old = self.current;
         self.current ^= 1;
         self.seq += 1;
@@ -181,9 +213,15 @@ impl<F: Flash> Store<F> {
         buf[18..18 + body.len()].copy_from_slice(&body);
         self.flash.erase(self.current);
         self.flash.write(self.current, &buf);
-        if wipe {
+        let saved = self.load(self.current).is_some_and(|(seq, c)| seq == self.seq && c == *config);
+        if !saved {
+            // Perhaps only the reading went wrong. Then the next start would take what we say failed.
+            self.flash.erase(self.current);
+            self.current = old;
+        } else if wipe {
             self.flash.erase(old);
         }
+        saved
     }
 }
 
@@ -195,6 +233,7 @@ fn checksum(seq: u32, body: &[u8]) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::{CONTROLS, SHARES};
 
     #[derive(Clone)]
     pub struct Ram(pub Vec<Vec<u8>>);
@@ -211,11 +250,41 @@ mod tests {
         }
     }
 
+    /// Writes nothing any more when the second part is true, and reads nothing with the third.
+    struct Worn(Ram, bool, bool);
+    impl Flash for Worn {
+        fn read(&mut self, s: usize, buf: &mut [u8]) {
+            self.0.read(s, buf);
+            if self.2 {
+                buf.fill(0);
+            }
+        }
+        fn erase(&mut self, s: usize) {
+            self.0.erase(s);
+        }
+        fn write(&mut self, s: usize, data: &[u8]) {
+            if !self.1 {
+                self.0.write(s, data);
+            }
+        }
+    }
+
     #[test]
     fn reads_settings_of_older_firmware() {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
-        for _ in ["bluetooth_phones", "phones", "bluetooth", "pin", "tunnel", "old phones", "power_save"] {
+        for _ in [
+            "shares",
+            "controls",
+            "last_control",
+            "bluetooth_phones",
+            "phones",
+            "bluetooth",
+            "pin",
+            "tunnel",
+            "old phones",
+            "power_save",
+        ] {
             body.pop();
             assert!(Config::decode(&body).unwrap() == old);
         }
@@ -241,11 +310,30 @@ mod tests {
             pin: Some([3; 32]),
             bluetooth: Some([4; 32]),
             tunnel: Some(Tunnel { domain: text(100), account: text(64), secret: vec![1; 64], id: [2; 16] }),
+            controls: (0..CONTROLS as u8)
+                .map(|id| Control { id, pin: id, inverted: true, pulse_ms: 500, name: text(crate::NAME) })
+                .collect(),
+            shares: (0..SHARES as u8).map(|n| Share { key: [n; 32], control: 0, name: text(crate::NAME) }).collect(),
             ..Config::new([7; 32])
         };
         let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));
-        store.save(&c, false);
+        assert!(store.save(&c, false));
         assert!(Store::open(store.flash).1.unwrap() == c);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_settings() {
+        let (mut store, _) = Store::open(Worn(Ram(vec![vec![0xff; SECTOR]; 2]), false, false));
+        let mut c = Config::new([7; 32]);
+        assert!(store.save(&c, true));
+        store.flash.1 = true;
+        c.name = "new".into();
+        assert!(!store.save(&c, true) && !store.save(&c, true));
+        // Written, but not to be read for a moment: a restart must not bring it to life.
+        (store.flash.1, store.flash.2) = (false, true);
+        assert!(!store.save(&c, false));
+        store.flash.2 = false;
+        assert!(Store::open(store.flash).1.unwrap() == Config::new([7; 32]));
     }
 
     #[test]

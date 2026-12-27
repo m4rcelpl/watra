@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod config;
+pub mod controls;
 pub mod history;
 mod web;
 
@@ -78,8 +79,8 @@ pub trait Platform {
     fn random(&mut self) -> Key;
     fn mac(&self) -> [u8; 6];
     fn send(&mut self, link: Link, packet: &[u8]);
-    /// `wipe` asks to destroy the previous copy as well.
-    fn save(&mut self, config: &Config, wipe: bool);
+    /// `wipe` asks to destroy the previous copy as well. Returns false when that did not work.
+    fn save(&mut self, config: &Config, wipe: bool) -> bool;
     fn reboot(&mut self);
     /// Turns everything off. The device starts again after this time.
     fn sleep(&mut self, seconds: u32);
@@ -98,6 +99,20 @@ pub trait Platform {
     fn wifi_scan(&mut self);
     /// The result of a finished scan, once.
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>>;
+}
+
+/// How the device is doing, for the light on the board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Health {
+    /// Waits for the first setup.
+    Setup,
+    /// Starts, or looks for the network.
+    Busy,
+    Ok,
+    /// Works at home, but the way from the internet does not.
+    Partial,
+    /// Nobody can reach it over the network that it was given, or in any way at all.
+    Failed,
 }
 
 /// Settings that wait until their network has proven to work.
@@ -128,17 +143,32 @@ struct LinkState {
     last_rx: u64,
 }
 
+/// What an entity says now.
+#[derive(PartialEq)]
+struct Value {
+    id: u8,
+    kind: u8,
+    value: i32,
+}
+
 pub struct Node<P> {
     pub platform: P,
     config: Config,
     keys: Keypair,
     links: [LinkState; 3],
     phones: web::Phones,
+    /// Controls whose relay is on now, and when that ends.
+    pulses: Vec<(u8, u64)>,
+    /// Where our clock starts, another place every time. So a press from before a restart never looks
+    /// like a new one, however short it was.
+    clock: u32,
+    /// Grows when the device would describe itself differently. Starts anywhere, for the same reason.
+    revision: u8,
     /// Highest request executed, and the latest answers for repeated requests.
     newest_request: u64,
     answers: VecDeque<(u64, Vec<u8>)>,
     seq: u32,
-    last_state: Vec<i32>,
+    last_state: Vec<Value>,
     next_state_at: u64,
     last_net: Option<Net>,
     trial: Option<Trial>,
@@ -159,14 +189,18 @@ pub struct Node<P> {
 }
 
 impl<P: Platform> Node<P> {
-    pub fn new(platform: P, config: Config) -> Self {
-        Self {
+    pub fn new(mut platform: P, config: Config) -> Self {
+        let [a, b, c, d, revision, ..] = platform.random();
+        let mut node = Self {
             awake_until: platform.now_ms() + SEARCH_MS,
             platform,
             keys: Keypair::from_secret(config.secret),
             config,
             links: Default::default(),
             phones: Default::default(),
+            pulses: Vec::new(),
+            clock: u32::from_le_bytes([a, b, c, d]),
+            revision,
             newest_request: 0,
             answers: VecDeque::new(),
             seq: 0,
@@ -182,7 +216,14 @@ impl<P: Platform> Node<P> {
             erased: false,
             contacted: false,
             sleep_at: None,
-        }
+        };
+        node.rest();
+        node
+    }
+
+    /// The clock that others see, in milliseconds.
+    pub(crate) fn clock(&self) -> u32 {
+        self.clock.wrapping_add(self.platform.now_ms() as u32)
     }
 
     pub fn is_paired(&self) -> bool {
@@ -197,6 +238,30 @@ impl<P: Platform> Node<P> {
     /// Whether the device should make a network of its own, for the first setup.
     pub fn wants_setup_network(&self) -> bool {
         self.is_new() || self.platform.now_ms() < self.setup_until
+    }
+
+    pub fn health(&self) -> Health {
+        if self.trial.is_some() {
+            return Health::Busy;
+        }
+        if self.is_new() {
+            return Health::Setup;
+        }
+        let net = self.platform.net();
+        let tunnel = self.config.tunnel.is_some() && self.has_panel();
+        match net.state {
+            NetState::Online if !tunnel || net.tunnel == TunnelState::Online => Health::Ok,
+            NetState::Online if net.tunnel_detail.is_empty() => Health::Busy,
+            NetState::Online => Health::Partial,
+            NetState::Connecting => Health::Busy,
+            NetState::Failed => Health::Failed,
+            // Without a network there is still the hub on the cable, and Bluetooth.
+            NetState::Off if self.config.bluetooth.is_some() || Link::ALL.iter().any(|l| self.is_live(*l)) => {
+                Health::Ok
+            }
+            NetState::Off if self.platform.now_ms() < SEARCH_MS => Health::Busy,
+            NetState::Off => Health::Failed,
+        }
     }
 
     pub fn id(&self) -> [u8; 4] {
@@ -245,8 +310,8 @@ impl<P: Platform> Node<P> {
                 // Nothing of a hub that was here before: the new one counts its requests from one.
                 (self.links, self.leave_at) = (Default::default(), None);
                 (self.newest_request, self.answers) = (0, VecDeque::new());
-                self.config.hub = Some(key);
-                self.platform.save(&self.config, false);
+                // If this fails, the answer below says that there is no hub.
+                self.adopt(Config { hub: Some(key), ..self.config.clone() }, false);
             }
             (packet::FACTORY_RESET, packet::RESET_MAGIC) => {
                 self.reset();
@@ -258,28 +323,46 @@ impl<P: Platform> Node<P> {
         self.platform.send(Link::Usb, &info.encode());
     }
 
+    /// Takes over new settings, but only when they will survive a restart. Otherwise something that
+    /// looks revoked would come back, or a relay would start the wrong way round. With `wipe` the old
+    /// secrets are gone from the flash too.
+    fn adopt(&mut self, config: Config, wipe: bool) -> Status {
+        if !self.platform.save(&config, wipe) {
+            return Status::Failed;
+        }
+        if config.controls != self.config.controls || config.name != self.config.name {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.config = config;
+        Status::Ok
+    }
+
     /// Erases every setting and takes a new identity, so old sessions and keys are worthless.
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self) -> Status {
         if self.erased {
-            return;
+            return Status::Ok;
+        }
+        let config = Config::new(self.platform.random());
+        if !self.platform.save(&config, true) {
+            return Status::Failed;
         }
         self.erased = true;
         self.trial = None;
-        let config = Config::new(self.platform.random());
-        self.platform.save(&config, true);
         self.reboot_at = Some(self.platform.now_ms() + GOODBYE_MS);
+        Status::Ok
     }
 
     /// Forgets the hub. Without a PIN nobody could use the device any more, so then it starts anew.
-    fn leave(&mut self) {
+    fn leave(&mut self) -> Status {
         if self.config.pin.is_none() {
             return self.reset();
         }
-        self.config.hub = None;
         // Saving power means to sleep until the hub comes.
-        self.config.power_save = false;
-        self.platform.save(&self.config, true);
-        self.leave_at = Some(self.platform.now_ms() + GOODBYE_MS);
+        let status = self.adopt(Config { hub: None, power_save: false, ..self.config.clone() }, true);
+        if status == Status::Ok {
+            self.leave_at = Some(self.platform.now_ms() + GOODBYE_MS);
+        }
+        status
     }
 
     fn try_wifi(
@@ -324,17 +407,22 @@ impl<P: Platform> Node<P> {
         let net = self.platform.net();
         if net.state == NetState::Online {
             let Some(t) = self.trial.take() else { return };
-            self.config.wifi = Some(t.wifi);
+            let ssid = t.wifi.ssid.clone();
+            let mut config = Config { wifi: Some(t.wifi), ..self.config.clone() };
+            let first = t.setup.is_some();
             if let Some(s) = t.setup {
-                self.config.name = s.name;
-                (self.config.pin, self.config.bluetooth) = (Some(s.pin), s.bluetooth);
+                (config.name, config.pin, config.bluetooth) = (s.name, Some(s.pin), s.bluetooth);
+            }
+            if self.adopt(config, true) != Status::Ok {
+                self.failed = (ssid, "NotSaved".into());
+                self.platform.wifi_apply(self.config.wifi.as_ref());
+            } else if first {
                 // Its key was made on an open network, at an address that any other device can have.
                 // So it only sees how this ends, and logs in with the PIN at home.
                 self.phones.guests.retain(|k| Some(*k) == t.phone);
                 self.phones.stop_logins();
                 self.setup_until = now + SETUP_LINGER_MS;
             }
-            self.platform.save(&self.config, true);
         } else if age >= TRIAL_MS || (net.state == NetState::Failed && age >= TRIAL_MIN_MS) {
             let Some(t) = self.trial.take() else { return };
             // Connected, but nobody there gave us an address.
@@ -426,7 +514,7 @@ impl<P: Platform> Node<P> {
             }
             self.newest_request = id;
             self.stay_awake(op);
-            self.execute(op, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
+            self.execute(op, None, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
         });
         self.seal(link, &out);
         if !stale {
@@ -446,17 +534,33 @@ impl<P: Platform> Node<P> {
     }
 
     fn read(&mut self, entity: u8) -> i32 {
-        if entity == msg::POWER_SAVE { self.config.power_save as i32 } else { self.platform.read(entity) }
+        if entity == msg::POWER_SAVE {
+            return self.config.power_save as i32;
+        }
+        self.read_control(entity).unwrap_or_else(|| self.platform.read(entity))
     }
 
-    /// `phone` is the key of the phone that asks, or None for the hub.
-    fn execute(&mut self, op: u8, phone: Option<Key>, args: &mut Reader, out: &mut Writer) -> Result<Status, Rejected> {
+    /// `phone` is the key of the phone that asks, or None for the hub. `only` hides every entity but
+    /// one.
+    fn execute(
+        &mut self,
+        op: u8,
+        phone: Option<Key>,
+        only: Option<u8>,
+        args: &mut Reader,
+        out: &mut Writer,
+    ) -> Result<Status, Rejected> {
         let Some(op) = Op::from_u8(op) else { return Ok(Status::Unsupported) };
         match op {
             Op::Info => {
-                let info =
-                    Info { name: &self.config.name, model: P::MODEL, firmware: P::FIRMWARE, mac: self.platform.mac() };
-                msg::encode_info(out, &info, self.platform.entities());
+                let info = Info {
+                    name: &self.config.name,
+                    model: P::MODEL,
+                    firmware: P::FIRMWARE,
+                    mac: self.platform.mac(),
+                    revision: self.revision,
+                };
+                msg::encode_info(out, &info, &self.entities(only));
             }
             Op::Refresh => {
                 self.last_state.clear();
@@ -469,11 +573,20 @@ impl<P: Platform> Node<P> {
                     if !matches!(value, 0 | 1) {
                         return Err(Rejected);
                     }
-                    self.config.power_save = value == 1;
-                    self.platform.save(&self.config, false);
-                    return Ok(Status::Ok);
+                    return Ok(self.adopt(Config { power_save: value == 1, ..self.config.clone() }, false));
                 }
-                return Ok(self.platform.write(entity, value));
+                if self.drives(entity) {
+                    return Err(Rejected);
+                }
+                // Held back on the way, by somebody or by a bad network, or sent before a restart. The
+                // people at the gate do not expect it any more.
+                let in_time = |args: &mut Reader, now: u32| {
+                    args.u32().is_ok_and(|until| until.wrapping_sub(now) <= msg::PRESS_MS)
+                };
+                if self.read_control(entity).is_some() && !in_time(args, self.clock()) {
+                    return Ok(Status::Stale);
+                }
+                return Ok(self.write_control(entity, value).unwrap_or_else(|| self.platform.write(entity, value)));
             }
             Op::Identify => self.platform.identify(),
             Op::Rename => {
@@ -481,8 +594,7 @@ impl<P: Platform> Node<P> {
                 if name.len() > NAME {
                     return Err(Rejected);
                 }
-                self.config.name = name.into();
-                self.platform.save(&self.config, false);
+                return Ok(self.adopt(Config { name: name.into(), ..self.config.clone() }, false));
             }
             Op::WifiScan => {
                 self.scan = None;
@@ -493,29 +605,32 @@ impl<P: Platform> Node<P> {
                 self.try_wifi(ssid, password, phone, None)?;
             }
             Op::WifiClear => {
+                if self.adopt(Config { wifi: None, ..self.config.clone() }, true) != Status::Ok {
+                    return Ok(Status::Failed);
+                }
                 self.trial = None;
-                self.config.wifi = None;
-                self.platform.save(&self.config, true);
                 self.platform.wifi_apply(None);
             }
             Op::Reboot => self.reboot_at = Some(self.platform.now_ms() + GOODBYE_MS),
-            Op::Unpair => self.leave(),
-            Op::Reset => self.reset(),
+            Op::Unpair => return Ok(self.leave()),
+            Op::Reset => return Ok(self.reset()),
             Op::Pin => {
-                self.config.pin = password(args.str()?)?;
+                let mut config = self.config.clone();
+                config.pin = password(args.str()?)?;
                 // Whoever knew the old one is out at once, and the keys are gone from flash.
-                self.config.phones.retain(|k| Some(*k) == phone);
-                self.config.bluetooth_phones.clear();
+                config.phones.retain(|k| Some(*k) == phone);
+                config.bluetooth_phones.clear();
                 self.phones.stop_logins();
-                self.platform.save(&self.config, true);
                 self.last_net = None;
+                return Ok(self.adopt(config, true));
             }
             Op::Bluetooth => {
-                self.config.bluetooth = password(args.str()?)?;
-                self.config.bluetooth_phones.clear();
+                let mut config = self.config.clone();
+                config.bluetooth = password(args.str()?)?;
+                config.bluetooth_phones.clear();
                 self.phones.stop_logins();
-                self.platform.save(&self.config, true);
                 self.last_net = None;
+                return Ok(self.adopt(config, true));
             }
             // Only for the first phone. A hub sets everything one by one.
             Op::Setup if phone.is_none() || !self.is_new() => return Ok(Status::Unsupported),
@@ -532,8 +647,10 @@ impl<P: Platform> Node<P> {
                 }
             }
             Op::Tunnel => {
-                self.config.tunnel = if args.0.is_empty() { None } else { Some(checked(Tunnel::read(args)?)?) };
-                self.platform.save(&self.config, true);
+                let tunnel = if args.0.is_empty() { None } else { Some(checked(Tunnel::read(args)?)?) };
+                if self.adopt(Config { tunnel, ..self.config.clone() }, true) != Status::Ok {
+                    return Ok(Status::Failed);
+                }
                 self.platform.tunnel_apply(self.config.tunnel.as_ref());
                 self.last_net = None;
             }
@@ -545,12 +662,12 @@ impl<P: Platform> Node<P> {
                 return Ok(self.platform.history(cursor, out));
             }
             Op::State => {
-                let entities = self.platform.entities();
-                out.u8(entities.len() as u8);
-                for e in entities {
-                    out.u8(e.id).i32(self.read(e.id));
-                }
+                let values = self.values(only);
+                self.encode_state(&values, out);
             }
+            Op::Control => return self.edit_control(args, out),
+            Op::Share => return self.edit_share(args),
+            Op::Controls => self.encode_controls(out),
         }
         Ok(Status::Ok)
     }
@@ -558,7 +675,9 @@ impl<P: Platform> Node<P> {
     /// Pushes changes. Call often.
     pub fn poll(&mut self) {
         let now = self.platform.now_ms();
+        self.end_pulses(now);
         if self.reboot_at.is_some_and(|at| now >= at) {
+            self.rest();
             self.platform.reboot();
             return;
         }
@@ -581,6 +700,7 @@ impl<P: Platform> Node<P> {
         }
         if let Some(at) = self.sleep_at {
             if now >= at {
+                self.rest();
                 self.platform.sleep(SLEEP_SECONDS);
             } else if now >= self.next_state_at {
                 self.next_state_at = now + FAREWELL_STEP_MS;
@@ -616,12 +736,11 @@ impl<P: Platform> Node<P> {
 
     /// Controls and inputs are pushed at once, sensors every second.
     fn push_state(&mut self, now: u64) {
-        let entities = self.platform.entities();
-        let values: Vec<i32> = entities.iter().map(|e| self.read(e.id)).collect();
+        let values = self.values(None);
         let changed = self.last_state.len() != values.len()
-            || entities.iter().zip(values.iter().zip(&self.last_state)).any(|(e, (new, old))| {
-                let analog = e.kind == Kind::Gpio as u8 && msg::gpio::unpack(*new).0 == msg::gpio::ANALOG;
-                new != old && e.kind != Kind::Sensor as u8 && !analog
+            || values.iter().zip(&self.last_state).any(|(new, old)| {
+                let analog = new.kind == Kind::Gpio as u8 && msg::gpio::unpack(new.value).0 == msg::gpio::ANALOG;
+                new != old && new.kind != Kind::Sensor as u8 && !analog
             });
         if !changed && now < self.next_state_at {
             return;
@@ -629,13 +748,29 @@ impl<P: Platform> Node<P> {
         self.next_state_at = now + 1000;
         self.seq += 1;
         let seq = self.seq;
+        let mut body = vec![0; MAX_PLAIN];
+        let mut w = Writer::new(&mut body);
+        self.encode_state(&values, w.u8(msg::STATE).u32(seq));
+        let len = w.finish().unwrap_or(0);
         self.push(|w| {
-            w.u8(msg::STATE).u32(seq).u8(entities.len() as u8);
-            for (e, v) in entities.iter().zip(&values) {
-                w.u8(e.id).i32(*v);
-            }
+            w.raw(&body[..len]);
         });
         self.last_state = values;
+    }
+
+    fn values(&mut self, only: Option<u8>) -> Vec<Value> {
+        let mut values: Vec<_> =
+            self.entities(only).iter().map(|e| Value { id: e.id, kind: e.kind, value: 0 }).collect();
+        values.iter_mut().for_each(|v| v.value = self.read(v.id));
+        values
+    }
+
+    fn encode_state(&self, values: &[Value], w: &mut Writer) {
+        w.u8(values.len() as u8);
+        for v in values {
+            w.u8(v.id).i32(v.value);
+        }
+        w.u32(self.clock()).u8(self.revision);
     }
 
     /// Sends a message on every live link: losing one of them loses nothing.

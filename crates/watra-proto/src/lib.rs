@@ -28,7 +28,7 @@ pub const MAX_PACKET: usize = 1200;
 /// Largest plaintext message.
 pub const MAX_PLAIN: usize = MAX_PACKET - session::OVERHEAD;
 /// Binds the handshake of a phone that talks to the device without a hub.
-pub const PHONE_PROLOGUE: [u8; 8] = *b"watra2/h";
+pub const PHONE_PROLOGUE: [u8; 8] = *b"watra3/h";
 /// UDP port the device listens on.
 pub const UDP_PORT: u16 = 40404;
 

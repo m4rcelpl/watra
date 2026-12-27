@@ -26,7 +26,7 @@ use esp_hal::{
 use platform::Esp;
 use watra_net::Endpoint;
 use watra_node::{
-    Node, Place,
+    Health, Node, Place,
     config::{Config, Store},
 };
 use watra_proto::Link;
@@ -107,6 +107,7 @@ fn main() -> ! {
         store.save(&config, true);
         (config, Ok(radio))
     };
+    watra_node::controls::at_rest(&config, |pin, value| board.write(pin, value));
     let public = watra_proto::noise::Keypair::from_secret(config.secret).public;
     let mut log = log::Log::open(rtc, &mut store.flash, u32::from_be_bytes(watra_proto::crypto::device_id(&public)));
     board.poll(platform::now_ms());
@@ -115,6 +116,9 @@ fn main() -> ! {
         board.dark();
         log.continue_sleep(&mut power);
     }
+    // Not earlier, so that the short wakes stay dark.
+    board.health = Some(Health::Busy);
+    board.poll(platform::now_ms());
     let (mut wifi, trng) = radio.unwrap_or_else(start_radio);
     wifi.apply(config.wifi.as_ref());
     wifi.apply_tunnel(config.tunnel.as_ref());
@@ -134,6 +138,7 @@ fn main() -> ! {
 
     let thread = esp_rtos::CurrentThreadHandle::get();
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
+    let mut next_health = 0;
     loop {
         node.platform.log.rtc.rwdt.feed();
         let now = platform::now_ms();
@@ -141,6 +146,10 @@ fn main() -> ! {
         let hosting = node.wants_setup_network();
         // A device that nobody uses over Bluetooth stays silent there.
         let bluetooth = node.uses_bluetooth();
+        if now >= next_health {
+            next_health = now + 100;
+            node.platform.board.health = Some(node.health());
+        }
         let esp = &mut node.platform;
         esp.wifi.host(hosting, &name);
         esp.usb.poll(&mut |p| packets.push((From::Usb, p.to_vec())));

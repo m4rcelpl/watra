@@ -57,8 +57,8 @@ pub fn poll(tcp: &mut Tcp, portal: bool) -> Vec<Packet> {
             continue;
         };
         match content {
-            Content::File(f) => send(c, Response::file(f), keep),
-            Content::Known => send(c, Response::known(), keep),
+            Content::File(f, k) => send(c, Response::file(f, k), keep),
+            Content::Known(f, k) => send(c, Response::known(f, k), keep),
             Content::Elsewhere => send(c, Response::elsewhere(), keep),
             Content::Refused(status) => send(c, Response::refusal(status), keep),
             Content::Packet(data) => {

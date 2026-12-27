@@ -13,7 +13,7 @@ pub const RESP: u8 = 2;
 /// `[PING][hub time u32]`, answered with `[PONG][same time]`.
 pub const PING: u8 = 3;
 pub const PONG: u8 = 4;
-/// `[STATE][seq u32][count u8]([entity u8][value i32])*`, pushed on every live link.
+/// `[STATE][seq u32]` and then the same as the answer to [`Op::State`], pushed on every live link.
 pub const STATE: u8 = 5;
 /// `[SCAN][count u8]([rssi i8][secured u8][ssid])*`
 pub const SCAN: u8 = 6;
@@ -30,7 +30,8 @@ pub enum Op {
     Info = 1,
     /// Asks for a STATE and a NET push.
     Refresh = 2,
-    /// `[entity u8][value i32]`
+    /// `[entity u8][value i32][until u32]`. The last one is on the clock that comes with the state, at
+    /// most [`PRESS_MS`] ahead: a control does nothing after that, or without it.
     Set = 3,
     Identify = 4,
     /// `[name]`
@@ -44,7 +45,9 @@ pub enum Op {
     Reboot = 9,
     /// Forgets the hub. A device that has a PIN keeps working alone, any other one starts anew.
     Unpair = 10,
-    /// Answers with `[count u8]([entity u8][value i32])*`, for a phone that gets no pushes.
+    /// Answers with `[count u8]([entity u8][value i32])*[clock u32][revision u8]`, for a phone that
+    /// gets no pushes. The clock counts milliseconds. Another revision than in [`Info`] means that the
+    /// device describes itself differently now.
     State = 12,
     /// `[domain][account][secret][tunnel id 16]`: also serves the web panel through Cloudflare
     /// Tunnel. Without arguments it stops and forgets the secret.
@@ -61,6 +64,15 @@ pub enum Op {
     /// Erases every setting and restarts.
     Reset = 18,
     History = 19,
+    /// `[entity or 0 u8][pin u8][1 if inverted u8][pulse in ms u16][name]`: gives a pin a name and
+    /// a button, or changes that. Answers with the entity. `[entity]` alone removes it.
+    Control = 20,
+    /// `[public key 32][entity u8][name]`: lets one more person use one control and nothing else.
+    /// `[device_id of the key 4]` alone ends that.
+    Share = 21,
+    /// Answers with `[count u8]([entity][pin][inverted][pulse u16][name])*`, and then with
+    /// `[count u8]([device_id of the key 4][entity][name])*`.
+    Controls = 22,
 }
 
 /// Whether this may protect a device: not short, and not the first thing that everybody tries.
@@ -76,7 +88,7 @@ impl Op {
         use Op::*;
         [
             Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
-            Bluetooth, Net, Setup, Reset, History,
+            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls,
         ]
         .into_iter()
         .find(|op| *op as u8 == v)
@@ -105,6 +117,8 @@ pub enum Kind {
     Gpio = 3,
     /// 0 or 1.
     Switch = 4,
+    /// [`PRESS`] starts it, and it ends by itself. The value is 1 meanwhile.
+    Button = 5,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +135,18 @@ pub enum Unit {
 pub const DIAGNOSTIC: u8 = 1;
 /// The pin can measure voltage.
 pub const ANALOG: u8 = 2;
+/// The chip reads this pin when it starts, so a relay must not hold it.
+pub const START: u8 = 4;
+/// The pin belongs to a control, so nobody can set it directly.
+pub const USED: u8 = 8;
+
+/// The value that presses a button. Not 1, which switches a switch on: a page may not know yet that
+/// the owner has made one out of the other.
+pub const PRESS: i32 = 2;
+
+/// A command for a control is worthless after this long. Longer than a slow phone network needs, and
+/// short enough that nobody has left the gate yet.
+pub const PRESS_MS: u32 = 6_000;
 
 /// Entity of the power saving switch, the same on every board: the hub may keep a change of it
 /// for a sleeping device.
@@ -181,6 +207,8 @@ pub struct Info<'a> {
     pub model: &'a str,
     pub firmware: &'a str,
     pub mac: [u8; 6],
+    /// Changes with everything above and with the entities.
+    pub revision: u8,
 }
 
 pub fn encode_info(w: &mut Writer, info: &Info, entities: &[Entity]) {
@@ -189,14 +217,17 @@ pub fn encode_info(w: &mut Writer, info: &Info, entities: &[Entity]) {
     for e in entities {
         w.u8(e.id).u8(e.kind).u8(e.unit).u8(e.flags).bytes(e.name.as_bytes());
     }
+    w.u8(info.revision);
 }
 
 pub fn decode_info<'a>(data: &'a [u8], mut entity: impl FnMut(Entity<'a>)) -> Result<Info<'a>, Rejected> {
     let mut r = Reader(data);
-    let info = Info { name: r.str()?, model: r.str()?, firmware: r.str()?, mac: r.array()? };
+    let mut info = Info { name: r.str()?, model: r.str()?, firmware: r.str()?, mac: r.array()?, revision: 0 };
     for _ in 0..r.u8()? {
         entity(Entity { id: r.u8()?, kind: r.u8()?, unit: r.u8()?, flags: r.u8()?, name: r.str()? });
     }
+    // Older firmware ends here.
+    info.revision = r.u8().unwrap_or(0);
     Ok(info)
 }
 
@@ -210,12 +241,14 @@ mod tests {
         let e = [Entity { id: 1, kind: 2, unit: 3, flags: 4, name: "GPIO4" }];
         let mut buf = [0; 128];
         let mut w = Writer::new(&mut buf);
-        encode_info(&mut w, &Info { name: "n", model: "m", firmware: "f", mac: [1; 6] }, &e);
+        encode_info(&mut w, &Info { name: "n", model: "m", firmware: "f", mac: [1; 6], revision: 9 }, &e);
         let n = w.finish().unwrap();
         let mut got = Vec::new();
-        assert_eq!(decode_info(&buf[..n], |x| got.push(x)).unwrap().name, "n");
+        let info = decode_info(&buf[..n], |x| got.push(x)).unwrap();
+        assert_eq!((info.name, info.revision), ("n", 9));
         assert_eq!(got, e);
-        for i in 0..n {
+        assert_eq!(decode_info(&buf[..n - 1], |_| ()).unwrap().revision, 0);
+        for i in 0..n - 1 {
             assert!(decode_info(&buf[..i], |_| ()).is_err());
         }
     }

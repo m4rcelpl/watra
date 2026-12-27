@@ -40,8 +40,8 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
             continue;
         };
         let response = match content {
-            Content::File(f) => Response::file(f),
-            Content::Known => Response::known(),
+            Content::File(f, keep) => Response::file(f, keep),
+            Content::Known(f, keep) => Response::known(f, keep),
             Content::Elsewhere => Response::elsewhere(),
             Content::Refused(status) => Response::refusal(status),
             Content::Packet(p) => {

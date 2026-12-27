@@ -54,8 +54,8 @@ impl Platform for Esp {
         }
     }
 
-    fn save(&mut self, config: &Config, wipe: bool) {
-        self.store.save(config, wipe);
+    fn save(&mut self, config: &Config, wipe: bool) -> bool {
+        self.store.save(config, wipe)
     }
 
     fn reboot(&mut self) {

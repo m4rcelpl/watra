@@ -68,6 +68,16 @@ pub extern "C" fn prove() -> usize {
     })
 }
 
+/// `[secret 32]` to the public key, for a link that the owner gives away.
+#[unsafe(no_mangle)]
+pub extern "C" fn public() -> usize {
+    run(|p| {
+        let key = public_key(&Reader(&p.buf).array()?);
+        p.buf[..32].copy_from_slice(&key);
+        Ok(32)
+    })
+}
+
 /// The proof of the device to its key.
 #[unsafe(no_mangle)]
 pub extern "C" fn finish() -> usize {
@@ -95,7 +105,7 @@ pub extern "C" fn hello() -> usize {
     })
 }
 
-/// The answer of the device. From now on the session works.
+/// The answer of the device, to its clock. From now on the session works.
 #[unsafe(no_mangle)]
 pub extern "C" fn answer(len: usize) -> usize {
     run(|p| {
@@ -103,11 +113,14 @@ pub extern "C" fn answer(len: usize) -> usize {
         let [packet::ANSWER, a, b, c, d, rest @ ..] = p.buf.get_mut(..len).ok_or(Rejected)? else {
             return Err(Rejected);
         };
-        if u32::from_le_bytes([*a, *b, *c, *d]) != id || rest.len() != noise::OVERHEAD {
+        if u32::from_le_bytes([*a, *b, *c, *d]) != id || rest.len() != noise::OVERHEAD + 4 {
             return Err(Rejected);
         }
-        p.session = Some(Session::new(id, state.finish(rest)?.0));
-        Ok(1)
+        let (keys, clock) = state.finish(rest)?;
+        p.session = Some(Session::new(id, keys));
+        let clock: [u8; 4] = clock.try_into().map_err(|_| Rejected)?;
+        p.buf[..4].copy_from_slice(&clock);
+        Ok(4)
     })
 }
 

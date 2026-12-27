@@ -32,7 +32,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `crates/watra-proto` | Protokół wspólny dla sterownika i huba |
 | `crates/watra-node` | Logika sterownika bez sprzętu: parowanie, sesje, żądania, ustawienia |
 | `crates/watra-net` | Stos IPv4 dla sterownika |
-| `crates/watra-panel` | Panel WWW, który sterownik podaje sam: HTTP i pliki strony |
+| `crates/watra-panel` | Panel WWW, który sterownik podaje sam: HTTP, pliki strony i strona jednego przycisku dla kogoś z linkiem |
 | `crates/watra-tunnel` | Klient Cloudflare Tunnel: TLS 1.3, HTTP/2 i rejestracja, bez gniazd |
 | `crates/watra-ble` | Host BLE dla sterownika |
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
@@ -60,7 +60,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 - Klucze, hasła i `~/.watra` nie trafiają do repo, logów ani komunikatów błędów.
 - Parowanie z hubem działa tylko przez kabel USB. Ustawienia zmienia hub albo telefon zalogowany PIN-em, zawsze w zaszyfrowanej sesji.
 - Logowanie nigdy nie wysyła PIN-u ani hasła Bluetooth, tylko dowód (SPAKE2), a sterownik zapisuje sam weryfikator. Nowy PIN i nowe hasło idą wyłącznie w zaszyfrowanej sesji, bo to sterownik odrzuca zbyt proste. Każda droga logowania ma limit prób.
-- Panel w sieci i w internecie wymaga PIN-u. Hasło Bluetooth pozwala tylko sterować i tylko przez Bluetooth. Zmiana hasła, parowanie i reset od razu unieważniają rozpoczęte logowania i cudzą konfigurację.
+- Panel w sieci i w internecie wymaga PIN-u. Link od właściciela otwiera bez PIN-u tylko jeden przycisk i nic więcej, a lista jego praw w `web.rs` jest zamknięta: nowe żądanie nigdy nie trafia do niej samo. Hasło Bluetooth pozwala tylko sterować i tylko przez Bluetooth. Zmiana hasła, parowanie i reset od razu unieważniają rozpoczęte logowania i cudzą konfigurację.
 - Nową sieć zapisujemy dopiero wtedy, gdy działa.
 - Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi. Wyjątkiem są pytanie `ASK` i odmowa logowania, bo człowiek musi wiedzieć, co zrobić.
 - Hub nasłuchuje tylko na `127.0.0.1`, dopóki nie ma TLS.

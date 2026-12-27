@@ -64,6 +64,24 @@ Tunel działa tylko wtedy, gdy ustawiono PIN. Jedno połączenie zamiast czterec
 
 Mierzone przy połączonym Bluetooth, który dzieli radio z Wi-Fi. Bez niego pobieranie jest kilka razy szybsze.
 
+### Czas otwierania
+
+Najdłużej trwało nie szyfrowanie, tylko kolejka: strona, potem jej pliki, potem kilka pytań do sterownika, jedno po drugim. Teraz:
+
+- Pliki mają w adresie numer wersji i trzyma je telefon. Następne otwarcie nie pobiera ich wcale.
+- Przeglądarka wie o wszystkich plikach od razu, więc pobiera je naraz.
+- Od otwarcia do gotowości są dwie wymiany ze sterownikiem: handshake i stan. Naciśnięcie na stronie przycisku czeka tylko na handshake.
+- Panel dopytuje o ustawienia i historię dopiero potem.
+
+Mierzone 2026-12-27 na symulatorze za prawdziwym tunelem Cloudflare, mediana z trzech prób. Płytka jest wolniejsza od komputera, więc na niej liczby są większe.
+
+| Co | Przedtem | Teraz |
+|---|---|---|
+| Panel, pierwszy raz | 994 ms | 685 ms |
+| Panel, następny raz | 969 ms | 403 ms |
+| Strona przycisku, następny raz | nie było | 309 ms |
+| Otwarcie i naciśnięcie z potwierdzeniem | nie było | 339 ms |
+
 ## Bezpieczeństwo
 
 - **Certyfikat serwera sprawdzamy zawsze**, zanim wyślemy sekret tunelu: podpis zapisanego w firmwarze CA, nazwę `*.cftunnel.com` i podpis handshake'u. Bez zgodności zamykamy połączenie.

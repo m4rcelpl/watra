@@ -12,8 +12,10 @@ const fn file(path: &'static str, kind: &'static str, data: &'static [u8]) -> Fi
     File { path, kind, data }
 }
 
-/// Changes with every file, in quotes as HTTP wants it.
+/// Changes with every file. The files mention each other as `/app.js?v=<version>`.
 const VERSION: &str = env!("PANEL_VERSION");
+/// In quotes, as HTTP wants it.
+const TAG: &str = concat!("\"", env!("PANEL_VERSION"), "\"");
 
 macro_rules! packed {
     ($name:literal) => {
@@ -21,22 +23,40 @@ macro_rules! packed {
     };
 }
 
+const HTML: &str = "text/html; charset=utf-8";
+const SCRIPT: &str = "text/javascript; charset=utf-8";
+
 /// Packed with gzip, which every browser understands. The look is shared with the front end of the hub, only the connection is different.
-static FILES: [File; 8] = [
-    file("/", "text/html; charset=utf-8", packed!("index.html")),
+static FILES: [File; 13] = [
+    file("/", HTML, packed!("index.html")),
+    // One button for one person, opened with a link from the owner.
+    file("/przycisk", HTML, packed!("button.html")),
     file("/style.css", "text/css; charset=utf-8", packed!("style.css")),
-    file("/app.js", "text/javascript; charset=utf-8", packed!("app.js")),
-    file("/chart.js", "text/javascript; charset=utf-8", packed!("chart.js")),
-    file("/connection.js", "text/javascript; charset=utf-8", packed!("connection.js")),
-    file("/offline.js", "text/javascript; charset=utf-8", packed!("offline.js")),
-    file("/protocol.wasm", "application/wasm", packed!("watra_browser.wasm")),
+    file("/app.js", SCRIPT, packed!("app.js")),
+    file("/chart.js", SCRIPT, packed!("chart.js")),
+    file("/qr.js", SCRIPT, packed!("qr.js")),
+    file("/connection.js", SCRIPT, packed!("connection.js")),
+    file("/protocol.js", SCRIPT, packed!("protocol.js")),
+    file("/button.js", SCRIPT, packed!("button.js")),
+    file("/offline.js", SCRIPT, packed!("offline.js")),
+    file("/protocol.bin", "application/octet-stream", packed!("protocol.bin")),
     file("/icon.svg", "image/svg+xml", packed!("icon.svg")),
+    file("/icon.png", "image/png", packed!("icon.png")),
 ];
 
+/// How long a browser may use a copy.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Keep {
+    /// It must ask every time whether the copy is still good.
+    Ask,
+    /// The address contains the version, so this never changes.
+    Forever,
+}
+
 pub enum Content<'a> {
-    File(&'static File),
+    File(&'static File, Keep),
     /// The browser has this file already.
-    Known,
+    Known(&'static File, Keep),
     /// The body of `POST /packet`.
     Packet(&'a [u8]),
     /// On the network of the device itself every other page leads to the panel.
@@ -99,13 +119,19 @@ pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
 /// What a request asks for, no matter how it came here. `known` are the versions that the browser
 /// has, from `If-None-Match`.
 pub fn route<'a>(method: &str, target: &str, known: &str, body: &'a [u8]) -> Content<'a> {
-    let path = target.split('?').next().unwrap_or_default();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let keep = match query.split('&').find_map(|q| q.strip_prefix("v=")) {
+        None => Keep::Ask,
+        Some(VERSION) => Keep::Forever,
+        // A page from before an update. The rest of it must not come from after that.
+        Some(_) => return Content::Refused("404 Not Found"),
+    };
     match (method, path) {
         ("POST", "/packet") => Content::Packet(body),
         ("GET", _) => match FILES.iter().find(|f| f.path == path) {
             None => Content::Refused("404 Not Found"),
-            Some(_) if known.contains(VERSION) => Content::Known,
-            Some(f) => Content::File(f),
+            Some(f) if known.contains(TAG) => Content::Known(f, keep),
+            Some(f) => Content::File(f, keep),
         },
         _ => Content::Refused("405 Method Not Allowed"),
     }
@@ -132,19 +158,19 @@ pub struct Response {
     pub status: &'static str,
     kind: &'static str,
     /// A file of the page, or the news that it is still the same.
-    page: bool,
+    page: Option<Keep>,
     elsewhere: bool,
     pub body: Cow<'static, [u8]>,
 }
 
 impl Response {
-    pub fn file(f: &'static File) -> Self {
-        Self { status: "200 OK", kind: f.kind, page: true, elsewhere: false, body: f.data.into() }
+    pub fn file(f: &'static File, keep: Keep) -> Self {
+        Self { status: "200 OK", kind: f.kind, page: Some(keep), elsewhere: false, body: f.data.into() }
     }
 
-    pub fn known() -> Self {
-        let body = Cow::Borrowed(&[][..]);
-        Self { status: "304 Not Modified", kind: "text/plain", page: true, elsewhere: false, body }
+    /// With the same headers as the file, because a browser takes them over into its copy.
+    pub fn known(f: &'static File, keep: Keep) -> Self {
+        Self { status: "304 Not Modified", body: Cow::Borrowed(&[]), ..Self::file(f, keep) }
     }
 
     /// Leads to the page. A phone that looks for the internet takes this as "you have to log in first".
@@ -153,7 +179,7 @@ impl Response {
     }
 
     pub fn refusal(status: &'static str) -> Self {
-        Self { status, kind: "text/plain", page: false, elsewhere: false, body: status.as_bytes().into() }
+        Self { status, kind: "text/plain", page: None, elsewhere: false, body: status.as_bytes().into() }
     }
 
     /// A refused packet gets no reason, like on every other link.
@@ -162,7 +188,7 @@ impl Response {
             Some(a) => Self {
                 status: "200 OK",
                 kind: "application/octet-stream",
-                page: false,
+                page: None,
                 elsewhere: false,
                 body: a.into(),
             },
@@ -172,11 +198,14 @@ impl Response {
 
     /// Without those that only matter for one connection.
     pub fn headers(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        // A browser may keep the page, but must ask every time whether it is still the same.
-        let page = [("Cache-Control", "private, no-cache"), ("ETag", VERSION), ("Content-Encoding", "gzip")];
-        let answer = [("Cache-Control", "no-store")];
-        let (page, answer) = if self.page { (&page[..], &[][..]) } else { (&[][..], &answer[..]) };
-        let kept: Vec<_> = page.iter().chain(answer).copied().collect();
+        let cache = match self.page {
+            None => "no-store",
+            Some(Keep::Ask) => "private, no-cache",
+            // Also in the copies of Cloudflare, close to the phone. The page is no secret.
+            Some(Keep::Forever) => "public, max-age=31536000, immutable",
+        };
+        let page = self.page.map(|_| [("ETag", TAG), ("Content-Encoding", "gzip")]);
+        let kept = page.into_iter().flatten().chain([("Cache-Control", cache)]);
         let elsewhere = self.elsewhere.then_some(("Location", PAGE));
         [("Content-Type", self.kind)].into_iter().chain(elsewhere).chain(kept).chain(RULES)
     }

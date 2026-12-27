@@ -1,9 +1,9 @@
-// QR code, ISO 18004, in one size: version 6, level L, up to 134 bytes. Enough for a link.
+// QR code, ISO 18004, in one size: version 9, level L, up to 230 bytes. Enough for a link with a key.
 
-const SIZE = 41;
+const SIZE = 53;
 const BLOCKS = 2;
-const DATA = 68;
-const CHECK = 18;
+const DATA = 116;
+const CHECK = 30;
 
 // Arithmetic in GF(256) for the error correction.
 const EXP = new Uint8Array(510);
@@ -53,8 +53,13 @@ export function qr(text) {
         if (m[y + dy]?.[x + dx] !== undefined) m[y + dy][x + dx] = dark(Math.max(Math.abs(dx), Math.abs(dy)));
   };
   for (const [x, y] of [[3, 3], [SIZE - 4, 3], [3, SIZE - 4]]) square(x, y, 4, (d) => d !== 2 && d !== 4);
-  square(34, 34, 2, (d) => d !== 1);
   for (let i = 8; i < SIZE - 8; i++) m[6][i] = m[i][6] = i % 2 === 0;
+  for (const [x, y] of [[26, 6], [6, 26], [26, 26], [46, 26], [26, 46], [46, 46]]) square(x, y, 2, (d) => d !== 1);
+  // The version, with its own error correction, twice.
+  for (let i = 0; i < 18; i++) {
+    const [a, b] = [Math.floor(i / 3), SIZE - 11 + (i % 3)];
+    m[a][b] = m[b][a] = ((0x09a99 >> i) & 1) === 1;
+  }
 
   // Level L with mask 0, which is (x + y) % 2, and its own error correction.
   const format = 0b111011111000100;

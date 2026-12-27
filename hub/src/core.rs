@@ -152,6 +152,10 @@ struct Device {
     entities: Vec<EntityInfo>,
     values: HashMap<u8, i32>,
     seq: u32,
+    /// What the clock of the device said, and when we learned that.
+    clock: Option<(u32, Instant)>,
+    /// Of the description that we have.
+    revision: u8,
     history: HashMap<u8, VecDeque<(u64, i32)>>,
     net: Option<Network>,
     scan: Option<Json>,
@@ -203,6 +207,19 @@ fn tunnel_args(domain: &str, token: &str) -> Option<Vec<u8>> {
     let len = w.finish().ok()?;
     args.truncate(len);
     Some(args)
+}
+
+fn controls(r: &mut Reader) -> Result<Json, Rejected> {
+    let (mut controls, mut links) = (Vec::new(), Vec::new());
+    for _ in 0..r.u8()? {
+        let (id, pin, inverted) = (r.u8()?, r.u8()?, r.u8()? != 0);
+        let pulse = i32::from(u16::from_le_bytes(r.array()?));
+        controls.push(map! { "id": id, "pin": pin, "inverted": inverted, "pulse": pulse, "name": r.str()? });
+    }
+    for _ in 0..r.u8()? {
+        links.push(map! { "id": hex(&r.array::<4>()?), "control": r.u8()?, "name": r.str()? });
+    }
+    Ok(map! { "controls": controls, "links": links })
 }
 
 fn unbase64(text: &str) -> Option<Vec<u8>> {
@@ -390,6 +407,12 @@ impl Hub {
             if d.queue.len() > 16 {
                 return Err("busy".into());
             }
+            let mut args = args;
+            if let (Op::Set, Some((clock, at))) = (op, d.clock) {
+                // A command that got stuck here or on the way must not surprise anybody later.
+                let until = at.elapsed().as_millis() as u32 + msg::PRESS_MS - 500;
+                args.extend(clock.wrapping_add(until).to_le_bytes());
+            }
             let (tx, rx) = channel();
             d.queue.push_back(Request { op, args, reply: Some(tx) });
             inner.tick();
@@ -425,6 +448,24 @@ impl Hub {
     pub fn tunnel(&self, device: &str, domain: &str, token: &str) -> Result<(), String> {
         let args = if token.is_empty() { Vec::new() } else { tunnel_args(domain, token).ok_or("wrong_token")? };
         self.request(device, Op::Tunnel, args).map(|_| ())
+    }
+
+    /// The buttons of a device and the links to them.
+    pub fn controls(&self, device: &str) -> Result<Json, String> {
+        let data = self.request(device, Op::Controls, Vec::new())?;
+        controls(&mut Reader(&data)).map_err(|_| "failed".into())
+    }
+
+    /// Lets one more person use one control. Returns what the link has to carry: a new secret, which
+    /// is kept nowhere else, and the key of the device.
+    pub fn share(&self, device: &str, control: u8, name: &str) -> Result<Vec<u8>, String> {
+        let theirs = self.lock().device(device).ok_or("unknown_device")?.saved.public;
+        let secret = random();
+        let mut args = Keypair::from_secret(secret).public.to_vec();
+        args.extend([control, u8::try_from(name.len()).map_err(|_| "bad_request")?]);
+        args.extend(name.as_bytes());
+        self.request(device, Op::Share, args)?;
+        Ok([secret, theirs].concat())
     }
 
     pub fn clear_scan(&self, device: &str) {
@@ -735,6 +776,8 @@ impl Device {
             entities: Vec::new(),
             values: HashMap::new(),
             seq: 0,
+            clock: None,
+            revision: 0,
             history: HashMap::new(),
             net: None,
             scan: None,
@@ -841,7 +884,7 @@ impl Device {
         (l.since, l.last_rx, l.last_ping, l.failures) = (now, now, None, 0);
         // Perhaps the device restarted, with other firmware and settings, and numbers its
         // reports from the start. Other links may still look alive, so they prove nothing.
-        self.seq = 0;
+        (self.seq, self.clock) = (0, None);
         self.wakes = None;
         if let Some(value) = self.power_save {
             let args = [&[msg::POWER_SAVE][..], &value.to_le_bytes()].concat();
@@ -952,6 +995,14 @@ impl Device {
                     let (id, value) = (r.u8()?, r.i32()?);
                     self.values.insert(id, value);
                 }
+                // Older firmware ends here.
+                if let (Ok(clock), Ok(revision)) = (r.u32(), r.u8()) {
+                    self.clock = Some((clock, Instant::now()));
+                    let asked = self.queue.iter().chain(self.in_flight.iter().map(|f| &f.request));
+                    if revision != self.revision && !{ asked }.any(|r| r.op == Op::Info) {
+                        self.enqueue(Op::Info);
+                    }
+                }
                 self.remember();
             }
             msg::SCAN => {
@@ -995,7 +1046,8 @@ impl Device {
                 self.links = Default::default();
                 for e in &self.entities {
                     // Without power in the chip nothing is driven.
-                    if e.kind == Kind::Light as u8 || e.kind == Kind::Gpio as u8 {
+                    let switch = e.kind == Kind::Switch as u8 && e.id != msg::POWER_SAVE;
+                    if switch || [Kind::Light, Kind::Gpio, Kind::Button].iter().any(|k| e.kind == *k as u8) {
                         self.values.insert(e.id, 0);
                     }
                 }
@@ -1011,6 +1063,7 @@ impl Device {
             entities.push(EntityInfo { id: e.id, kind: e.kind, unit: e.unit, flags: e.flags, name: e.name.into() });
         })?;
         self.saved.name = info.name.into();
+        self.revision = info.revision;
         self.model = info.model.into();
         self.firmware = info.firmware.into();
         self.mac = info.mac.map(|b| format!("{b:02X}")).join(":");

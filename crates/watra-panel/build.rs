@@ -29,25 +29,48 @@ fn main() {
     if !status.is_ok_and(|s| s.success()) {
         println!("cargo::error=firmware/browser does not build. Is the target there? rustup target add {TARGET}");
     }
-    // Every change of any file gives another number, and browsers keep the files until then.
-    let mut version = DefaultHasher::new();
     let wasm = format!("{out}/{TARGET}/release/watra_browser.wasm");
-    for source in [
-        "web/index.html",
-        "web/connection.js",
-        "web/offline.js",
-        "../../web/style.css",
-        "../../web/app.js",
-        "../../web/chart.js",
-        "../../web/icon.svg",
-        &wasm,
+    let mut files = Vec::new();
+    for (name, source) in [
+        ("index.html", "web/index.html"),
+        ("button.html", "web/button.html"),
+        ("offline.js", "web/offline.js"),
+        ("connection.js", "web/connection.js"),
+        ("protocol.js", "web/protocol.js"),
+        ("button.js", "web/button.js"),
+        ("icon.png", "web/icon.png"),
+        ("style.css", "../../web/style.css"),
+        ("app.js", "../../web/app.js"),
+        ("chart.js", "../../web/chart.js"),
+        ("qr.js", "../../web/qr.js"),
+        ("icon.svg", "../../web/icon.svg"),
+        // Cloudflare keeps copies of files with this ending, but not of `.wasm`.
+        ("protocol.bin", &wasm),
     ] {
         println!("cargo::rerun-if-changed={source}");
-        fs::read(source).expect("the file is there").hash(&mut version);
-        let packed = Command::new("gzip").args(["-9", "-n", "-c", source]).output().expect("gzip is installed");
-        assert!(packed.status.success(), "gzip failed");
-        let name = Path::new(source).file_name().expect("it is a file").to_string_lossy();
-        fs::write(format!("{out}/{name}.gz"), packed.stdout).expect("the output directory is writable");
+        files.push((name, fs::read(source).expect("the file is there")));
     }
-    println!("cargo::rustc-env=PANEL_VERSION=\"{:016x}\"", version.finish());
+    // Every change of any file gives another number. The files mention each other with it, so a
+    // browser may keep them forever, and never mixes two versions.
+    let mut version = DefaultHasher::new();
+    files.hash(&mut version);
+    let version = format!("{:016x}", version.finish());
+    println!("cargo::rustc-env=PANEL_VERSION={version}");
+    let names: Vec<_> = files.iter().map(|f| f.0).filter(|n| !n.ends_with(".html") && *n != "offline.js").collect();
+    for (name, mut data) in files {
+        if name.ends_with(".html") || name.ends_with(".js") {
+            let mut text = String::from_utf8(data).expect("the page is text");
+            for n in &names {
+                for start in ["\"/", "\"./"] {
+                    text = text.replace(&format!("{start}{n}\""), &format!("{start}{n}?v={version}\""));
+                }
+            }
+            data = text.into_bytes();
+        }
+        let path = format!("{out}/{name}");
+        fs::write(&path, data).expect("the output directory is writable");
+        let packed = Command::new("gzip").args(["-9", "-n", "-c", &path]).output().expect("gzip is installed");
+        assert!(packed.status.success(), "gzip failed");
+        fs::write(format!("{path}.gz"), packed.stdout).expect("the output directory is writable");
+    }
 }

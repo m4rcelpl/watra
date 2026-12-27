@@ -2,10 +2,20 @@ use super::*;
 use core::cell::Cell;
 use watra_proto::{PHONE_PROLOGUE, noise::Initiator};
 
-const ENTITIES: [Entity; 3] = [
+const PIN_A: u8 = 100;
+const PIN_B: u8 = 101;
+const PIN_START: u8 = 102;
+const fn pin(id: u8, flags: u8) -> Entity<'static> {
+    Entity { id, kind: Kind::Gpio as u8, unit: 0, flags, name: "g" }
+}
+
+const ENTITIES: [Entity; 6] = [
     Entity { id: 1, kind: Kind::Sensor as u8, unit: 0, flags: 0, name: "t" },
     Entity { id: 2, kind: Kind::Light as u8, unit: 0, flags: 0, name: "l" },
     Entity { id: msg::POWER_SAVE, kind: Kind::Switch as u8, unit: 0, flags: 0, name: "p" },
+    pin(PIN_A, 0),
+    pin(PIN_B, 0),
+    pin(PIN_START, msg::START),
 ];
 
 fn network(state: NetState, detail: &str) -> Net {
@@ -26,6 +36,9 @@ struct Fake {
     sent: Vec<(Link, Vec<u8>)>,
     saved: Option<(Config, bool)>,
     light: i32,
+    pins: [i32; 3],
+    /// The flash does not work.
+    worn: bool,
     writes: u32,
     rebooted: bool,
     slept: u32,
@@ -49,8 +62,9 @@ impl Platform for Fake {
     fn send(&mut self, link: Link, packet: &[u8]) {
         self.sent.push((link, packet.to_vec()));
     }
-    fn save(&mut self, config: &Config, wipe: bool) {
+    fn save(&mut self, config: &Config, wipe: bool) -> bool {
         self.saved = Some((config.clone(), wipe));
+        !self.worn
     }
     fn reboot(&mut self) {
         self.rebooted = true;
@@ -62,10 +76,17 @@ impl Platform for Fake {
         &ENTITIES
     }
     fn read(&mut self, entity: u8) -> i32 {
-        if entity == 2 { self.light } else { 20 }
+        match entity {
+            2 => self.light,
+            PIN_A..=PIN_START => self.pins[(entity - PIN_A) as usize],
+            _ => 20,
+        }
     }
-    fn write(&mut self, _: u8, value: i32) -> Status {
-        self.light = value;
+    fn write(&mut self, entity: u8, value: i32) -> Status {
+        match entity {
+            PIN_A..=PIN_START => self.pins[(entity - PIN_A) as usize] = value,
+            _ => self.light = value,
+        }
         self.writes += 1;
         Status::Ok
     }
@@ -140,7 +161,7 @@ impl Rig {
         let (_, mut a) = self.node.platform.sent.pop().unwrap();
         let a = s.open(&mut a).unwrap();
         assert_eq!((a[0], &a[1..9]), (msg::RESP, &id.to_le_bytes()[..]));
-        [Status::Ok, Status::BadRequest, Status::Unsupported, Status::Stale][a[9] as usize]
+        [Status::Ok, Status::BadRequest, Status::Unsupported, Status::Stale, Status::Failed][a[9] as usize]
     }
 }
 
@@ -651,6 +672,42 @@ fn nothing_is_saved_after_a_reset() {
 }
 
 #[test]
+fn what_cannot_be_saved_does_not_happen() {
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
+    let before = r.node.config.clone();
+    r.node.platform.worn = true;
+    let tunnel = [&texts(&["a.pl", "konto", "sekret"])[..], &[7; 16]].concat();
+    let changes = [
+        (Op::Pin, texts(&["nowy-pin"])),
+        (Op::Bluetooth, texts(&["garaz-77"])),
+        (Op::Rename, texts(&["Brama"])),
+        (Op::Tunnel, tunnel),
+        (Op::Reset, vec![]),
+    ];
+    for (i, (op, args)) in changes.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 1 + i as u64, *op, args).unwrap().0, Status::Failed as u8, "{i}");
+    }
+    // The same for a network that works, and for the cable.
+    assert_eq!(web(&mut r, &mut s, 9, Op::WifiSet, &texts(&["nowa", "haslo123"])).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    r.node.platform.net = Some(network(NetState::Online, ""));
+    r.node.poll();
+    assert!(r.node.trial.is_none() && r.node.failed.1 == "NotSaved");
+    r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &[9; 32][..]].concat());
+    assert!(before == r.node.config && !r.node.erased && r.node.reboot_at.is_none());
+    // A paired one stays with its hub.
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    r.node.platform.worn = true;
+    for (i, op) in [Op::Unpair, Op::Reset, Op::WifiClear].into_iter().enumerate() {
+        assert_eq!(r.request(Link::Usb, &mut hub, 1 + i as u64, op, &[]), Status::Failed);
+    }
+    assert!(r.node.is_paired() && !r.node.erased);
+}
+
+#[test]
 fn guessing_the_pin_takes_ages() {
     let (mut r, mut owner) = alone();
     let mut thief = Phone::new(9);
@@ -686,7 +743,9 @@ fn a_phone_reads_switches_and_changes_settings() {
     let mut s = p.connect(&mut r);
     assert_eq!(web(&mut r, &mut s, 1, Op::Set, &LIGHT), Some((0, vec![])));
     let (_, state) = web(&mut r, &mut s, 2, Op::State, &[]).unwrap();
-    assert_eq!(state, [3, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
+    assert_eq!(state[..16], [6, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
+    // The clock and the revision at the end.
+    assert_eq!(state[31..], [&r.node.clock().to_le_bytes()[..], &[r.node.revision]].concat());
     assert_eq!(web(&mut r, &mut s, 3, Op::Info, &[]).unwrap().0, 0);
     assert_eq!(web(&mut r, &mut s, 4, Op::Rename, &texts(&["Brama"])).unwrap().0, 0);
     assert_eq!(r.node.platform.saved.take().unwrap().0.name, "Brama");
@@ -903,7 +962,7 @@ fn the_quietest_session_and_the_oldest_phone_go_first() {
     let (mut r, mut p) = alone();
     let mut first = p.connect(&mut r);
     assert!(web(&mut r, &mut first, 1, Op::State, &[]).is_some());
-    let mut four: Vec<Session> = (0..4)
+    let mut others: Vec<Session> = (0..8)
         .map(|_| {
             let mut s = p.connect(&mut r);
             assert!(web(&mut r, &mut s, 1, Op::State, &[]).is_some());
@@ -911,14 +970,14 @@ fn the_quietest_session_and_the_oldest_phone_go_first() {
         })
         .collect();
     assert!(web(&mut r, &mut first, 2, Op::State, &[]).is_none());
-    for s in &mut four {
+    for s in &mut others {
         assert!(web(&mut r, s, 2, Op::State, &[]).is_some());
     }
     for n in 0..config::PHONES as u8 {
-        assert!(web(&mut r, &mut four[3], 3 + u64::from(n), Op::State, &[]).is_some());
+        assert!(web(&mut r, &mut others[7], 3 + u64::from(n), Op::State, &[]).is_some());
         Phone::new(20 + n).login(&mut r, Place::Home, PIN).unwrap();
     }
-    assert!(web(&mut r, &mut four[3], 100, Op::State, &[]).is_none(), "forgotten with its session");
+    assert!(web(&mut r, &mut others[7], 100, Op::State, &[]).is_none(), "forgotten with its session");
     assert!(p.try_connect(&mut r, Place::Home).is_none());
     assert!(Phone::new(20).try_connect(&mut r, Place::Home).is_some());
 }
@@ -963,7 +1022,7 @@ fn tunnel_settings_are_checked_and_erased() {
     };
     let mut run = |args: &[u8]| {
         let mut out = [0; 16];
-        r.node.execute(Op::Tunnel as u8, None, &mut Reader(args), &mut Writer::new(&mut out))
+        r.node.execute(Op::Tunnel as u8, None, None, &mut Reader(args), &mut Writer::new(&mut out))
     };
     let good = args("gate.example.com", "0a", &[9; 32]);
     for bad in [
@@ -980,6 +1039,278 @@ fn tunnel_settings_are_checked_and_erased() {
     assert_eq!(run(&good), Ok(Status::Ok));
     assert!(r.node.config.tunnel.as_ref().is_some_and(|t| t.secret == [9; 32]));
     let mut out = [0; 16];
-    assert_eq!(r.node.execute(Op::Tunnel as u8, None, &mut Reader(&[]), &mut Writer::new(&mut out)), Ok(Status::Ok));
+    assert_eq!(
+        r.node.execute(Op::Tunnel as u8, None, None, &mut Reader(&[]), &mut Writer::new(&mut out)),
+        Ok(Status::Ok)
+    );
     assert!(r.node.config.tunnel.is_none());
+}
+
+#[test]
+fn the_light_tells_how_it_is_doing() {
+    let mut r = Rig::new();
+    assert_eq!(r.node.health(), Health::Setup);
+    r.node.config.pin = Some([3; 32]);
+    r.node.config.wifi = Some(Wifi { ssid: "home".into(), password: String::new() });
+    let mut now = |state, tunnel, detail: &str| {
+        r.node.platform.net = Some(Net { tunnel, tunnel_detail: detail.into(), ..network(state, "") });
+        r.node.health()
+    };
+    assert_eq!(now(NetState::Connecting, TunnelState::Off, ""), Health::Busy);
+    assert_eq!(now(NetState::Failed, TunnelState::Off, ""), Health::Failed);
+    assert_eq!(now(NetState::Online, TunnelState::Off, ""), Health::Ok);
+    r.node.config.tunnel = Some(Tunnel { domain: "a.b".into(), account: "c".into(), secret: vec![1; 32], id: [2; 16] });
+    let mut now = |state, tunnel, detail: &str| {
+        r.node.platform.net = Some(Net { tunnel, tunnel_detail: detail.into(), ..network(state, "") });
+        r.node.health()
+    };
+    assert_eq!(now(NetState::Online, TunnelState::Connecting, ""), Health::Busy);
+    assert_eq!(now(NetState::Online, TunnelState::Connecting, "Lost"), Health::Partial);
+    assert_eq!(now(NetState::Online, TunnelState::Online, ""), Health::Ok);
+
+    // No network at all: only the hub is left, and it gets a while to appear.
+    let mut r = Rig::paired();
+    assert_eq!(r.node.health(), Health::Busy);
+    r.tick(SEARCH_MS);
+    assert_eq!(r.node.health(), Health::Failed);
+    let mut s = r.connect(Link::Usb, 1);
+    r.request(Link::Usb, &mut s, 1, Op::Refresh, &[]);
+    assert_eq!(r.node.health(), Health::Ok);
+}
+
+/// `[entity][value][until]`, the way a page asks for it.
+fn press(r: &Rig, id: u8, value: i32) -> Vec<u8> {
+    let until = r.node.clock() + msg::PRESS_MS;
+    [&[id][..], &value.to_le_bytes(), &until.to_le_bytes()].concat()
+}
+fn control(id: u8, pin: u8, inverted: bool, pulse_ms: u16, name: &str) -> Vec<u8> {
+    [&[id, pin, inverted as u8][..], &pulse_ms.to_le_bytes(), &texts(&[name])].concat()
+}
+fn share(key: &Key, control: u8, name: &str) -> Vec<u8> {
+    [&key[..], &[control], &texts(&[name])].concat()
+}
+const OUT_LOW: i32 = msg::gpio::OUTPUT as i32;
+const OUT_HIGH: i32 = msg::gpio::OUTPUT as i32 | 1 << 8;
+
+/// A gate on the first pin with a pulse of half a second, a lamp on the second, and their owner.
+fn gate_and_lamp() -> (Rig, Phone, Session, u8, u8) {
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
+    let (_, gate) = web(&mut r, &mut s, 1, Op::Control, &control(0, PIN_A, true, 500, "Brama")).unwrap();
+    let (_, lamp) = web(&mut r, &mut s, 2, Op::Control, &control(0, PIN_B, false, 0, "Lampa")).unwrap();
+    (r, p, s, gate[0], lamp[0])
+}
+
+#[test]
+fn a_pulse_ends_on_the_device() {
+    let (mut r, _, mut s, gate, lamp) = gate_and_lamp();
+    // Off at once, and for a module that switches with a low level that means high.
+    assert_eq!(r.node.platform.pins[..2], [OUT_HIGH, OUT_LOW]);
+    let on = press(&r, gate, msg::PRESS);
+    assert_eq!(web(&mut r, &mut s, 3, Op::Set, &on).unwrap().0, 0);
+    assert_eq!((r.node.platform.pins[0], r.node.read(gate)), (OUT_LOW, 1));
+    // Pressing it again and again does not hold it.
+    r.tick(499);
+    r.node.poll();
+    let again = press(&r, gate, msg::PRESS);
+    assert_eq!(web(&mut r, &mut s, 4, Op::Set, &again).unwrap().0, 0);
+    assert_eq!(r.node.platform.pins[0], OUT_LOW);
+    r.tick(1);
+    r.node.poll();
+    assert_eq!((r.node.platform.pins[0], r.node.read(gate)), (OUT_HIGH, 0));
+    // The lamp stays as it was told.
+    let on = press(&r, lamp, 1);
+    assert_eq!(web(&mut r, &mut s, 5, Op::Set, &on).unwrap().0, 0);
+    r.tick(5_000);
+    r.node.poll();
+    assert_eq!((r.node.platform.pins[1], r.node.read(lamp)), (OUT_HIGH, 1));
+    // A page that takes a button for a switch, or a switch for a button, and a way around the control.
+    let wrong = [press(&r, gate, 1), press(&r, gate, 0), press(&r, lamp, msg::PRESS), press(&r, PIN_A, OUT_LOW)];
+    for (i, bad) in wrong.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 6 + i as u64, Op::Set, bad).unwrap().0, Status::BadRequest as u8);
+    }
+    assert_eq!(r.node.platform.pins[..2], [OUT_HIGH, OUT_HIGH]);
+    // A restart leaves nothing on, before it and after it.
+    assert_eq!(web(&mut r, &mut s, 10, Op::Reboot, &[]).unwrap().0, 0);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    assert_eq!((r.node.platform.rebooted, &r.node.platform.pins[..2]), (true, &[OUT_HIGH, OUT_LOW][..]));
+    let node = Node::new(Fake::default(), r.node.platform.saved.unwrap().0);
+    assert_eq!(node.platform.pins[..2], [OUT_HIGH, OUT_LOW]);
+}
+
+#[test]
+fn a_press_that_comes_late_does_nothing() {
+    let (mut r, _, mut s, gate, _) = gate_and_lamp();
+    let held = press(&r, gate, msg::PRESS);
+    for (i, late) in [
+        // Without a time, or with one that a phone made up.
+        held[..5].to_vec(),
+        [&held[..5], &u32::MAX.to_le_bytes()].concat(),
+        [&held[..5], &(r.node.clock() + msg::PRESS_MS + 1).to_le_bytes()].concat(),
+        [&held[..5], &(r.node.clock() - 1).to_le_bytes()].concat(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(web(&mut r, &mut s, 3 + i as u64, Op::Set, late).unwrap().0, Status::Stale as u8);
+    }
+    // Held back on the way, in a session that is still good.
+    let mut packet = web_packet(&mut s, 7, Op::Set, &held);
+    r.tick(u64::from(msg::PRESS_MS) + 1);
+    let mut a = r.node.receive_web(Place::Home, &mut packet).unwrap();
+    assert_eq!(s.open(&mut a).unwrap()[9], Status::Stale as u8);
+    // The hub repeats a request, also to a device that restarted in between, even after the same time.
+    let old = press(&r, gate, msg::PRESS);
+    let (now, config) = (r.node.platform.now.get(), r.node.config.clone());
+    let platform = Fake { rng: 50, ..Default::default() };
+    platform.now.set(now);
+    r.node = Node::new(platform, config);
+    let run = r.node.execute(Op::Set as u8, None, None, &mut Reader(&old), &mut Writer::new(&mut []));
+    assert!(run == Ok(Status::Stale) && r.node.platform.pins[0] == OUT_HIGH);
+}
+
+#[test]
+fn a_link_opens_one_control_and_nothing_else() {
+    let (mut r, _, mut s, gate, lamp) = gate_and_lamp();
+    let mut guest = Phone::new(9);
+    assert!(guest.try_connect(&mut r, Place::Internet).is_none());
+    let link = share(&guest.keys.public, gate, "Mama");
+    assert_eq!(web(&mut r, &mut s, 3, Op::Share, &link).unwrap().0, 0);
+    // Twice, to nowhere, without a name, or the key of the owner.
+    let owner = r.node.config.phones[0];
+    for (i, bad) in [
+        link.clone(),
+        share(&[8; 32], 199, "Mama"),
+        share(&[8; 32], gate, " "),
+        share(&owner, gate, "Mama"),
+        [&share(&[8; 32], gate, "Mama")[..], &[1]].concat(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(web(&mut r, &mut s, 4 + i as u64, Op::Share, bad).unwrap().0, Status::BadRequest as u8);
+    }
+
+    let mut g = guest.connect(&mut r);
+    let (_, info) = web(&mut r, &mut g, 1, Op::Info, &[]).unwrap();
+    let mut seen = Vec::new();
+    msg::decode_info(&info, |e| seen.push((e.id, e.kind, String::from(e.name)))).unwrap();
+    assert_eq!(seen, [(gate, Kind::Button as u8, "Brama".into())]);
+    let (_, state) = web(&mut r, &mut g, 2, Op::State, &[]).unwrap();
+    assert_eq!(state[..6], [1, gate, 0, 0, 0, 0]);
+    let on = press(&r, gate, msg::PRESS);
+    assert_eq!(web(&mut r, &mut g, 3, Op::Set, &on).unwrap().0, 0);
+    assert_eq!(r.node.platform.pins[0], OUT_LOW);
+    // Everything else is closed, whatever may be added later.
+    r.node.platform.saved = None;
+    let before = (r.node.platform.pins, r.node.platform.light, r.node.platform.writes);
+    let mut id = 10;
+    for op in 0..=255 {
+        if ![Op::Info as u8, Op::State as u8, Op::Set as u8].contains(&op) {
+            id += 1;
+            let mut p = web_packet(&mut g, id, Op::Info, &link);
+            // The same packet with another number of the operation.
+            let plain = [&[msg::REQ], &id.to_le_bytes()[..], &[op], &link].concat();
+            p.resize(256, 0);
+            let n = g.seal(&plain, &mut p).unwrap();
+            let mut a = r.node.receive_web(Place::Home, &mut p[..n]).unwrap();
+            assert_eq!(g.open(&mut a).unwrap()[9], Status::Unsupported as u8, "{op}");
+        }
+    }
+    for entity in 0..=255 {
+        if entity != gate {
+            id += 1;
+            let other = press(&r, entity, 1);
+            assert_eq!(web(&mut r, &mut g, id, Op::Set, &other).unwrap().0, Status::Unsupported as u8, "{entity}");
+        }
+    }
+    assert!(r.node.platform.saved.is_none() && r.node.trial.is_none() && r.node.reboot_at.is_none());
+    assert!(before == (r.node.platform.pins, r.node.platform.light, r.node.platform.writes));
+
+    // The owner ends it, and the open page of the guest is worthless at once.
+    let mut s = Phone::connect(&mut Phone { keys: Keypair::from_secret([1; 32]), last_id: 5000 }, &mut r);
+    let id = device_id(&guest.keys.public);
+    assert_eq!(web(&mut r, &mut s, 1, Op::Share, &[0; 4]).unwrap().0, Status::BadRequest as u8);
+    assert_eq!(web(&mut r, &mut s, 2, Op::Share, &id).unwrap().0, 0);
+    let on = press(&r, gate, msg::PRESS);
+    assert!(web(&mut r, &mut g, 900, Op::Set, &on).is_none());
+    assert!(guest.try_connect(&mut r, Place::Home).is_none());
+    assert!(r.node.platform.saved.as_ref().unwrap().1, "the key is gone from flash");
+
+    // A link goes with its control, and the next control never gets the old number.
+    assert_eq!(web(&mut r, &mut s, 3, Op::Share, &share(&guest.keys.public, lamp, "Mama")).unwrap().0, 0);
+    assert_eq!(web(&mut r, &mut s, 4, Op::Control, &[lamp]).unwrap().0, 0);
+    assert!(r.node.config.shares.is_empty() && r.node.platform.pins[1] == 0);
+    let (_, new) = web(&mut r, &mut s, 5, Op::Control, &control(0, PIN_B, false, 0, "Pompa")).unwrap();
+    assert!(new[0] != lamp && new[0] != gate);
+    let stale = press(&r, lamp, 1);
+    web(&mut r, &mut s, 6, Op::Set, &stale);
+    assert_eq!(r.node.platform.pins[1], OUT_LOW);
+}
+
+#[test]
+fn refuses_controls_that_make_no_sense() {
+    let (mut r, _, mut s, gate, _) = gate_and_lamp();
+    let revision = r.node.revision;
+    for (i, bad) in [
+        control(0, PIN_A, false, 0, "taken"),
+        control(0, PIN_START, false, 0, "holds the chip"),
+        control(0, 1, false, 0, "a sensor"),
+        control(0, 99, false, 0, "nothing"),
+        control(199, PIN_B, false, 0, "unknown"),
+        // Its links would lead to something else.
+        control(gate, PIN_B, false, 0, "another pin"),
+        control(gate, PIN_A, false, 99, "short"),
+        control(gate, PIN_A, false, 10_001, "long"),
+        control(gate, PIN_A, false, 500, ""),
+        control(gate, PIN_A, false, 500, &"x".repeat(NAME + 1)),
+        [&control(gate, PIN_A, false, 500, "more")[..], &[0]].concat(),
+        vec![199],
+        vec![],
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(web(&mut r, &mut s, 3 + i as u64, Op::Control, bad).unwrap().0, Status::BadRequest as u8, "{i}");
+    }
+    assert!(r.node.revision == revision && r.node.platform.pins[..2] == [OUT_HIGH, OUT_LOW]);
+    // A change keeps the number, and lets go of a running pulse.
+    let on = press(&r, gate, msg::PRESS);
+    assert_eq!(web(&mut r, &mut s, 20, Op::Set, &on).unwrap().0, 0);
+    let (status, id) = web(&mut r, &mut s, 21, Op::Control, &control(gate, PIN_A, false, 800, "Garaż")).unwrap();
+    assert_eq!((status, &id[..], r.node.platform.pins[0]), (0, &[gate][..], OUT_LOW));
+    assert!(r.node.revision != revision && r.node.pulses.is_empty());
+    // Whoever cannot write it down says so, and nothing changes until it works.
+    assert_eq!(web(&mut r, &mut s, 22, Op::Share, &share(&[8; 32], gate, "Mama")).unwrap().0, 0);
+    let before = (r.node.config.clone(), r.node.platform.pins, r.node.revision);
+    r.node.platform.worn = true;
+    let link = device_id(&[8; 32]);
+    let changes = [
+        (Op::Control, control(gate, PIN_A, true, 900, "Garaż")),
+        (Op::Control, vec![gate]),
+        (Op::Share, link.to_vec()),
+        (Op::Share, share(&[7; 32], gate, "Tata")),
+    ];
+    for (i, (op, args)) in changes.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 23 + i as u64, *op, args).unwrap().0, Status::Failed as u8, "{i}");
+    }
+    assert!(before == (r.node.config.clone(), r.node.platform.pins, r.node.revision));
+    r.node.platform.worn = false;
+    assert_eq!(web(&mut r, &mut s, 40, Op::Share, &link).unwrap().0, 0);
+    assert!(r.node.config.shares.is_empty());
+}
+
+#[test]
+fn the_most_controls_fit_into_one_answer() {
+    let (mut r, mut p) = alone();
+    let name = "x".repeat(NAME);
+    let control = |id| controls::Control { id, pin: id, inverted: false, pulse_ms: 500, name: name.clone() };
+    let share = |n| controls::Share { key: [n; 32], control: 200, name: name.clone() };
+    r.node.config.controls = (200..200 + controls::CONTROLS as u8).map(control).collect();
+    r.node.config.shares = (0..controls::SHARES as u8).map(share).collect();
+    let mut s = p.connect(&mut r);
+    for (i, op) in [Op::Controls, Op::Info, Op::State].into_iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 1 + i as u64, op, &[]).unwrap().0, 0);
+    }
 }

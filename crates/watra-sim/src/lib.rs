@@ -118,8 +118,9 @@ impl Platform for Sim {
     fn send(&mut self, link: Link, packet: &[u8]) {
         self.out.push((link, packet.to_vec()));
     }
-    fn save(&mut self, config: &Config, _: bool) {
+    fn save(&mut self, config: &Config, _: bool) -> bool {
         self.saved = Some(config.clone());
+        true
     }
     fn history(&mut self, cursor: u32, out: &mut watra_proto::codec::Writer) -> Status {
         self.sample();
