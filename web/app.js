@@ -14,6 +14,8 @@ const FLAG = { diagnostic: 1, analog: 2, start: 4, used: 8 };
 const PIN = { off: 0, input: 1, pullUp: 2, pullDown: 3, output: 4, analog: 5 };
 /** What presses a button. A switch takes 0 and 1. */
 const PRESS = 2;
+/** The same number on every board. The owner may give this name to a control too. */
+const POWER_SAVE = 7;
 /** Every control has a number from here on. */
 const CONTROLS = 200;
 
@@ -115,15 +117,23 @@ async function post(path, body = {}) {
     throw new Error(explain(e));
   }
 }
+/** Buttons that wait for an answer, and whether they can be used after it. */
+const waiting = new Map();
+function enable(button, can) {
+  if (waiting.has(button)) waiting.set(button, can);
+  else button.disabled = !can;
+}
 /** Runs an action of a button: blocks it meanwhile and shows an error. */
 async function act(button, action) {
+  waiting.set(button, true);
   button.disabled = true;
   try {
     await action();
   } catch (e) {
     toast(explain(e));
   } finally {
-    button.disabled = false;
+    button.disabled = !waiting.get(button);
+    waiting.delete(button);
   }
 }
 
@@ -239,17 +249,19 @@ function sensorCard(device, entity) {
     const seen = new IntersectionObserver(([e]) => {
       if (!e.isIntersecting) return;
       seen.disconnect();
-      wanted = true;
+      // The hub has the history itself, also of a device that sleeps.
+      if (connection.hub) load();
+      else wanted = true;
     });
     seen.observe(root);
   }
   return {
     root,
     update(e, now, online, d) {
-      if (wanted && (online || connection.hub)) load();
+      if (wanted && online) load();
       if (local && online && previous && now - previous > 90000) load();
       if (online) previous = now;
-      const saving = d.entities.some((x) => x.name === "power_save" && x.value);
+      const saving = d.entities.some((x) => x.id === POWER_SAVE && x.value);
       chart.gap = local ? 90000 : saving ? 400_000 : 30_000;
       if (e.value === null) return value.replaceChildren("–");
       value.replaceChildren(number(e.value / 100, 1), h("small", {}, "°C"));
@@ -327,16 +339,11 @@ function controlCard(device, entity) {
   const manage = device.limited ? null : managePart(device, entity);
   let on = false;
   let done = 0;
-  let usable = false;
-  press.addEventListener("click", async () => {
-    await act(press, async () => {
-      await post(`/api/devices/${device.id}/set`, { entity: entity.id, value: pulse ? PRESS : on ? 0 : 1 });
-      done = Date.now();
-      put(state, "Gotowe, sterownik potwierdził.");
-    });
-    // The connection may have ended meanwhile.
-    press.disabled = !usable;
-  });
+  press.addEventListener("click", () => act(press, async () => {
+    await post(`/api/devices/${device.id}/set`, { entity: entity.id, value: pulse ? PRESS : on ? 0 : 1 });
+    done = Date.now();
+    put(state, "Gotowe, sterownik potwierdził.");
+  }));
   return {
     root: h("section.card.control", {}, name, press, state, ...(manage ? [manage.root] : [])),
     update(e, _, online) {
@@ -346,10 +353,7 @@ function controlCard(device, entity) {
       press.classList.toggle("on", on);
       if (!pulse) press.ariaPressed = String(on);
       // A switch needs to know its state, or a tap would do the opposite of what it says.
-      const now = online && (pulse || e.value !== null);
-      // The button itself waits for the answer to a press.
-      if (now !== usable) press.disabled = !now;
-      usable = now;
+      enable(press, online && (pulse || e.value !== null));
       if (Date.now() - done > 4000) put(state, !online ? "Brak połączenia" : on ? "Włączone" : pulse ? "" : "Wyłączone");
     },
   };
@@ -445,7 +449,7 @@ function managePart(device, entity) {
     const domain = latest.devices.find((d) => d.id === device.id)?.net?.tunnel?.domain;
     body.replaceChildren(
       h("h3", {}, "Linki dla innych"),
-      ...(fromInternet ? [] : [h("p.note", {}, "Link utworzony tutaj działa tylko w domowej sieci Wi-Fi. ",
+      ...(fromInternet() ? [] : [h("p.note", {}, "Link utworzony tutaj działa tylko w domowej sieci Wi-Fi. ",
         ...(domain ? ["Żeby działał wszędzie, utwórz go w panelu pod adresem ", h("a", { href: `https://${domain}/`, target: "_blank", rel: "noreferrer" }, domain), "."]
           : ["Żeby działał wszędzie, włącz najpierw dostęp z internetu w Ustawieniach."]))]),
       h("p.muted.small", {}, "Link otwiera stronę tylko z tym przyciskiem, bez PIN-u. Każdej osobie daj osobny, wtedy cofniesz go bez kłopotu dla reszty. Zmiana PIN-u nie cofa linków."),
@@ -478,16 +482,17 @@ function managePart(device, entity) {
   return { root };
 }
 
-/** Whether this page came from the device through the internet. Only then the domain is known to lead
- *  there: a mistyped one belongs to somebody else, who could read the key out of the link. */
-const fromInternet = !connection.hub && location.protocol === "https:";
+/** Whether we talk to the device through the domain of this page. Only then the domain is known to
+ *  lead there: a mistyped or a former one may belong to somebody else, who could read the key out of
+ *  the link. Over Bluetooth the page itself comes from the phone. */
+const fromInternet = () => !connection.hub && !connection.overBluetooth() && location.protocol === "https:";
 
 /** Shows a new link. Nobody can show it again: the device knows only half of its key. */
 async function showLink(id, control, who, key) {
   const d = latest.devices.find((x) => x.id === id);
   const bytes = [...key.match(/../g).map((b) => parseInt(b, 16)), control.id, control.pulse ? 1 : 0, ...new TextEncoder().encode(control.name)];
   const secret = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-  const url = `${fromInternet ? location.origin : `http://watra-${id}.local`}/przycisk#${secret}`;
+  const url = `${fromInternet() ? location.origin : `http://watra-${id}.local`}/przycisk#${secret}`;
   const text = h("input", { readOnly: true, value: url, ariaLabel: "Link" });
   const copy = h("button", { type: "button" }, "Kopiuj link");
   copy.addEventListener("click", () => act(copy, async () => {
@@ -505,7 +510,7 @@ async function showLink(id, control, who, key) {
   const dialog = h("dialog.share", { ariaLabel: `Link: ${who}` },
     h("h2", {}, `„${control.name}” dla: ${who}`),
     h("p", {}, "Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz."),
-    ...(fromInternet ? [] : [h("p.note", {}, "Ten link działa tylko w domowej sieci Wi-Fi.")]),
+    ...(fromInternet() ? [] : [h("p.note", {}, "Ten link działa tylko w domowej sieci Wi-Fi.")]),
     ...(d.net && !d.net.web ? [h("p.note", {}, "Strona zacznie działać, gdy ustawisz PIN w Ustawieniach.")] : []),
     h("div.code"), text, h("div.row", {}, send, copy, close),
     h("p.muted.small", {}, "Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili."));
@@ -546,7 +551,7 @@ function pinRow(device, entity) {
       const m = (e.value ?? 0) & 0xff;
       const l = ((e.value ?? 0) >> 8) & 0xffff;
       if (!mode.disabled || !online) sync(mode, "value", String(m));
-      mode.disabled = level.disabled = !online;
+      for (const c of [mode, level]) enable(c, online);
       output.hidden = m !== PIN.output;
       if (m === PIN.output) sync(level, "checked", l === 1);
       put(text, m === PIN.analog ? `${number(l / 1000, 2)} V` : m === PIN.off || m === PIN.output ? "" : l ? "wysoki" : "niski");
@@ -631,7 +636,7 @@ function wifiCard(device) {
       if (!failed.hidden) put(failed, `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zmienione.`);
       // Without the hub nobody could reach a device without a network.
       forget.hidden = !connection.hub || !n || n.state === 0;
-      scan.disabled = save.disabled = forget.disabled = !d.online;
+      for (const b of [scan, save, forget]) enable(b, d.online);
       list.update(d.scan);
       if (d.scan) scan.textContent = "Szukaj ponownie";
     },
@@ -680,7 +685,7 @@ function passwordPart({ path, name, label, set, change, saved, off }) {
     update(on, online) {
       put(save, on ? change : set);
       remove.hidden = !off || !on;
-      save.disabled = remove.disabled = !online;
+      for (const b of [save, remove]) enable(b, online);
     },
   };
 }
@@ -856,7 +861,7 @@ function tunnelCard(device) {
     guide.hidden = !ready || (set && !editing);
     form.hidden = guide.hidden;
     cancel.hidden = !set;
-    save.disabled = off.disabled = change.disabled = !d.online;
+    for (const b of [save, off, change]) enable(b, d.online);
     if (running.hidden) return;
     open.href = `https://${t.domain}/`;
     open.hidden = t.state !== 2;
@@ -870,14 +875,10 @@ function tunnelCard(device) {
 /** Finds the board among others, and explains its light. */
 function lightPart(device) {
   const show = h("button", { type: "button" }, "Zaświeć diodę");
-  let online = true;
-  show.addEventListener("click", async () => {
-    await act(show, async () => {
-      await post(`/api/devices/${device.id}/identify`);
-      toast("Dioda świeci mocno na biało przez 5 sekund.");
-    });
-    show.disabled = !online;
-  });
+  show.addEventListener("click", () => act(show, async () => {
+    await post(`/api/devices/${device.id}/identify`);
+    toast("Dioda świeci mocno na biało przez 5 sekund.");
+  }));
   const legend = [
     ["good", "Zielona", "wszystko działa"],
     ["good blink", "Miga na zielono", "uruchamia się albo łączy z siecią"],
@@ -890,8 +891,7 @@ function lightPart(device) {
     root: setting("light", "Dioda na płytce", h("p", {}, "Na co dzień świeci najsłabiej, jak się da. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę."), h("div.row", {}, show),
       h("ul.legend", {}, ...legend.map(([kind, name, what]) => h("li", {}, h(`span.dot.${kind.replace(" ", ".")}`), h("span", {}, h("b", {}, name), `: ${what}`))))).root,
     update(d) {
-      if (d.online !== online) show.disabled = !d.online;
-      online = d.online;
+      enable(show, d.online);
     },
   };
 }
@@ -1016,7 +1016,7 @@ class DevicePage {
         h("p.muted.small", {}, "Tu sprawdzisz pojedyncze piny. Do codziennego użycia zrób z pinu przycisk w zakładce Sterowanie."), h("div.pins", {}, ...pins))],
       settings: [
         ...(device.limited ? [h("p.muted", {}, "Hasło Bluetooth pozwala tylko sterować. Ustawienia zmienia telefon zalogowany PIN-em.")] : []),
-        ...of((e) => e.name === "power_save", powerCard), ...this.whole.map((p) => p.root),
+        ...of((e) => e.id === POWER_SAVE, powerCard), ...this.whole.map((p) => p.root),
       ],
     };
     const tabs = h("div.tabs", { role: "tablist", ariaLabel: "Części panelu" });
@@ -1084,7 +1084,7 @@ class DevicePage {
     put(this.sub, d.online ? (connection.hub ? `${d.model}, połączony` : "") : d.wakes ? `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}` : `Niedostępny. ${seen}`);
     this.sub.hidden = !this.sub.textContent;
     this.root.classList.toggle("offline", !d.online && !d.wakes);
-    if (this.wasOnline !== d.online) for (const b of this.online) b.disabled = !d.online;
+    if (this.wasOnline !== d.online) for (const b of this.online) enable(b, d.online);
     this.wasOnline = d.online;
     if (connection.hub) this.links.update(d, state.hub);
     this.ways.update(d);
@@ -1152,7 +1152,7 @@ class SetupPage {
     this.status.hidden = !n?.trying && !n?.failed?.ssid;
     if (n?.trying) put(this.status, "Sprawdzam połączenie z siecią. Sieć sterownika może na chwilę zniknąć, zostań na tej stronie.");
     else if (n?.failed?.ssid) put(this.status, `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zapisane.`);
-    this.save.disabled = n?.trying || !d.online;
+    enable(this.save, !n?.trying && d.online);
     if (!n?.web || this.done.childElementCount) return;
     this.done.append(
       h("h2", {}, "Gotowe, sterownik jest w sieci"),

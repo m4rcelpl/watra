@@ -80,10 +80,12 @@ async function look() {
       return session.state();
     });
     if (mine !== generation) return;
-    value = state.values.get(link.id) ?? null;
     connected("good", "Połączono");
     // By itself, so that a press can go first.
     if (state.revision !== revision) await exclusive(async () => (await open(), await describe()));
+    if (mine !== generation) return;
+    // Not earlier: a tap does the opposite of the value, so the label has to change with it.
+    value = state.values.get(link.id) ?? null;
     if (!kept) {
       kept = true;
       keepPage();

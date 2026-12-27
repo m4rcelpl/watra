@@ -215,6 +215,8 @@ impl<F: Flash> Store<F> {
         self.flash.write(self.current, &buf);
         let saved = self.load(self.current).is_some_and(|(seq, c)| seq == self.seq && c == *config);
         if !saved {
+            // Perhaps only the reading went wrong. Then the next start would take what we say failed.
+            self.flash.erase(self.current);
             self.current = old;
         } else if wipe {
             self.flash.erase(old);
@@ -248,11 +250,14 @@ mod tests {
         }
     }
 
-    /// Writes nothing any more when the second part is true.
-    struct Worn(Ram, bool);
+    /// Writes nothing any more when the second part is true, and reads nothing with the third.
+    struct Worn(Ram, bool, bool);
     impl Flash for Worn {
         fn read(&mut self, s: usize, buf: &mut [u8]) {
             self.0.read(s, buf);
+            if self.2 {
+                buf.fill(0);
+            }
         }
         fn erase(&mut self, s: usize) {
             self.0.erase(s);
@@ -318,12 +323,16 @@ mod tests {
 
     #[test]
     fn a_failed_write_keeps_the_old_settings() {
-        let (mut store, _) = Store::open(Worn(Ram(vec![vec![0xff; SECTOR]; 2]), false));
+        let (mut store, _) = Store::open(Worn(Ram(vec![vec![0xff; SECTOR]; 2]), false, false));
         let mut c = Config::new([7; 32]);
         assert!(store.save(&c, true));
         store.flash.1 = true;
         c.name = "new".into();
         assert!(!store.save(&c, true) && !store.save(&c, true));
+        // Written, but not to be read for a moment: a restart must not bring it to life.
+        (store.flash.1, store.flash.2) = (false, true);
+        assert!(!store.save(&c, false));
+        store.flash.2 = false;
         assert!(Store::open(store.flash).1.unwrap() == Config::new([7; 32]));
     }
 
