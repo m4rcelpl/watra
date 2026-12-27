@@ -635,7 +635,9 @@ fn nothing_is_saved_after_a_reset() {
     assert_eq!(r.request(Link::Usb, &mut hub, 1, Op::Reset, &[]), Status::Ok);
     assert!(r.node.platform.saved.take().unwrap().0.hub.is_none());
     assert_eq!(r.request(Link::Usb, &mut hub, 2, Op::Rename, &texts(&["Brama"])), Status::Stale);
-    assert!(r.node.platform.saved.is_none());
+    r.tick(GOODBYE_MS - 1);
+    r.node.poll();
+    assert!(r.node.platform.saved.is_none() && r.node.platform.sent.is_empty(), "no news either");
 }
 
 #[test]
@@ -789,13 +791,14 @@ fn leaving_the_hub_keeps_a_device_with_a_pin() {
     r.node.platform.net = Some(network(NetState::Online, ""));
     r.node.poll();
     assert!(r.node.platform.sent.is_empty(), "news for a hub that is gone");
-    assert_eq!(r.node.platform.applied, [Some("cudza".into()), Some("stara".into())]);
-    assert!(r.node.config.wifi.as_ref().unwrap().ssid == "stara");
+    assert_eq!(r.node.platform.applied, [Some("cudza".into())], "the last answer may need it");
     assert_eq!(r.request(Link::Usb, &mut hub, 4, Op::Pin, &texts(&["cudzy-pin"])), Status::Stale);
     assert_eq!(r.request(Link::Usb, &mut hub, 3, Op::Unpair, &[]), Status::Ok, "the answer got lost");
     assert!(r.node.platform.saved.is_none());
     r.tick(GOODBYE_MS);
     r.node.poll();
+    assert_eq!(r.node.platform.applied, [Some("cudza".into()), Some("stara".into())]);
+    assert!(r.node.trial.is_none() && r.node.config.wifi.as_ref().unwrap().ssid == "stara");
     assert!(!r.node.platform.rebooted && !r.node.is_paired() && !r.node.is_new());
     // The hub is out, also with the session that it had.
     let mut ping = vec![0; 64];
@@ -809,10 +812,15 @@ fn a_new_hub_inherits_nothing_from_the_old_one() {
     let mut r = Rig::paired();
     let mut old = r.connect(Link::Usb, 100);
     assert_eq!(r.request(Link::Usb, &mut old, 900, Op::Pin, &texts(&[PIN])), Status::Ok);
-    assert_eq!(r.request(Link::Usb, &mut old, 901, Op::Unpair, &[]), Status::Ok);
+    // The first setup is not for a hub.
+    let setup = texts(&["Brama", "dom", "haslo123", "inny-pin", ""]);
+    assert_eq!(r.request(Link::Usb, &mut old, 901, Op::Setup, &setup), Status::Unsupported);
+    assert_eq!(r.request(Link::Usb, &mut old, 902, Op::WifiSet, &texts(&["cudza", "haslo123"])), Status::Ok);
+    assert_eq!(r.request(Link::Usb, &mut old, 903, Op::Unpair, &[]), Status::Ok);
     // At once, while the old one still waits for its last answers.
     r.hub = Keypair::from_secret([77; 32]);
     r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &r.hub.public[..]].concat());
+    assert!(r.node.trial.is_none());
     r.node.platform.sent.clear();
     // Its clock is behind, and it uses the number of an answer that the old one got.
     let mut new = r.connect(Link::Usb, 1);
@@ -820,7 +828,7 @@ fn a_new_hub_inherits_nothing_from_the_old_one() {
     assert!(r.node.config.name == "Brama");
     r.tick(GOODBYE_MS);
     r.node.poll();
-    assert_eq!(r.request(Link::Usb, &mut new, 902, Op::Rename, &texts(&["Furtka"])), Status::Ok);
+    assert_eq!(r.request(Link::Usb, &mut new, 901, Op::Rename, &texts(&["Furtka"])), Status::Ok);
     let mut ping = vec![0; 64];
     let n = old.seal(&[msg::PING, 0, 0, 0, 0], &mut ping).unwrap();
     assert!(!r.node.receive(Link::Usb, &mut ping[..n]));

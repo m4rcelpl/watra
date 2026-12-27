@@ -231,8 +231,9 @@ impl<P: Platform> Node<P> {
             (packet::PAIR_QUERY, []) => (),
             (packet::PAIR_SET, key) if self.config.hub.is_none() => {
                 let Ok(key) = Key::try_from(key) else { return };
-                // Whoever holds the cable is the owner, so a setup by somebody else ends here.
-                if self.trial.as_ref().is_some_and(|t| t.setup.is_some()) {
+                // Whoever holds the cable is the owner, so a setup by somebody else ends here, and
+                // whatever a hub before this one tried.
+                if self.trial.as_ref().is_some_and(|t| t.setup.is_some() || t.phone.is_none()) {
                     self.cancel_trial();
                 }
                 self.phones.guests.clear();
@@ -269,10 +270,6 @@ impl<P: Platform> Node<P> {
     fn leave(&mut self) {
         if self.config.pin.is_none() {
             return self.reset();
-        }
-        // A network that the hub was still trying goes with it.
-        if self.trial.as_ref().is_some_and(|t| t.phone.is_none()) {
-            self.cancel_trial();
         }
         self.config.hub = None;
         // Saving power means to sleep until the hub comes.
@@ -516,6 +513,8 @@ impl<P: Platform> Node<P> {
                 self.platform.save(&self.config, true);
                 self.last_net = None;
             }
+            // Only for the first phone. A hub sets everything one by one.
+            Op::Setup if phone.is_none() || !self.is_new() => return Ok(Status::Unsupported),
             Op::Setup => {
                 let (name, ssid, key) = (args.str()?, args.str()?, args.str()?);
                 let (pin, bluetooth) = (password(args.str()?)?, password(args.str()?)?);
@@ -555,8 +554,15 @@ impl<P: Platform> Node<P> {
         if self.leave_at.is_some_and(|at| now >= at) {
             self.leave_at = None;
             self.links = Default::default();
+            // A network that the hub was still trying goes with it, but only now: the last answer
+            // may need it.
+            if self.trial.as_ref().is_some_and(|t| t.phone.is_none()) {
+                self.cancel_trial();
+            }
         }
-        self.watch_trial(now);
+        if self.leave_at.is_none() {
+            self.watch_trial(now);
+        }
         let tired = self.config.power_save && self.reboot_at.is_none() && now >= self.awake_until;
         if tired && self.sleep_at.is_none() {
             self.sleep_at = Some(now + FAREWELL_MS);
@@ -577,7 +583,7 @@ impl<P: Platform> Node<P> {
         let scanned = scan.is_some();
         self.scan = scan.or(self.scan.take());
         // A removed hub has a session until the last answer is out, but learns nothing new.
-        if self.leave_at.is_some() || !Link::ALL.iter().any(|l| self.is_live(*l)) {
+        if self.erased || self.leave_at.is_some() || !Link::ALL.iter().any(|l| self.is_live(*l)) {
             return;
         }
         if scanned && let Some(found) = self.scan.clone() {
