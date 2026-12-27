@@ -127,7 +127,7 @@ function enable(button, can) {
 }
 /** Runs an action of a button: blocks it meanwhile and shows an error. */
 async function act(button, action) {
-  waiting.set(button, true);
+  waiting.set(button, !button.disabled);
   button.disabled = true;
   try {
     await action();
