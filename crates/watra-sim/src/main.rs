@@ -70,6 +70,12 @@ fn main() -> std::io::Result<()> {
         if node.platform.rebooted {
             return Ok(());
         }
+        if let Some(seconds) = node.platform.asleep {
+            println!("asleep for {seconds} s");
+            (cable, hub) = (None, None);
+            thread::sleep(Duration::from_secs(seconds.into()));
+            node = Sim::start(node.platform.saved.expect("a device always has settings"));
+        }
         thread::sleep(Duration::from_millis(2));
     }
 }

@@ -171,6 +171,43 @@ fn a_quick_restart_does_not_freeze_the_values() {
 }
 
 #[test]
+fn a_sleeping_device_is_not_lost_and_can_be_kept_awake() {
+    let r = Rig::new("sleep");
+    r.pair();
+    let id = r.id();
+    let set = |on: i32| r.hub.request(&id, Op::Set, [&[msg::POWER_SAVE][..], &on.to_le_bytes()].concat());
+    let wakes = |r: &Rig| r.hub.lock().devices[0].wakes;
+    let value = |r: &Rig, id| r.hub.lock().devices[0].values.get(&id).copied();
+    r.until("description", |r| !r.hub.lock().devices[0].entities.is_empty());
+    r.light(5).unwrap();
+    set(1).unwrap();
+    r.until("light on", |r| value(r, 2) == Some(5) && value(r, msg::POWER_SAVE) == Some(1));
+    // Not 15 seconds of waiting: the device starts again and only reports.
+    let restart = |r: &Rig| {
+        let mut node = r.node.lock().unwrap();
+        *node = Sim::start(node.platform.saved.clone().unwrap());
+        r.hub.port_closed(r.port());
+        r.port.store(r.hub.port_opened("test", r.usb.clone()), Ordering::Relaxed);
+    };
+    restart(&r);
+    r.until("asleep", |r| wakes(r).is_some());
+    let left = wakes(&r).unwrap() - unix_ms();
+    assert!((290_000..=300_000).contains(&left), "{left}");
+    assert_eq!(value(&r, 2), Some(0));
+    r.until("really asleep", |r| r.node.lock().unwrap().platform.asleep.is_some());
+    assert!(r.hub.lock().devices[0].active().is_none());
+
+    // Commands are refused, except the one that ends the sleeping.
+    assert_eq!(r.light(1), Err("asleep".into()));
+    assert_eq!(set(0), Ok(Vec::new()));
+    assert_eq!(r.hub.lock().devices[0].power_save, Some(0));
+    restart(&r);
+    r.until("told", |r| r.hub.lock().devices[0].power_save.is_none());
+    r.until("awake for good", |r| value(r, msg::POWER_SAVE) == Some(0) && wakes(r).is_none());
+    assert_eq!(r.light(1), Ok(Vec::new()));
+}
+
+#[test]
 fn pairs_names_and_forgets() {
     let r = Rig::new("pairing");
     // A stranger in the air is not contacted.

@@ -25,6 +25,17 @@ use watra_proto::{
 const HELLO_INTERVAL_MS: u64 = 250;
 /// A link without traffic from the hub for this long gets no more pushes.
 const LINK_TIMEOUT_MS: u64 = 10_000;
+/// Power saving: how long the device sleeps,
+pub const SLEEP_SECONDS: u32 = 5 * 60;
+/// how long it looks for the hub after a start,
+const SEARCH_MS: u64 = 30_000;
+/// how long it stays after it reported,
+const REPORT_MS: u64 = 3_000;
+/// and how long after a command, so that the next one still finds it awake.
+const COMMAND_MS: u64 = 15_000;
+/// The announcement of the sleep is repeated for this long, because the radio loses packets.
+const FAREWELL_MS: u64 = 300;
+const FAREWELL_STEP_MS: u64 = 100;
 /// Hello, session number and answer around a handshake message.
 const ANSWER_LEN: usize = 5 + noise::OVERHEAD;
 
@@ -56,6 +67,8 @@ pub trait Platform {
     /// `wipe` asks to destroy the previous copy as well.
     fn save(&mut self, config: &Config, wipe: bool);
     fn reboot(&mut self);
+    /// Turns everything off. The device starts again after this time.
+    fn sleep(&mut self, seconds: u32);
 
     fn entities(&self) -> &'static [Entity<'static>];
     fn read(&mut self, entity: u8) -> i32;
@@ -93,11 +106,18 @@ pub struct Node<P> {
     next_state_at: u64,
     last_net: Option<Net>,
     reboot_at: Option<u64>,
+    /// With power saving on, sleep starts here.
+    awake_until: u64,
+    /// The hub has sent a request since the start.
+    contacted: bool,
+    /// The hub knows that the device leaves, so nothing is accepted any more.
+    sleep_at: Option<u64>,
 }
 
 impl<P: Platform> Node<P> {
     pub fn new(platform: P, config: Config) -> Self {
         Self {
+            awake_until: platform.now_ms() + SEARCH_MS,
             platform,
             keys: Keypair::from_secret(config.secret),
             config,
@@ -109,6 +129,8 @@ impl<P: Platform> Node<P> {
             next_state_at: 0,
             last_net: None,
             reboot_at: None,
+            contacted: false,
+            sleep_at: None,
         }
     }
 
@@ -128,6 +150,9 @@ impl<P: Platform> Node<P> {
     /// Handles one packet. Returns true if it came from our hub, so the caller may use its
     /// source address for later packets.
     pub fn receive(&mut self, link: Link, packet: &mut [u8]) -> bool {
+        if self.sleep_at.is_some() {
+            return false;
+        }
         match packet.first() {
             Some(&packet::HELLO) => self.hello(link, packet).is_ok(),
             Some(&packet::DATA) => self.data(link, packet).is_ok(),
@@ -237,6 +262,7 @@ impl<P: Platform> Node<P> {
             Status::Stale
         } else {
             self.newest_request = id;
+            self.stay_awake(op);
             self.execute(op, &mut Reader(args), &mut w).unwrap_or(Status::BadRequest)
         };
         let len = w.finish().unwrap_or_else(|_| {
@@ -254,6 +280,18 @@ impl<P: Platform> Node<P> {
         }
     }
 
+    /// Only a new request of the hub gets here, so nobody else can drain the battery this way.
+    fn stay_awake(&mut self, op: u8) {
+        let report = op == Op::Info as u8 || op == Op::Refresh as u8;
+        let until = self.platform.now_ms() + if report { REPORT_MS } else { COMMAND_MS };
+        self.awake_until = if self.contacted { self.awake_until.max(until) } else { until };
+        self.contacted = true;
+    }
+
+    fn read(&mut self, entity: u8) -> i32 {
+        if entity == msg::POWER_SAVE { self.config.power_save as i32 } else { self.platform.read(entity) }
+    }
+
     fn execute(&mut self, op: u8, args: &mut Reader, out: &mut Writer) -> Result<Status, Rejected> {
         let Some(op) = Op::from_u8(op) else { return Ok(Status::Unsupported) };
         match op {
@@ -269,6 +307,14 @@ impl<P: Platform> Node<P> {
             Op::Set => {
                 let (entity, value) = (args.u8()?, args.i32()?);
                 self.next_state_at = 0;
+                if entity == msg::POWER_SAVE {
+                    if !matches!(value, 0 | 1) {
+                        return Err(Rejected);
+                    }
+                    self.config.power_save = value == 1;
+                    self.platform.save(&self.config, false);
+                    return Ok(Status::Ok);
+                }
                 return Ok(self.platform.write(entity, value));
             }
             Op::Identify => self.platform.identify(),
@@ -309,6 +355,22 @@ impl<P: Platform> Node<P> {
             self.platform.reboot();
             return;
         }
+        let tired = self.config.power_save && self.reboot_at.is_none() && now >= self.awake_until;
+        if tired && self.sleep_at.is_none() {
+            self.sleep_at = Some(now + FAREWELL_MS);
+            self.next_state_at = now;
+        }
+        if let Some(at) = self.sleep_at {
+            if now >= at {
+                self.platform.sleep(SLEEP_SECONDS);
+            } else if now >= self.next_state_at {
+                self.next_state_at = now + FAREWELL_STEP_MS;
+                self.push(|w| {
+                    w.u8(msg::SLEEP).u32(SLEEP_SECONDS);
+                });
+            }
+            return;
+        }
         let scan = self.platform.wifi_scan_result();
         if !Link::ALL.iter().any(|l| self.is_live(*l)) {
             return;
@@ -335,7 +397,7 @@ impl<P: Platform> Node<P> {
     /// Controls and inputs are pushed at once, sensors every second.
     fn push_state(&mut self, now: u64) {
         let entities = self.platform.entities();
-        let values: Vec<i32> = entities.iter().map(|e| self.platform.read(e.id)).collect();
+        let values: Vec<i32> = entities.iter().map(|e| self.read(e.id)).collect();
         let changed = self.last_state.len() != values.len()
             || entities.iter().zip(values.iter().zip(&self.last_state)).any(|(e, (new, old))| {
                 let analog = e.kind == Kind::Gpio as u8 && msg::gpio::unpack(*new).0 == msg::gpio::ANALOG;

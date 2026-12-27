@@ -10,19 +10,22 @@
 ## Do sprawdzenia na sprzęcie
 
 - [x] Połączenie Wi-Fi z prawdziwą siecią i sterowanie bez kabla.
+- [x] Usypianie: budzenie co 5 minut i raport osobno przez USB, Wi-Fi i Bluetooth.
+- [ ] Rzeczywisty pobór prądu. Na razie jest tylko szacunek, potrzebny jest miernik.
 - [x] Bluetooth między płytką a macOS: sterowanie, skan sieci i powrót po restarcie przy odciętym USB i Wi-Fi.
 
 ## Następne
 
 1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji. Miejsce na dwa obrazy jest już w `partitions.csv`.
 2. **Czujniki zewnętrzne**: DS18B20 (1-Wire), potem I²C (BME280, SHT4x). Dopiero to da temperaturę pokoju, bo czujnik w układzie mierzy sam układ.
-3. **PWM** na pinach: ściemnianie i serwa.
-4. **Trwała historia** pomiarów w hubie, teraz jest ostatnia godzina w pamięci.
-5. **Automatyzacje**: „gdy X, to Y”, najpierw w hubie. Proste reguły później także w sterowniku, żeby działały bez huba.
-6. **Dostęp z telefonu w domu**: TLS, konta użytkowników, dopiero potem nasłuch poza `127.0.0.1`.
-7. **Hub na Linuksie** (np. Raspberry Pi): Bluetooth przez gniazdo HCI zamiast pomocnika macOS.
-8. **Autostart** huba jako usługi systemowej.
-9. **Kolejne płytki** z rodziny ESP32.
+3. **Pomiar na pinach w trybie oszczędzania.** Po wybudzeniu piny są wyłączone, więc teraz działa tylko temperatura układu.
+4. **PWM** na pinach: ściemnianie i serwa.
+5. **Trwała historia** pomiarów w hubie, teraz jest ostatnia godzina w pamięci.
+6. **Automatyzacje**: „gdy X, to Y”, najpierw w hubie. Proste reguły później także w sterowniku, żeby działały bez huba.
+7. **Dostęp z telefonu w domu**: TLS, konta użytkowników, dopiero potem nasłuch poza `127.0.0.1`.
+8. **Hub na Linuksie** (np. Raspberry Pi): Bluetooth przez gniazdo HCI zamiast pomocnika macOS.
+9. **Autostart** huba jako usługi systemowej.
+10. **Kolejne płytki** z rodziny ESP32.
 
 ## Decyzje właściciela
 

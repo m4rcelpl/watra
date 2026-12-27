@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/../firmware"
 port=${1:-$(ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -n 1)}
-[ -n "$port" ] || { echo "No board found" >&2; exit 1; }
+[ -n "$port" ] || { echo "No board found. A sleeping one is found when it wakes up, or in boot mode: hold BOOT, press RESET" >&2; exit 1; }
 if command -v lsof >/dev/null && lsof "$port" >/dev/null 2>&1; then
     echo "$port is in use. Stop the hub first." >&2
     exit 1

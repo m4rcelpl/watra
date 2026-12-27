@@ -40,6 +40,7 @@ pub static ENTITIES: &[Entity<'static>] = &[
     entity(RSSI, Kind::Sensor, Unit::Dbm, DIAGNOSTIC, "wifi_rssi"),
     entity(HEAP, Kind::Sensor, Unit::Bytes, DIAGNOSTIC, "heap_free"),
     entity(UPTIME, Kind::Sensor, Unit::Seconds, DIAGNOSTIC, "uptime"),
+    entity(msg::POWER_SAVE, Kind::Switch, Unit::None, 0, "power_save"),
     pin(0, ANALOG, "GPIO0"),
     pin(1, ANALOG, "GPIO1"),
     pin(2, ANALOG, "GPIO2"),
@@ -269,6 +270,11 @@ impl Board {
             Some(_) => Status::BadRequest,
             None => Status::Unsupported,
         }
+    }
+
+    /// The LED keeps its last color as long as it has power, so it needs an explicit end.
+    pub fn dark(&mut self) {
+        self.show(0);
     }
 
     fn slot(&mut self, id: u8) -> Option<&mut Slot> {

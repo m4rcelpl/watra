@@ -34,9 +34,19 @@ Każde działające łącze ma stale własną sesję i ping co 2 sekundy. Hub wy
 
 Stan sterownik wysyła wszystkimi żywymi łączami naraz. Hub bierze pierwszą kopię.
 
+## Oszczędzanie energii
+
+Włącza je encja `power_save`, o tym samym numerze na każdej płytce. Ustawienie zostaje w pamięci sterownika.
+
+- Sterownik śpi 5 minut, potem startuje od nowa i czeka na huba na wszystkich łączach naraz.
+- Zasypia 3 s po raporcie, 15 s po poleceniu użytkownika, a gdy huba nie ma, po 30 s.
+- Przed snem wysyła `SLEEP` z liczbą sekund i powtarza go, bo radio gubi pakiety. Od tej chwili niczego nie przyjmuje.
+- Hub odmawia poleceń dla śpiącego sterownika. Wyjątkiem jest samo oszczędzanie energii: tę zmianę hub pamięta i przekazuje przy wybudzeniu.
+- Czuwanie przedłużają tylko nowe, uwierzytelnione żądania huba, więc powtórzone lub fałszywe pakiety nie rozładują w ten sposób baterii.
+
 ## Encje
 
-Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.
+Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin, przełącznik), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.
 
 ## Model zagrożeń
 
@@ -53,5 +63,6 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 
 - **Dostęp fizyczny do płytki.** Kto ma kabel, może odczytać flash z kluczem i hasłem Wi-Fi albo wgrać inny firmware. Rozwiązaniem jest Secure Boot i Flash Encryption, ale palą one eFuse'y nieodwracalnie, więc czekają na decyzję.
 - **Zagłuszanie radia** i zalewanie pakietami. Zostaje wtedy kabel.
+- **Rozładowanie baterii.** Kto zagłusza radio, sprawi, że sterownik będzie po każdym wybudzeniu szukał huba przez 30 s zamiast kilku.
 - **WPA3.** Sterownik radiowy go nie obsługuje, sieć musi pozwalać na WPA2.
 - **Konto użytkownika na komputerze z hubem.** Kto je przejmie, ma klucze z `~/.watra`. Inny program na tym samym komputerze, który wystawi stronę na `127.0.0.1`, może też dostać ciasteczko sesji, bo ciasteczka nie rozróżniają portów.

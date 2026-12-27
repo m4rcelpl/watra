@@ -8,7 +8,7 @@ use watra_node::{
 use watra_proto::{
     Link,
     crypto::Key,
-    msg::{ANALOG, DIAGNOSTIC, Entity, Kind, NetState, Status, Unit, gpio},
+    msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, NetState, Status, Unit, gpio},
 };
 
 const fn entity(id: u8, kind: Kind, unit: Unit, flags: u8, name: &'static str) -> Entity<'static> {
@@ -19,6 +19,7 @@ static ENTITIES: &[Entity<'static>] = &[
     entity(1, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
     entity(2, Kind::Light, Unit::None, 0, "rgb"),
     entity(6, Kind::Sensor, Unit::Seconds, DIAGNOSTIC, "uptime"),
+    entity(msg::POWER_SAVE, Kind::Switch, Unit::None, 0, "power_save"),
     entity(100, Kind::Gpio, Unit::None, ANALOG, "GPIO0"),
     entity(118, Kind::Gpio, Unit::None, 0, "GPIO18"),
 ];
@@ -31,6 +32,8 @@ pub struct Sim {
     /// How many times something was switched.
     pub writes: u32,
     pub rebooted: bool,
+    /// How long it wants to sleep.
+    pub asleep: Option<u32>,
     pub net: Net,
     /// What a real device keeps in its flash.
     pub saved: Option<Config>,
@@ -57,8 +60,9 @@ impl Sim {
             values: HashMap::new(),
             writes: 0,
             rebooted: false,
+            asleep: None,
             net: Net { state: NetState::Off, ip: [0; 4], ssid: String::new(), detail: String::new() },
-            saved: None,
+            saved: Some(config.clone()),
             scan: false,
         };
         Node::new(sim, config)
@@ -86,6 +90,9 @@ impl Platform for Sim {
     }
     fn reboot(&mut self) {
         self.rebooted = true;
+    }
+    fn sleep(&mut self, seconds: u32) {
+        self.asleep = Some(seconds);
     }
     fn entities(&self) -> &'static [Entity<'static>] {
         ENTITIES

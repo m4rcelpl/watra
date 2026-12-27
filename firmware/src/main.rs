@@ -18,7 +18,7 @@ use esp_hal::{
     clock::CpuClock,
     ram,
     rng::Trng,
-    rtc_cntl::{Rtc, RwdtStage},
+    rtc_cntl::{Rtc, RwdtStage, sleep::LowPower},
     time::Duration,
     timer::timg::TimerGroup,
 };
@@ -96,7 +96,8 @@ fn main() -> ! {
     wifi.apply(config.wifi.as_ref());
 
     let ble = radio::Ble::new(p.BT);
-    let mut node = Node::new(Esp { usb, wifi, ble, board, store, trng }, config);
+    let mut node =
+        Node::new(Esp { usb, wifi, ble, board, store, trng, watchdog, power: LowPower::new(p.LPWR) }, config);
     let id = u32::from_be_bytes(node.id());
     node.platform.ble.set_name(&format!("Watra-{id:08x}"));
     node.platform.usb.log(&format!("id {id:08x}, paired: {}, heap free: {}", node.is_paired(), esp_alloc::HEAP.free()));
@@ -104,7 +105,7 @@ fn main() -> ! {
     let thread = esp_rtos::CurrentThreadHandle::get();
     let mut packets: Vec<(Link, Option<watra_net::Endpoint>, Vec<u8>)> = Vec::new();
     loop {
-        watchdog.feed();
+        node.platform.watchdog.feed();
         let now = platform::now_ms();
 
         let esp = &mut node.platform;

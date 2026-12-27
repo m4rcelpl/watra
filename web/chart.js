@@ -21,6 +21,8 @@ export class Chart {
     this.format = format;
     this.points = [];
     this.at = null;
+    /** A longer pause between points breaks the line. */
+    this.gap = 30_000;
     this.root = document.createElement("div");
     this.root.className = "chart";
     this.svg = svg("svg", { role: "img", "aria-label": label, tabindex: 0 });
@@ -57,7 +59,7 @@ export class Chart {
     const last = this.points.at(-1);
     if (last && time - last[0] < 5000) return;
     this.points.push([time, value]);
-    while (this.points.length > 720) this.points.shift();
+    while (time - this.points[0][0] > HOUR) this.points.shift();
     this.draw();
   }
 
@@ -96,7 +98,7 @@ export class Chart {
     // A gap in the data stays a gap in the line.
     let path = "";
     this.points.forEach(([t, v], i) => {
-      const gap = i === 0 || t - this.points[i - 1][0] > 30_000;
+      const gap = i === 0 || t - this.points[i - 1][0] > this.gap;
       path += `${gap ? "M" : "L"}${x(t).toFixed(1)} ${y(v).toFixed(1)}`;
     });
     const [t, v] = this.points.at(-1);

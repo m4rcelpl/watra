@@ -247,7 +247,7 @@ impl Server {
                 let status = match code.as_str() {
                     "not_found" | "unknown_device" | "unknown_port" => "404 Not Found",
                     "bad_request" | "unsupported" => "400 Bad Request",
-                    "offline" | "timeout" | "busy" => "503 Service Unavailable",
+                    "offline" | "asleep" | "timeout" | "busy" => "503 Service Unavailable",
                     _ => "500 Internal Server Error",
                 };
                 error(status, &code)

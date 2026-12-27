@@ -19,6 +19,8 @@ pub const STATE: u8 = 5;
 pub const SCAN: u8 = 6;
 /// `[NET][NetState u8][ip 4][ssid][detail]`
 pub const NET: u8 = 7;
+/// `[SLEEP][seconds u32]`: the device turns its radios off now and is back after this time.
+pub const SLEEP: u8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -71,6 +73,8 @@ pub enum Kind {
     Light = 2,
     /// See [`gpio`].
     Gpio = 3,
+    /// 0 or 1.
+    Switch = 4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +91,10 @@ pub enum Unit {
 pub const DIAGNOSTIC: u8 = 1;
 /// The pin can measure voltage.
 pub const ANALOG: u8 = 2;
+
+/// Entity of the power saving switch, the same on every board: the hub may keep a change of it
+/// for a sleeping device.
+pub const POWER_SAVE: u8 = 7;
 
 /// Value of a sensor that has nothing to report yet.
 pub const UNKNOWN: i32 = i32::MIN;

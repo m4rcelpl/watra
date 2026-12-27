@@ -37,7 +37,11 @@ const RENEW: Duration = Duration::from_secs(30 * 60);
 const RETRY: Duration = Duration::from_millis(400);
 const ATTEMPTS: u32 = 12;
 const HISTORY_STEP_MS: u64 = 5_000;
-const HISTORY_LEN: usize = 720;
+const HISTORY_MS: u64 = 3_600_000;
+/// A sleeping device may come back this much too early or too late: its clock is not exact, and
+/// joining the network takes a while.
+const WAKE_EARLY_MS: u64 = 10_000;
+const WAKE_LATE_MS: u64 = 60_000;
 
 pub type BleId = [u8; 16];
 
@@ -140,6 +144,10 @@ struct Device {
     in_flight: Option<InFlight>,
     last_request: u64,
     seen: Option<u64>,
+    /// The device said that it sleeps until then.
+    wakes: Option<u64>,
+    /// Power saving that the user chose while the device could not hear it.
+    power_save: Option<i32>,
 }
 
 struct Inner {
@@ -308,7 +316,14 @@ impl Hub {
             let mut inner = self.lock();
             let d = inner.device_mut(device).ok_or("unknown_device")?;
             if d.active().is_none() {
-                return Err("offline".into());
+                // Kept only for this switch. Anything else could surprise if it ran hours later.
+                if let (Op::Set, [msg::POWER_SAVE, value @ ..]) = (op, &args[..]) {
+                    d.power_save = Some(Reader(value).i32().map_err(|_| "bad_request")?);
+                    inner.version += 1;
+                    self.changed.notify_all();
+                    return Ok(Vec::new());
+                }
+                return Err(if d.wakes.is_some() { "asleep" } else { "offline" }.into());
             }
             if d.queue.len() > 16 {
                 return Err("busy".into());
@@ -571,6 +586,8 @@ impl Device {
             in_flight: None,
             last_request: 0,
             seen: None,
+            wakes: None,
+            power_save: None,
         }
     }
 
@@ -589,6 +606,10 @@ impl Device {
 
     fn tick(&mut self, keys: &Keypair, stamp: &mut u64, tx: &Outputs) -> bool {
         let mut changed = false;
+        if self.wakes.is_some_and(|t| unix_ms() > t + WAKE_LATE_MS) {
+            self.wakes = None;
+            changed = true;
+        }
         for link in Link::ALL {
             let l = &mut self.links[link as usize];
             if l.session.is_some() && older(l.last_rx, LINK_TIMEOUT) {
@@ -617,7 +638,10 @@ impl Device {
         if known.is_none() && (link != Link::Wifi || no_network) {
             return;
         }
+        // Awake for a few seconds only, so catch it at once.
+        let waking = self.wakes.is_some_and(|t| unix_ms() + WAKE_EARLY_MS > t);
         let pause = match l.failures {
+            _ if waking => 700,
             0..4 => 700,
             4..20 => 2_000,
             _ => 10_000,
@@ -661,6 +685,11 @@ impl Device {
         // Perhaps the device restarted, with other firmware and settings, and numbers its
         // reports from the start. Other links may still look alive, so they prove nothing.
         self.seq = 0;
+        self.wakes = None;
+        if let Some(value) = self.power_save {
+            let args = [&[msg::POWER_SAVE][..], &value.to_le_bytes()].concat();
+            self.queue.push_back(Request { op: Op::Set, args, reply: None });
+        }
         self.enqueue(Op::Info);
         self.enqueue(Op::Refresh);
         Ok(())
@@ -743,6 +772,9 @@ impl Device {
                 if status == Status::Ok as u8 && f.request.op == Op::Info {
                     self.info(r.0)?;
                 }
+                if f.request.op == Op::Set && f.request.args.first() == Some(&msg::POWER_SAVE) {
+                    self.power_save = None;
+                }
                 if let Some(reply) = f.request.reply {
                     let _ = reply.send(match status {
                         0 => Ok(r.0.to_vec()),
@@ -783,6 +815,17 @@ impl Device {
                 }
                 self.net = Some(net);
             }
+            msg::SLEEP => {
+                let ms = r.u32()?.min(24 * 3600) as u64 * 1000;
+                self.wakes = Some(unix_ms() + ms);
+                self.links = Default::default();
+                for e in &self.entities {
+                    // Without power in the chip nothing is driven.
+                    if e.kind == Kind::Light as u8 || e.kind == Kind::Gpio as u8 {
+                        self.values.insert(e.id, 0);
+                    }
+                }
+            }
             _ => return Err(Rejected),
         }
         Ok(true)
@@ -808,7 +851,7 @@ impl Device {
             let h = self.history.entry(e.id).or_default();
             if h.back().is_none_or(|last| now - last.0 >= HISTORY_STEP_MS) {
                 h.push_back((now, v));
-                if h.len() > HISTORY_LEN {
+                while h.front().is_some_and(|first| now - first.0 > HISTORY_MS) {
                     h.pop_front();
                 }
             }
@@ -847,6 +890,8 @@ impl Device {
             "mac": self.mac.as_str(),
             "online": active.is_some(),
             "seen": self.seen,
+            "wakes": self.wakes,
+            "power_save": self.power_save,
             "links": links,
             "entities": entities,
             "net": self.net.as_ref().map(|n| map! {

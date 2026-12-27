@@ -2,7 +2,14 @@
 
 use crate::{board::Board, flash::Sectors, radio::Ble, radio::Wifi as WifiLink, usb::Usb};
 use alloc::vec::Vec;
-use esp_hal::{rng::Trng, time::Instant};
+use esp_hal::{
+    rng::Trng,
+    rtc_cntl::{
+        Rwdt, RwdtStage,
+        sleep::{LowPower, RtcSleepConfig},
+    },
+    time::{Duration, Instant},
+};
 use watra_node::{
     AccessPoint, Net, Platform,
     config::{Config, Store, Wifi},
@@ -24,6 +31,8 @@ pub struct Esp {
     pub board: Board,
     pub store: Store<Sectors>,
     pub trng: Trng,
+    pub watchdog: Rwdt,
+    pub power: LowPower<'static>,
 }
 
 impl Platform for Esp {
@@ -58,6 +67,15 @@ impl Platform for Esp {
 
     fn reboot(&mut self) {
         esp_hal::system::software_reset()
+    }
+
+    fn sleep(&mut self, seconds: u32) {
+        self.board.dark();
+        // Not off: if the chip does not wake up by itself, the watchdog restarts it.
+        self.watchdog.set_timeout(RwdtStage::Stage0, Duration::from_secs(seconds as u64 + 60));
+        self.watchdog.feed();
+        self.power.set_wakeup_deadline(Instant::now() + Duration::from_secs(seconds as u64));
+        self.power.sleep_deep(RtcSleepConfig::deep())
     }
 
     fn entities(&self) -> &'static [Entity<'static>] {

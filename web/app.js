@@ -5,7 +5,7 @@
 
 import { Chart } from "./chart.js";
 
-const KIND = { sensor: 0, binary: 1, light: 2, gpio: 3 };
+const KIND = { sensor: 0, binary: 1, light: 2, gpio: 3, switch: 4 };
 const UNIT = { celsius: 1, dbm: 2, bytes: 3, seconds: 4 };
 const FLAG = { diagnostic: 1, analog: 2 };
 const PIN = { off: 0, input: 1, pullUp: 2, pullDown: 3, output: 4, analog: 5 };
@@ -17,6 +17,7 @@ const ENTITY = {
   wifi_rssi: "Sygnał Wi-Fi",
   heap_free: "Wolna pamięć",
   uptime: "Czas pracy",
+  power_save: "Oszczędzanie energii",
 };
 const LINK = { usb: "USB", wifi: "Wi-Fi", ble: "Bluetooth" };
 const BLUETOOTH = {
@@ -29,6 +30,7 @@ const BLUETOOTH = {
 };
 const ERROR = {
   offline: "Sterownik jest niedostępny.",
+  asleep: "Sterownik śpi. Spróbuj po wybudzeniu.",
   timeout: "Sterownik nie odpowiedział na czas.",
   bad_request: "Sterownik odrzucił te dane.",
   unsupported: "Ten sterownik tego nie potrafi.",
@@ -118,6 +120,7 @@ function show(entity) {
     default: return number(v);
   }
 }
+const clock = (t) => new Date(t).toLocaleTimeString("pl", { hour: "2-digit", minute: "2-digit" });
 const title = (d) => d.name || `${d.model || "Sterownik"} ${d.id}`;
 
 /** Sends only the newest value while the user drags a slider. */
@@ -153,7 +156,10 @@ function sensorCard(device, entity) {
     .catch(() => {});
   return {
     root: h("section.card.live", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), value, chart.root),
-    update(e, now, online) {
+    update(e, now, online, d) {
+      const saving = d.entities.some((x) => x.name === "power_save" && x.value);
+      // One report every five minutes is not a gap.
+      chart.gap = saving ? 400_000 : 30_000;
       if (e.value === null) return value.replaceChildren("–");
       value.replaceChildren(number(e.value / 100, 1), h("small", {}, "°C"));
       if (online) chart.add(now, e.value / 100);
@@ -196,6 +202,31 @@ function lightCard(device, entity) {
         sync(level, "valueAsNumber", brightness);
         sync(color, "value", `#${(v & 0xffffff).toString(16).padStart(6, "0")}`);
       }
+    },
+  };
+}
+
+function switchCard(device, entity) {
+  const control = h("input", { type: "checkbox", role: "switch", ariaLabel: ENTITY[entity.name] ?? entity.name });
+  const saving = entity.name === "power_save";
+  const note = h("p.small", { role: "status" });
+  control.addEventListener("change", () => act(control, () =>
+    post(`/api/devices/${device.id}/set`, { entity: entity.id, value: control.checked ? 1 : 0 })));
+  return {
+    root: h("section.card", {},
+      h("div.row.between", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), h("span.switch", {}, control)),
+      ...(saving ? [h("p.muted.small", {}, "Sterownik śpi i budzi się co 5 minut na kilka sekund, żeby wysłać dane. We śnie dioda i wyjścia są wyłączone, a po każdym wybudzeniu piny wracają do trybu „Wyłączony”.")] : []),
+      note),
+    update(e, _, online, d) {
+      const waiting = saving && d.power_save !== null;
+      // The hub keeps a change of this one for a sleeping device.
+      const usable = online || saving;
+      if (!control.disabled || !usable) control.checked = Boolean(waiting ? d.power_save : e.value);
+      if (!usable) control.disabled = true;
+      else if (this.usable === false) control.disabled = false;
+      this.usable = usable;
+      note.hidden = !waiting;
+      if (waiting) put(note, `${d.power_save ? "Włączy" : "Wyłączy"} się przy najbliższym połączeniu ze sterownikiem${d.wakes ? `, około ${clock(d.wakes)}` : ""}.`);
     },
   };
 }
@@ -248,8 +279,9 @@ function linksRow() {
         p.box.className = `link${l.up ? " up" : ""}${l.active ? " active" : ""}`;
         put(p.delay, l.up && l.rtt !== null ? `${l.rtt} ms` : "");
         let state = l.active ? "W użyciu" : l.up ? "W rezerwie, gotowe" : "Brak połączenia";
-        if (!l.up && l.name === "wifi" && d.net?.state === 0) state = "Sieć nieustawiona";
-        if (!l.up && l.name === "ble" && hub.bluetooth !== "on") state = BLUETOOTH[hub.bluetooth] ?? state;
+        if (d.wakes) state = "Uśpione";
+        else if (!l.up && l.name === "wifi" && d.net?.state === 0) state = "Sieć nieustawiona";
+        else if (!l.up && l.name === "ble" && hub.bluetooth !== "on") state = BLUETOOTH[hub.bluetooth] ?? state;
         put(p.state, state);
       }
     },
@@ -382,6 +414,7 @@ class DevicePage {
       h("header.device-head", {}, this.head, h("div.row", {}, this.identify, rename, reboot, forget)),
       this.links.root,
       h("div.pair", {}, ...of(KIND.sensor, sensorCard), ...of(KIND.light, lightCard)),
+      ...of(KIND.switch, switchCard),
       ...(pins.length ? [h("section.card.live", {}, h("h2", {}, "Piny"), h("div.pins", {}, ...pins))] : []),
       h("div.pair", {}, ...this.whole.map((p) => p.root)));
   }
@@ -412,12 +445,12 @@ class DevicePage {
   update(d, state) {
     put(this.name, title(d));
     const seen = d.seen ? `Ostatnio widziany ${new Date(d.seen).toLocaleString("pl")}` : "Jeszcze niewidziany od startu huba";
-    put(this.sub, d.online ? `${d.model}, połączony` : `Niedostępny. ${seen}`);
-    this.root.classList.toggle("offline", !d.online);
+    put(this.sub, d.online ? `${d.model}, połączony` : d.wakes ? `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}` : `Niedostępny. ${seen}`);
+    this.root.classList.toggle("offline", !d.online && !d.wakes);
     if (this.wasOnline !== d.online) for (const b of this.online) b.disabled = !d.online;
     this.wasOnline = d.online;
     this.links.update(d, state.hub);
-    for (const [id, part] of this.parts) part.update(d.entities.find((e) => e.id === id), state.now, d.online);
+    for (const [id, part] of this.parts) part.update(d.entities.find((e) => e.id === id), state.now, d.online, d);
     for (const p of this.whole) p.update(d);
   }
 }
@@ -433,7 +466,8 @@ function render(state) {
   const { hub, devices, found } = state;
   const online = devices.filter((d) => d.online).length;
   $("hub").className = "hub";
-  put($("hub"), `${online} z ${devices.length} online · ${BLUETOOTH[hub.bluetooth] ?? "Bluetooth zatrzymany"}`);
+  const asleep = devices.filter((d) => d.wakes).length;
+  put($("hub"), `${online} z ${devices.length} online${asleep ? `, ${asleep} śpi` : ""} · ${BLUETOOTH[hub.bluetooth] ?? "Bluetooth zatrzymany"}`);
 
   const key = JSON.stringify(found);
   if (key !== foundKey) {
@@ -460,9 +494,9 @@ function render(state) {
     b.ariaCurrent = d.id === selected;
     const t = d.entities.find((e) => e.unit === UNIT.celsius);
     put(b.children[0], title(d));
-    put(b.children[1], d.online && t ? show(t) : "");
+    put(b.children[1], (d.online || d.wakes) && t ? show(t) : "");
     const up = d.links.filter((l) => l.up).map((l) => LINK[l.name]);
-    put(b.children[2], up.length ? up.join(" + ") : "niedostępny");
+    put(b.children[2], up.length ? up.join(" + ") : d.wakes ? `śpi do około ${clock(d.wakes)}` : "niedostępny");
   });
 
   const device = devices.find((d) => d.id === selected);

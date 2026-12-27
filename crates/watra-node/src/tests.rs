@@ -2,9 +2,10 @@ use super::*;
 use core::cell::Cell;
 use watra_proto::noise::Initiator;
 
-const ENTITIES: [Entity; 2] = [
+const ENTITIES: [Entity; 3] = [
     Entity { id: 1, kind: Kind::Sensor as u8, unit: 0, flags: 0, name: "t" },
     Entity { id: 2, kind: Kind::Light as u8, unit: 0, flags: 0, name: "l" },
+    Entity { id: msg::POWER_SAVE, kind: Kind::Switch as u8, unit: 0, flags: 0, name: "p" },
 ];
 
 #[derive(Default)]
@@ -16,6 +17,7 @@ struct Fake {
     light: i32,
     writes: u32,
     rebooted: bool,
+    slept: u32,
 }
 
 impl Platform for Fake {
@@ -39,6 +41,9 @@ impl Platform for Fake {
     }
     fn reboot(&mut self) {
         self.rebooted = true;
+    }
+    fn sleep(&mut self, seconds: u32) {
+        self.slept = seconds;
     }
     fn entities(&self) -> &'static [Entity<'static>] {
         &ENTITIES
@@ -215,6 +220,96 @@ fn bad_requests_and_unpair() {
     r.tick(301);
     r.node.poll();
     assert!(r.node.platform.rebooted);
+}
+
+/// Whether the device announces its sleep now. The hub pings, as it does all the time.
+fn says_goodbye(r: &mut Rig, link: Link, s: &mut Session) -> bool {
+    let mut ping = vec![0; 64];
+    let n = s.seal(&[msg::PING, 0, 0, 0, 0], &mut ping).unwrap();
+    assert!(r.node.receive(link, &mut ping[..n]));
+    r.node.platform.sent.clear();
+    r.node.poll();
+    let mut goodbye = false;
+    for (_, mut p) in core::mem::take(&mut r.node.platform.sent) {
+        goodbye |= s.open(&mut p).is_ok_and(|m| m == [&[msg::SLEEP][..], &SLEEP_SECONDS.to_le_bytes()].concat());
+    }
+    goodbye
+}
+
+#[test]
+fn sleeps_after_a_report_and_later_after_a_command() {
+    let mut r = Rig::paired();
+    let mut s = r.connect(Link::Ble, 1);
+    let switch = |on: i32| [&[msg::POWER_SAVE][..], &on.to_le_bytes()].concat();
+    assert_eq!(r.request(Link::Ble, &mut s, 1, Op::Set, &switch(2)), Status::BadRequest);
+    // Off by default, however long nobody asks for anything.
+    r.tick(SEARCH_MS + COMMAND_MS);
+    assert!(!says_goodbye(&mut r, Link::Ble, &mut s));
+
+    assert_eq!(r.request(Link::Ble, &mut s, 2, Op::Set, &switch(1)), Status::Ok);
+    let config = r.node.platform.saved.take().unwrap().0;
+    assert!(config.power_save && r.node.platform.writes == 0);
+    r.tick(COMMAND_MS - 1);
+    assert!(!says_goodbye(&mut r, Link::Ble, &mut s));
+    r.tick(1);
+    assert!(says_goodbye(&mut r, Link::Ble, &mut s));
+    // It keeps its word: a hello in the last moment gets no answer.
+    let (_, mut m) = r.hello(Link::Ble, 2, 2);
+    assert!(!r.node.receive(Link::Ble, &mut m) && r.node.platform.sent.is_empty());
+    // One lost packet must not make the hub think that the device is broken.
+    r.tick(FAREWELL_STEP_MS);
+    r.node.poll();
+    assert_eq!((r.node.platform.sent.len(), r.node.platform.slept), (1, 0));
+    r.tick(FAREWELL_MS);
+    r.node.poll();
+    assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
+
+    // The next start: only a report this time, then a change of mind.
+    r.node = Node::new(Fake { now: Cell::new(0), ..Default::default() }, config);
+    let mut s = r.connect(Link::Wifi, 3);
+    assert_eq!(r.request(Link::Wifi, &mut s, 3, Op::Refresh, &[]), Status::Ok);
+    r.tick(REPORT_MS - 1);
+    assert!(!says_goodbye(&mut r, Link::Wifi, &mut s));
+    assert_eq!(r.request(Link::Wifi, &mut s, 4, Op::Set, &switch(0)), Status::Ok);
+    r.tick(SEARCH_MS);
+    assert!(!says_goodbye(&mut r, Link::Wifi, &mut s));
+}
+
+#[test]
+fn strangers_cannot_keep_it_awake() {
+    let mut r = Rig::paired();
+    r.node.config.power_save = true;
+    let mut s = r.connect(Link::Wifi, 1);
+    let mut plain = vec![msg::REQ];
+    plain.extend(5u64.to_le_bytes());
+    plain.push(Op::Identify as u8);
+    let mut recorded = vec![0; 256];
+    let n = s.seal(&plain, &mut recorded).unwrap();
+    recorded.truncate(n);
+    assert!(r.node.receive(Link::Wifi, &mut recorded.clone()));
+    // Replays, hellos and garbage arrive until the last moment.
+    for i in 0..COMMAND_MS / 500 {
+        assert!(!r.node.receive(Link::Wifi, &mut recorded.clone()));
+        r.node.receive(Link::Wifi, &mut [packet::DATA; 60]);
+        let (_, mut m) = r.hello(Link::Wifi, 2 + i, 2);
+        r.node.receive(Link::Wifi, &mut m);
+        r.tick(500);
+    }
+    r.node.poll();
+    r.tick(FAREWELL_MS);
+    r.node.poll();
+    assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
+}
+
+#[test]
+fn sleeps_even_without_a_hub() {
+    let mut r = Rig::paired();
+    r.node.config.power_save = true;
+    r.tick(SEARCH_MS);
+    r.node.poll();
+    r.tick(FAREWELL_MS);
+    r.node.poll();
+    assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
 }
 
 #[test]
