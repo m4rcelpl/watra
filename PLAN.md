@@ -9,7 +9,7 @@
 
 ## Do sprawdzenia na sprzęcie
 
-- [ ] Połączenie Wi-Fi z prawdziwą siecią. Skan i obsługa błędów działają na płytce, a stos IP sprawdzają testy.
+- [x] Połączenie Wi-Fi z prawdziwą siecią i sterowanie bez kabla.
 - [ ] Bluetooth między płytką a macOS. Sprawdzają go dotąd tylko testy.
 
 ## Następne

@@ -49,6 +49,19 @@ fn dhcp_binds_renews_and_expires() {
 }
 
 #[test]
+fn dhcp_asks_for_unicast_first_and_accepts_it() {
+    let mut s = Stack::new(US, 1);
+    s.link_up(0, 7);
+    let first = run(|mut tx| s.poll(0, &mut tx));
+    let second = run(|mut tx| s.poll(1000, &mut tx));
+    assert_eq!((first[0][HEADERS + 10], second[0][HEADERS + 10]), (0, 0x80));
+    // The offer comes to our MAC and to the offered address, which is not ours yet.
+    let mut offer = reply(&first[0], 2);
+    offer[..6].copy_from_slice(&US);
+    assert_eq!(run(|mut tx| assert!(s.receive(1001, &offer, &mut tx).is_none())).len(), 1);
+}
+
+#[test]
 fn dhcp_ignores_other_transactions_and_restarts_on_nak() {
     let mut s = Stack::new(US, 1);
     s.link_up(0, 7);

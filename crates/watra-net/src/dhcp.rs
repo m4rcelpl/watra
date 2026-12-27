@@ -12,7 +12,7 @@ const COOKIE: [u8; 4] = [99, 130, 83, 99];
 const OPTIONS: usize = 240;
 
 const RETRY_MIN_MS: u64 = 1_000;
-const RETRY_MAX_MS: u64 = 16_000;
+const RETRY_MAX_MS: u64 = 4_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Lease {
@@ -37,11 +37,13 @@ pub struct Client {
     xid: u32,
     next_at: u64,
     backoff: u64,
+    /// Every second message asks for a broadcast answer, see [`Client::send`].
+    broadcast: bool,
 }
 
 impl Client {
     pub fn new(mac: Mac) -> Self {
-        Self { mac, state: State::Stopped, lease: None, xid: 0, next_at: 0, backoff: RETRY_MIN_MS }
+        Self { mac, state: State::Stopped, lease: None, xid: 0, next_at: 0, backoff: RETRY_MIN_MS, broadcast: false }
     }
 
     pub fn start(&mut self, now: u64, seed: u32) {
@@ -85,6 +87,7 @@ impl Client {
                 self.send(REQUEST, Some(ask), tx);
             }
         }
+        self.broadcast = !self.broadcast;
         self.next_at = now + self.backoff;
         self.backoff = (self.backoff * 2).min(RETRY_MAX_MS);
     }
@@ -95,11 +98,14 @@ impl Client {
         (self.next_at, self.backoff) = (now, RETRY_MIN_MS);
     }
 
+    /// Asks for an answer to our own address first. An access point repeats such a frame until
+    /// it is confirmed, but sends a broadcast only once, and that one is lost when the shared
+    /// radio is busy with Bluetooth. Some servers can only broadcast, so the next try allows it.
     fn send(&self, kind: u8, ask: Option<(Ip, Ip)>, tx: &mut impl Transmit) {
         let mut m = [0u8; 300];
         m[..4].copy_from_slice(&[1, 1, 6, 0]);
         m[4..8].copy_from_slice(&self.xid.to_be_bytes());
-        m[10] = 0x80; // please answer by broadcast, we may have no address
+        m[10] = if self.broadcast { 0x80 } else { 0 };
         m[28..34].copy_from_slice(&self.mac);
         m[236..240].copy_from_slice(&COOKIE);
         let mut at = OPTIONS;
