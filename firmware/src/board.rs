@@ -13,10 +13,11 @@ use esp_hal::{
     time::Rate,
     tsens::{self, TemperatureSensor},
 };
-use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, Status, UNKNOWN, Unit, gpio};
+use watra_node::Health;
+use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, START, Status, UNKNOWN, Unit, gpio};
 
 pub const TEMPERATURE: u8 = 1;
-const RGB: u8 = 2;
+// 2 was the LED while it was a lamp. Now it shows how the device is doing.
 const BUTTON: u8 = 3;
 pub const RSSI: u8 = 4;
 const HEAP: u8 = 5;
@@ -31,11 +32,10 @@ const fn pin(n: u8, flags: u8, name: &'static str) -> Entity<'static> {
     entity(GPIO + n, Kind::Gpio, Unit::None, flags, name)
 }
 
-/// Left out on purpose: 15 is the RGB LED of our board (many others have it on 8), 12 and 13 are
+/// Left out on purpose: 15 is the status LED of our board (many others have it on 8), 12 and 13 are
 /// the USB cable, 16 and 17 the serial console, 24 to 30 the flash.
 pub static ENTITIES: &[Entity<'static>] = &[
     entity(TEMPERATURE, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
-    entity(RGB, Kind::Light, Unit::None, 0, "rgb"),
     entity(BUTTON, Kind::Binary, Unit::None, 0, "boot_button"),
     entity(RSSI, Kind::Sensor, Unit::Dbm, DIAGNOSTIC, "wifi_rssi"),
     entity(HEAP, Kind::Sensor, Unit::Bytes, DIAGNOSTIC, "heap_free"),
@@ -45,11 +45,11 @@ pub static ENTITIES: &[Entity<'static>] = &[
     pin(1, ANALOG, "GPIO1"),
     pin(2, ANALOG, "GPIO2"),
     pin(3, ANALOG, "GPIO3"),
-    pin(4, ANALOG, "GPIO4"),
-    pin(5, ANALOG, "GPIO5"),
+    pin(4, ANALOG | START, "GPIO4"),
+    pin(5, ANALOG | START, "GPIO5"),
     pin(6, ANALOG, "GPIO6"),
     pin(7, 0, "GPIO7"),
-    pin(8, 0, "GPIO8"),
+    pin(8, START, "GPIO8"),
     pin(10, 0, "GPIO10"),
     pin(11, 0, "GPIO11"),
     pin(18, 0, "GPIO18"),
@@ -179,9 +179,23 @@ const HOLD_MS: u64 = 10_000;
 /// From here on the light warns.
 const WARN_MS: u64 = 3_000;
 
+/// Brightness and color, `0xLLRRGGBB`. One step of 255 is the least that the LED can do, and is
+/// still easy to see at night.
+const GREEN: u32 = 0x0100_ff00;
+const YELLOW: u32 = 0x01ff_ff00;
+const RED: u32 = 0x01ff_0000;
+const BLUE: u32 = 0x0100_00ff;
+const WARNING: u32 = 0x60ff_0000;
+/// Everything that it has, to find the right device in a box or in the sun.
+const IDENTIFY: u32 = 0xffff_ffff;
+const IDENTIFY_MS: u64 = 5_000;
+/// Half of a blink.
+const BLINK_MS: u64 = 500;
+
 pub struct Board {
     led: TxChannel<'static, Blocking>,
-    light: u32,
+    /// None keeps the LED dark.
+    pub health: Option<Health>,
     shown: Option<u32>,
     identify_until: u64,
     button: Input<'static>,
@@ -211,7 +225,7 @@ impl Board {
         slots.iter_mut().for_each(|s| s.set(gpio::OFF, 0));
         Self {
             led,
-            light: 0,
+            health: None,
             shown: None,
             identify_until: 0,
             button: Input::new(p.button, InputConfig::default().with_pull(Pull::Up)),
@@ -247,12 +261,16 @@ impl Board {
             same => same,
         };
         let warning = matches!(self.pressed, Press::Since(t) if now - t >= WARN_MS);
-        let color = if warning {
-            if (now / 125).is_multiple_of(2) { 0x60ff_0000 } else { 0 }
-        } else if now < self.identify_until {
-            if (now / 250).is_multiple_of(2) { 0x60ff_5a14 } else { 0 }
-        } else {
-            self.light
+        let blink = |color, half: u64| if (now / half).is_multiple_of(2) { color } else { 0 };
+        let color = match self.health {
+            _ if warning => blink(WARNING, 125),
+            _ if now < self.identify_until => IDENTIFY,
+            None => 0,
+            Some(Health::Setup) => blink(BLUE, BLINK_MS),
+            Some(Health::Busy) => blink(GREEN, BLINK_MS),
+            Some(Health::Ok) => GREEN,
+            Some(Health::Partial) => YELLOW,
+            Some(Health::Failed) => RED,
         };
         if self.shown != Some(color) {
             self.shown = Some(color);
@@ -270,13 +288,12 @@ impl Board {
     }
 
     pub fn identify(&mut self, now: u64) {
-        self.identify_until = now + 4000;
+        self.identify_until = now + IDENTIFY_MS;
     }
 
     pub fn read(&mut self, id: u8) -> i32 {
         match id {
             TEMPERATURE => self.temperature,
-            RGB => self.light as i32,
             BUTTON => self.button.is_low() as i32,
             HEAP => esp_alloc::HEAP.free() as i32,
             UPTIME => (self.now / 1000) as i32,
@@ -285,10 +302,6 @@ impl Board {
     }
 
     pub fn write(&mut self, id: u8, value: i32) -> Status {
-        if id == RGB {
-            self.light = value as u32;
-            return Status::Ok;
-        }
         let (mode, level) = msg::gpio::unpack(value);
         let analog = ENTITIES.iter().any(|e| e.id == id && e.flags & ANALOG != 0);
         let allowed = mode < gpio::ANALOG || (mode == gpio::ANALOG && analog && self.voltmeter.is_some());

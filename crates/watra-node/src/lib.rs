@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod config;
+pub mod controls;
 pub mod history;
 mod web;
 
@@ -78,8 +79,8 @@ pub trait Platform {
     fn random(&mut self) -> Key;
     fn mac(&self) -> [u8; 6];
     fn send(&mut self, link: Link, packet: &[u8]);
-    /// `wipe` asks to destroy the previous copy as well.
-    fn save(&mut self, config: &Config, wipe: bool);
+    /// `wipe` asks to destroy the previous copy as well. Returns false when that did not work.
+    fn save(&mut self, config: &Config, wipe: bool) -> bool;
     fn reboot(&mut self);
     /// Turns everything off. The device starts again after this time.
     fn sleep(&mut self, seconds: u32);
@@ -98,6 +99,20 @@ pub trait Platform {
     fn wifi_scan(&mut self);
     /// The result of a finished scan, once.
     fn wifi_scan_result(&mut self) -> Option<Vec<AccessPoint>>;
+}
+
+/// How the device is doing, for the light on the board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Health {
+    /// Waits for the first setup.
+    Setup,
+    /// Starts, or looks for the network.
+    Busy,
+    Ok,
+    /// Works at home, but the way from the internet does not.
+    Partial,
+    /// Nobody can reach it over the network that it was given, or in any way at all.
+    Failed,
 }
 
 /// Settings that wait until their network has proven to work.
@@ -128,17 +143,29 @@ struct LinkState {
     last_rx: u64,
 }
 
+/// What an entity says now.
+#[derive(PartialEq)]
+struct Value {
+    id: u8,
+    kind: u8,
+    value: i32,
+}
+
 pub struct Node<P> {
     pub platform: P,
     config: Config,
     keys: Keypair,
     links: [LinkState; 3],
     phones: web::Phones,
+    /// Controls whose relay is on now, and when that ends.
+    pulses: Vec<(u8, u64)>,
+    /// Grows when the device would describe itself differently.
+    revision: u8,
     /// Highest request executed, and the latest answers for repeated requests.
     newest_request: u64,
     answers: VecDeque<(u64, Vec<u8>)>,
     seq: u32,
-    last_state: Vec<i32>,
+    last_state: Vec<Value>,
     next_state_at: u64,
     last_net: Option<Net>,
     trial: Option<Trial>,
@@ -160,13 +187,15 @@ pub struct Node<P> {
 
 impl<P: Platform> Node<P> {
     pub fn new(platform: P, config: Config) -> Self {
-        Self {
+        let mut node = Self {
             awake_until: platform.now_ms() + SEARCH_MS,
             platform,
             keys: Keypair::from_secret(config.secret),
             config,
             links: Default::default(),
             phones: Default::default(),
+            pulses: Vec::new(),
+            revision: 0,
             newest_request: 0,
             answers: VecDeque::new(),
             seq: 0,
@@ -182,7 +211,9 @@ impl<P: Platform> Node<P> {
             erased: false,
             contacted: false,
             sleep_at: None,
-        }
+        };
+        node.rest();
+        node
     }
 
     pub fn is_paired(&self) -> bool {
@@ -197,6 +228,30 @@ impl<P: Platform> Node<P> {
     /// Whether the device should make a network of its own, for the first setup.
     pub fn wants_setup_network(&self) -> bool {
         self.is_new() || self.platform.now_ms() < self.setup_until
+    }
+
+    pub fn health(&self) -> Health {
+        if self.trial.is_some() {
+            return Health::Busy;
+        }
+        if self.is_new() {
+            return Health::Setup;
+        }
+        let net = self.platform.net();
+        let tunnel = self.config.tunnel.is_some() && self.has_panel();
+        match net.state {
+            NetState::Online if !tunnel || net.tunnel == TunnelState::Online => Health::Ok,
+            NetState::Online if net.tunnel_detail.is_empty() => Health::Busy,
+            NetState::Online => Health::Partial,
+            NetState::Connecting => Health::Busy,
+            NetState::Failed => Health::Failed,
+            // Without a network there is still the hub on the cable, and Bluetooth.
+            NetState::Off if self.config.bluetooth.is_some() || Link::ALL.iter().any(|l| self.is_live(*l)) => {
+                Health::Ok
+            }
+            NetState::Off if self.platform.now_ms() < SEARCH_MS => Health::Busy,
+            NetState::Off => Health::Failed,
+        }
     }
 
     pub fn id(&self) -> [u8; 4] {
@@ -426,7 +481,7 @@ impl<P: Platform> Node<P> {
             }
             self.newest_request = id;
             self.stay_awake(op);
-            self.execute(op, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
+            self.execute(op, None, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
         });
         self.seal(link, &out);
         if !stale {
@@ -446,17 +501,33 @@ impl<P: Platform> Node<P> {
     }
 
     fn read(&mut self, entity: u8) -> i32 {
-        if entity == msg::POWER_SAVE { self.config.power_save as i32 } else { self.platform.read(entity) }
+        if entity == msg::POWER_SAVE {
+            return self.config.power_save as i32;
+        }
+        self.read_control(entity).unwrap_or_else(|| self.platform.read(entity))
     }
 
-    /// `phone` is the key of the phone that asks, or None for the hub.
-    fn execute(&mut self, op: u8, phone: Option<Key>, args: &mut Reader, out: &mut Writer) -> Result<Status, Rejected> {
+    /// `phone` is the key of the phone that asks, or None for the hub. `only` hides every entity but
+    /// one.
+    fn execute(
+        &mut self,
+        op: u8,
+        phone: Option<Key>,
+        only: Option<u8>,
+        args: &mut Reader,
+        out: &mut Writer,
+    ) -> Result<Status, Rejected> {
         let Some(op) = Op::from_u8(op) else { return Ok(Status::Unsupported) };
         match op {
             Op::Info => {
-                let info =
-                    Info { name: &self.config.name, model: P::MODEL, firmware: P::FIRMWARE, mac: self.platform.mac() };
-                msg::encode_info(out, &info, self.platform.entities());
+                let info = Info {
+                    name: &self.config.name,
+                    model: P::MODEL,
+                    firmware: P::FIRMWARE,
+                    mac: self.platform.mac(),
+                    revision: self.revision,
+                };
+                msg::encode_info(out, &info, &self.entities(only));
             }
             Op::Refresh => {
                 self.last_state.clear();
@@ -473,7 +544,18 @@ impl<P: Platform> Node<P> {
                     self.platform.save(&self.config, false);
                     return Ok(Status::Ok);
                 }
-                return Ok(self.platform.write(entity, value));
+                if self.drives(entity) {
+                    return Err(Rejected);
+                }
+                // Held back on the way, by somebody or by a bad network, or sent before a restart. The
+                // people at the gate do not expect it any more.
+                let in_time = |args: &mut Reader, now: u64| {
+                    args.u32().is_ok_and(|until| until.wrapping_sub(now as u32) <= msg::PRESS_MS)
+                };
+                if self.read_control(entity).is_some() && !in_time(args, self.platform.now_ms()) {
+                    return Ok(Status::Stale);
+                }
+                return Ok(self.write_control(entity, value).unwrap_or_else(|| self.platform.write(entity, value)));
             }
             Op::Identify => self.platform.identify(),
             Op::Rename => {
@@ -482,6 +564,7 @@ impl<P: Platform> Node<P> {
                     return Err(Rejected);
                 }
                 self.config.name = name.into();
+                self.revision = self.revision.wrapping_add(1);
                 self.platform.save(&self.config, false);
             }
             Op::WifiScan => {
@@ -545,12 +628,12 @@ impl<P: Platform> Node<P> {
                 return Ok(self.platform.history(cursor, out));
             }
             Op::State => {
-                let entities = self.platform.entities();
-                out.u8(entities.len() as u8);
-                for e in entities {
-                    out.u8(e.id).i32(self.read(e.id));
-                }
+                let values = self.values(only);
+                self.encode_state(&values, out);
             }
+            Op::Control => return self.edit_control(args, out),
+            Op::Share => return self.edit_share(args),
+            Op::Controls => self.encode_controls(out),
         }
         Ok(Status::Ok)
     }
@@ -558,7 +641,9 @@ impl<P: Platform> Node<P> {
     /// Pushes changes. Call often.
     pub fn poll(&mut self) {
         let now = self.platform.now_ms();
+        self.end_pulses(now);
         if self.reboot_at.is_some_and(|at| now >= at) {
+            self.rest();
             self.platform.reboot();
             return;
         }
@@ -581,6 +666,7 @@ impl<P: Platform> Node<P> {
         }
         if let Some(at) = self.sleep_at {
             if now >= at {
+                self.rest();
                 self.platform.sleep(SLEEP_SECONDS);
             } else if now >= self.next_state_at {
                 self.next_state_at = now + FAREWELL_STEP_MS;
@@ -616,12 +702,11 @@ impl<P: Platform> Node<P> {
 
     /// Controls and inputs are pushed at once, sensors every second.
     fn push_state(&mut self, now: u64) {
-        let entities = self.platform.entities();
-        let values: Vec<i32> = entities.iter().map(|e| self.read(e.id)).collect();
+        let values = self.values(None);
         let changed = self.last_state.len() != values.len()
-            || entities.iter().zip(values.iter().zip(&self.last_state)).any(|(e, (new, old))| {
-                let analog = e.kind == Kind::Gpio as u8 && msg::gpio::unpack(*new).0 == msg::gpio::ANALOG;
-                new != old && e.kind != Kind::Sensor as u8 && !analog
+            || values.iter().zip(&self.last_state).any(|(new, old)| {
+                let analog = new.kind == Kind::Gpio as u8 && msg::gpio::unpack(new.value).0 == msg::gpio::ANALOG;
+                new != old && new.kind != Kind::Sensor as u8 && !analog
             });
         if !changed && now < self.next_state_at {
             return;
@@ -629,13 +714,29 @@ impl<P: Platform> Node<P> {
         self.next_state_at = now + 1000;
         self.seq += 1;
         let seq = self.seq;
+        let mut body = vec![0; MAX_PLAIN];
+        let mut w = Writer::new(&mut body);
+        self.encode_state(&values, w.u8(msg::STATE).u32(seq));
+        let len = w.finish().unwrap_or(0);
         self.push(|w| {
-            w.u8(msg::STATE).u32(seq).u8(entities.len() as u8);
-            for (e, v) in entities.iter().zip(&values) {
-                w.u8(e.id).i32(*v);
-            }
+            w.raw(&body[..len]);
         });
         self.last_state = values;
+    }
+
+    fn values(&mut self, only: Option<u8>) -> Vec<Value> {
+        let mut values: Vec<_> =
+            self.entities(only).iter().map(|e| Value { id: e.id, kind: e.kind, value: 0 }).collect();
+        values.iter_mut().for_each(|v| v.value = self.read(v.id));
+        values
+    }
+
+    fn encode_state(&self, values: &[Value], w: &mut Writer) {
+        w.u8(values.len() as u8);
+        for v in values {
+            w.u8(v.id).i32(v.value);
+        }
+        w.u32(self.platform.now_ms() as u32).u8(self.revision);
     }
 
     /// Sends a message on every live link: losing one of them loses nothing.

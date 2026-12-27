@@ -8,10 +8,14 @@
 import { Chart } from "./chart.js";
 import * as connection from "./connection.js";
 
-const KIND = { sensor: 0, binary: 1, light: 2, gpio: 3, switch: 4 };
+const KIND = { sensor: 0, binary: 1, light: 2, gpio: 3, switch: 4, button: 5 };
 const UNIT = { celsius: 1, dbm: 2, bytes: 3, seconds: 4 };
-const FLAG = { diagnostic: 1, analog: 2 };
+const FLAG = { diagnostic: 1, analog: 2, start: 4, used: 8 };
 const PIN = { off: 0, input: 1, pullUp: 2, pullDown: 3, output: 4, analog: 5 };
+/** What presses a button. A switch takes 0 and 1. */
+const PRESS = 2;
+/** Every control has a number from here on. */
+const CONTROLS = 200;
 
 const ENTITY = {
   chip_temperature: "Temperatura układu",
@@ -41,6 +45,10 @@ const ERROR = {
   refused: "Sterownik nie przyjmuje teraz logowania. Jeśli nie ma jeszcze PIN-u, ustaw go w hubie.",
   impostor: "To nie jest Twój sterownik. Nie podawaj tu żadnych haseł.",
   silent: "Sterownik nie odpowiada przez Bluetooth. Czy Bluetooth dla telefonów jest włączony?",
+  late: `Brak połączenia ${connection.PEER}.`,
+  unreachable: "Cloudflare nie ma teraz połączenia ze sterownikiem.",
+  unsure: "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim naciśniesz znowu.",
+  stale: "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie.",
   no_tool: "Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash.",
   no_firmware: "Brakuje zbudowanego firmware'u. Uruchom: cd firmware && cargo build --release.",
   flash_failed: "Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie.",
@@ -200,7 +208,9 @@ function sensorCard(device, entity) {
   const retry = h("button", { hidden: true }, "Spróbuj ponownie");
   let version = 0;
   let previous = 0;
+  let wanted = false;
   async function load() {
+    wanted = false;
     const mine = ++version;
     retry.hidden = true;
     chart.span = Number(range.value) * 60000;
@@ -221,11 +231,21 @@ function sensorCard(device, entity) {
   }
   retry.addEventListener("click", load);
   range.addEventListener("change", load);
-  if (local || connection.hub) load();
+  const root = h("section.card.live", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), value,
+    ...(local ? [range, note, retry] : []), chart.root);
+  // A week of measurements takes a while, and a button on the same page must not wait for it.
+  if (local || connection.hub) {
+    const seen = new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting) return;
+      seen.disconnect();
+      wanted = true;
+    });
+    seen.observe(root);
+  }
   return {
-    root: h("section.card.live", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), value,
-      ...(local ? [range, note, retry] : []), chart.root),
+    root,
     update(e, now, online, d) {
+      if (wanted && online) load();
       if (local && online && previous && now - previous > 90000) load();
       if (online) previous = now;
       const saving = d.entities.some((x) => x.name === "power_save" && x.value);
@@ -276,29 +296,216 @@ function lightCard(device, entity) {
   };
 }
 
-function switchCard(device, entity) {
+/** The switch for saving energy. The other ones are controls of the owner. */
+function powerCard(device, entity) {
   const control = h("input", { type: "checkbox", role: "switch", ariaLabel: ENTITY[entity.name] ?? entity.name });
-  const saving = entity.name === "power_save";
   const note = h("p.small", { role: "status" });
   control.addEventListener("change", () => act(control, () =>
     post(`/api/devices/${device.id}/set`, { entity: entity.id, value: control.checked ? 1 : 0 })));
   return {
     root: h("section.card", {},
       h("div.row.between", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), h("span.switch", {}, control)),
-      ...(saving ? [h("p.muted.small", {}, "Sterownik śpi i budzi się co 5 minut na kilka sekund, żeby wysłać dane. We śnie dioda i wyjścia są wyłączone, a po każdym wybudzeniu piny wracają do trybu „Wyłączony”.")] : []),
+      h("p.muted.small", {}, "Sterownik śpi i budzi się co 5 minut na kilka sekund, żeby wysłać dane. We śnie dioda, wyjścia, przyciski i linki nie działają, a po każdym wybudzeniu piny wracają do trybu „Wyłączony”."),
       note),
-    update(e, _, online, d) {
-      const waiting = saving && d.power_save !== null;
+    update(e, _, _online, d) {
       // The hub keeps a change of this one for a sleeping device.
-      const usable = online || saving;
-      if (!control.disabled || !usable) control.checked = Boolean(waiting ? d.power_save : e.value);
-      if (!usable) control.disabled = true;
-      else if (this.usable === false) control.disabled = false;
-      this.usable = usable;
+      const waiting = d.power_save !== null;
+      if (!control.disabled) control.checked = Boolean(waiting ? d.power_save : e.value);
       note.hidden = !waiting;
       if (waiting) put(note, `${d.power_save ? "Włączy" : "Wyłączy"} się przy najbliższym połączeniu ze sterownikiem${d.wakes ? `, około ${clock(d.wakes)}` : ""}.`);
     },
   };
+}
+
+/** A button or a switch that the owner made out of a pin. */
+function controlCard(device, entity) {
+  const pulse = entity.kind === KIND.button;
+  const press = h("button.press", { type: "button" }, "Łączenie…");
+  const name = h("h2");
+  const state = h("p.small.muted", { role: "status" });
+  const manage = device.limited ? null : managePart(device, entity);
+  let on = false;
+  let done = 0;
+  press.addEventListener("click", () => act(press, async () => {
+    await post(`/api/devices/${device.id}/set`, { entity: entity.id, value: pulse ? PRESS : on ? 0 : 1 });
+    done = Date.now();
+    put(state, "Gotowe, sterownik potwierdził.");
+  }));
+  return {
+    root: h("section.card.control", {}, name, press, state, ...(manage ? [manage.root] : [])),
+    update(e, _, online) {
+      on = e.value === 1;
+      put(name, e.name);
+      put(press, pulse ? "Naciśnij" : e.value === null ? "Łączenie…" : on ? "Wyłącz" : "Włącz");
+      press.classList.toggle("on", on);
+      if (!pulse) press.ariaPressed = String(on);
+      // The button itself waits for the answer to a press.
+      if (online !== this.wasOnline) press.disabled = !online;
+      this.wasOnline = online;
+      if (Date.now() - done > 4000) put(state, !online ? "Brak połączenia" : on ? "Włączone" : pulse ? "" : "Wyłączone");
+    },
+  };
+}
+
+const PULSES = [[500, "Impuls pół sekundy, jak dzwonek: brama, domofon"], [1000, "Impuls 1 sekunda"], [3000, "Impuls 3 sekundy"], [10000, "Impuls 10 sekund"], [0, "Przełącznik: włącz i wyłącz"]];
+
+/** Makes a control, or changes `old`. Calls `done` with its number. */
+function controlForm(device, old, done) {
+  const name = field("Nazwa", "name", { required: true, maxLength: 24, placeholder: "Brama", value: old?.name ?? "" });
+  const free = device.entities.filter((e) => e.kind === KIND.gpio && !(e.flags & (FLAG.start | FLAG.used)));
+  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, "Wybierz pin"), ...free.map((e) => h("option", { value: e.id }, e.name)));
+  const choices = old && !PULSES.some(([ms]) => ms === old.pulse) ? [[old.pulse, `Impuls ${number(old.pulse / 1000, 1)} s`], ...PULSES] : PULSES;
+  const pulse = h("select", { name: "pulse" }, ...choices.map(([ms, text]) => h("option", { value: ms, selected: ms === (old?.pulse ?? 500) }, text)));
+  const inverted = h("select", { name: "inverted" },
+    h("option", { value: 1, selected: old?.inverted ?? true }, "Stan niski (większość gotowych modułów)"),
+    h("option", { value: 0, selected: !(old?.inverted ?? true) }, "Stan wysoki"));
+  const save = h("button.primary", {}, old ? "Zapisz zmiany" : "Dodaj przycisk");
+  const form = h("form.lines", {}, name,
+    ...(old ? [] : [h("label", {}, "Pin, do którego podłączony jest przekaźnik", pin)]),
+    h("label", {}, "Działanie", pulse),
+    h("label", {}, "Przekaźnik załącza", inverted),
+    h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."),
+    h("div.row", {}, save));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(save, async () => {
+      const value = { id: old?.id ?? 0, pin: old?.pin ?? Number(pin.value), name: form.elements.name.value.trim(), pulse: Number(pulse.value), inverted: inverted.value === "1" };
+      if (!value.name) throw new Error("Podaj nazwę.");
+      // The device counts bytes, and Polish letters take two.
+      if (new TextEncoder().encode(value.name).length > 24) throw new Error("Ta nazwa jest za długa.");
+      await post(`/api/devices/${device.id}/control`, value);
+      done();
+    });
+  });
+  return form;
+}
+
+/** The place for a new control. Without any, it says what they are for. */
+function addPart(device, count) {
+  const box = h("div");
+  const add = h(count ? "button" : "button.primary", { type: "button" }, "Dodaj przycisk");
+  add.addEventListener("click", () => {
+    add.hidden = true;
+    const form = controlForm(device, null, () => toast("Dodano. Naciśnij go na próbę, a potem udostępnij domownikom."));
+    box.append(form);
+    form.elements.name.focus();
+  });
+  if (count >= 6) return h("p.muted.small", {}, "To już największa liczba przycisków: 6.");
+  if (count) return h("div.add", {}, add, box);
+  return h("section.card.add", {}, h("h2", {}, "Przyciski"),
+    h("p", {}, "Podłącz przekaźnik i zrób z niego przycisk, na przykład „Brama”. Przycisk ma też własną stronę, którą możesz wysłać rodzinie. Kto ma ten link, nie widzi reszty panelu."), add, box);
+}
+
+/** The links to a control, and its settings. */
+function managePart(device, entity) {
+  const path = `/api/devices/${device.id}`;
+  const id = `control-${entity.id}`;
+  const body = h("div.body");
+  const root = h("details.manage", { open: view.open.has(id) }, h("summary", {}, "Udostępnij lub zmień"), body);
+  async function load() {
+    body.replaceChildren(h("p.muted", {}, "Wczytuję…"));
+    let all;
+    try {
+      all = await post(`${path}/controls`);
+    } catch (e) {
+      const retry = h("button", { type: "button" }, "Spróbuj ponownie");
+      retry.addEventListener("click", load);
+      return body.replaceChildren(h("p", {}, e.message), retry);
+    }
+    const own = all.controls.find((c) => c.id === entity.id);
+    if (!own) return;
+    const links = all.links.filter((l) => l.control === entity.id);
+    const who = field("Dla kogo", "who", { required: true, maxLength: 24, placeholder: "Mama" });
+    const make = h("button.primary", {}, "Utwórz link");
+    const form = h("form.lines", {}, who, h("div.row", {}, make));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      act(make, async () => {
+        const name = form.elements.who.value.trim();
+        if (!name) throw new Error("Podaj, dla kogo jest ten link.");
+        if (new TextEncoder().encode(name).length > 24) throw new Error("Ta nazwa jest za długa.");
+        const { key } = await post(`${path}/share`, { control: entity.id, name });
+        showLink(device.id, own, name, key);
+        load();
+      });
+    });
+    const remove = h("button.danger", { type: "button" }, "Usuń przycisk");
+    remove.addEventListener("click", async () => {
+      if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony, a wszystkie linki do tego przycisku przestaną działać.", "Usuń przycisk"))
+        act(remove, () => post(`${path}/control-remove`, { id: entity.id }));
+    });
+    body.replaceChildren(
+      h("h3", {}, "Linki dla innych"),
+      h("p.muted.small", {}, "Link otwiera stronę tylko z tym przyciskiem, bez PIN-u. Każdej osobie daj osobny, wtedy cofniesz go bez kłopotu dla reszty. Zmiana PIN-u nie cofa linków."),
+      h("ul.shares", {}, ...links.map((l) => {
+        const end = h("button.danger", { type: "button", ariaLabel: `Cofnij link: ${l.name}` }, "Cofnij");
+        end.addEventListener("click", async () => {
+          if (!(await confirm(`Cofnąć link „${l.name}”?`, "Przestanie działać od razu. Nowy możesz utworzyć w każdej chwili.", "Cofnij link"))) return;
+          act(end, async () => {
+            await post(`${path}/unshare`, { id: l.id });
+            load();
+          });
+        });
+        return h("li.row.between", {}, h("span", {}, l.name), end);
+      })),
+      form,
+      h("h3", {}, "Ustawienia przycisku"),
+      controlForm(device, own, () => {
+        toast("Zapisano.");
+        load();
+      }),
+      h("div.row", {}, remove));
+  }
+  root.addEventListener("toggle", () => {
+    remember(id, root.open);
+    if (root.open) load();
+  });
+  return { root };
+}
+
+/** Where the page of a control is reachable, for somebody who is not at home if possible. */
+function shareBase(d) {
+  if (!connection.hub && location.protocol === "https:") return location.origin;
+  const domain = d.net?.tunnel?.domain;
+  return domain ? `https://${domain}` : `http://watra-${d.id}.local`;
+}
+
+/** Shows a new link. Nobody can show it again: the device knows only half of its key. */
+async function showLink(id, control, who, key) {
+  const d = latest.devices.find((x) => x.id === id);
+  const bytes = [...key.match(/../g).map((b) => parseInt(b, 16)), control.id, control.pulse ? 1 : 0, ...new TextEncoder().encode(control.name)];
+  const secret = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  const url = `${shareBase(d)}/przycisk#${secret}`;
+  const text = h("input", { readOnly: true, value: url, ariaLabel: "Link" });
+  const copy = h("button", { type: "button" }, "Kopiuj link");
+  copy.addEventListener("click", () => act(copy, async () => {
+    text.select();
+    // Only a page with HTTPS gets the first one.
+    if (navigator.clipboard) await navigator.clipboard.writeText(url);
+    else if (!document.execCommand("copy")) throw new Error("Zaznacz link i skopiuj go ręcznie.");
+    copy.textContent = "Skopiowano";
+  }));
+  const send = h("button.primary", { type: "button", hidden: !navigator.share }, "Wyślij…");
+  send.addEventListener("click", () => navigator.share({ title: control.name, url }).catch(() => {}));
+  const close = h("button", { type: "button" }, "Gotowe");
+  const home = url.startsWith("http:");
+  const dialog = h("dialog.share", { ariaLabel: `Link: ${who}` },
+    h("h2", {}, `„${control.name}” dla: ${who}`),
+    h("p", {}, "Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz."),
+    ...(home ? [h("p.note", {}, "Ten link działa tylko w domowej sieci Wi-Fi. Żeby działał wszędzie, włącz najpierw dostęp z internetu w Ustawieniach, a potem utwórz link jeszcze raz.")] : []),
+    ...(d.net && !d.net.web ? [h("p.note", {}, "Strona zacznie działać, gdy ustawisz PIN w Ustawieniach.")] : []),
+    h("div.code"), text, h("div.row", {}, send, copy, close),
+    h("p.muted.small", {}, "Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili."));
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  try {
+    const { qr } = await import("./qr.js");
+    dialog.querySelector(".code").append(picture(qr(url)));
+  } catch {
+    // Too long for the code. The link itself is still there.
+  }
 }
 
 function pinRow(device, entity) {
@@ -319,7 +526,9 @@ function pinRow(device, entity) {
   mode.addEventListener("change", () => act(mode, () => set(Number(mode.value), 0)));
   level.addEventListener("change", () => act(level, () => set(PIN.output, level.checked ? 1 : 0)));
   return {
-    root: h("div.pin", {}, h("b", {}, entity.name), mode, h("span.value", {}, output, text)),
+    root: entity.flags & FLAG.used
+      ? h("div.pin.used", {}, h("b", {}, entity.name), h("span.muted.small", {}, "Steruje nim Twój przycisk"))
+      : h("div.pin", {}, h("b", {}, entity.name), mode, h("span.value", {}, output, text)),
     update(e, _, online) {
       const m = (e.value ?? 0) & 0xff;
       const l = ((e.value ?? 0) >> 8) & 0xffff;
@@ -394,11 +603,13 @@ function wifiCard(device) {
     });
   });
   const failed = h("p", { role: "status" });
+  const part = setting("wifi", "Wi-Fi", status, failed, h("div.row", {}, scan, forget), list.root, form);
   return {
-    root: h("section.card", {}, h("h2", {}, "Sieć Wi-Fi"), status, failed, list.root, form, h("div.row", {}, scan, forget)),
+    root: part.root,
     update(d) {
       const n = d.net;
-      put(status, !n || n.state === 0 ? "Sieć nie jest ustawiona."
+      part.status(...ways(d).wifi);
+      put(status, !n ? "Sprawdzam…" : n.state === 0 ? "Sieć nie jest ustawiona."
         : n.trying ? `Sprawdzam połączenie z „${n.ssid}”…`
         : n.state === 2 ? `Połączono z „${n.ssid}”, adres ${n.ip}.`
         : n.state === 3 ? `Nie można połączyć z „${n.ssid}”: ${WIFI_FAILURE[n.detail] ?? n.detail}. Próbuję dalej.`
@@ -461,26 +672,84 @@ function passwordPart({ path, name, label, set, change, saved, off }) {
   };
 }
 
+/** What stays open while the page is built again. */
+const view = { tab: "use", open: new Set() };
+const remember = (id, open) => view.open[open ? "add" : "delete"](id);
+
+/** One part of the settings: how it is doing in one line, and the rest after a tap. */
+function setting(id, name, ...children) {
+  const dot = h("span.dot", { hidden: true });
+  const text = h("span.muted.small");
+  const root = h("details.card.setting", { open: view.open.has(id) },
+    h("summary", {}, dot, h("b", {}, name), text), h("div.body", {}, ...children));
+  root.id = `setting-${id}`;
+  root.addEventListener("toggle", () => remember(id, root.open));
+  return {
+    root,
+    status(kind, words) {
+      dot.hidden = false;
+      dot.className = `dot ${kind}`;
+      put(text, words);
+    },
+  };
+}
+
+/** How the ways to the device are doing: the kind of the dot, and a few words. */
+function ways(d) {
+  const n = d.net;
+  const all = { wifi: ["busy", "sprawdzam"], internet: ["busy", "sprawdzam"], bluetooth: ["busy", "sprawdzam"] };
+  if (!n) return all;
+  const { domain, state, detail } = n.tunnel ?? {};
+  all.wifi = n.trying ? ["busy", "sprawdzam"] : [["off", "nieustawione"], ["busy", "łączy się"], ["good", "połączono"], ["bad", "brak sieci"]][n.state] ?? ["busy", "łączy się"];
+  all.internet = !domain ? ["off", "wyłączony"] : state === 2 ? ["good", "działa"] : detail ? ["bad", "nie działa"] : ["busy", "łączy się"];
+  all.bluetooth = n.bluetooth ? ["good", "włączony"] : ["off", "wyłączony"];
+  if (!d.online) for (const k of Object.keys(all)) all[k] = ["off", "nie wiadomo"];
+  return all;
+}
+
+/** The same at the top of the page. A tap leads to the settings of that way. */
+function waysRow(go) {
+  const parts = Object.entries({ wifi: "Wi-Fi", internet: "Internet", bluetooth: "Bluetooth" }).map(([id, name]) => {
+    const [dot, words] = [h("span.dot"), h("span.muted.small")];
+    const b = h("button.way", { type: "button" }, dot, h("b", {}, name), words);
+    b.addEventListener("click", () => go(id));
+    return { id, dot, words, b };
+  });
+  return {
+    root: h("div.ways", {}, ...parts.map((p) => p.b)),
+    update(d) {
+      const all = ways(d);
+      for (const { id, dot, words } of parts) {
+        dot.className = `dot ${all[id][0]}`;
+        put(words, all[id][1]);
+      }
+      // Older firmware has none of this.
+      this.root.hidden = Boolean(d.net) && d.net.tunnel == null;
+    },
+  };
+}
+
 /** The page that the device serves by itself, for phones without the hub. */
 function panelCard(device) {
   const note = h("p");
   const link = h("div.panel-link", { hidden: true });
   const pin = passwordPart({
-    path: `/api/devices/${device.id}/pin`, name: "pin", label: "PIN", set: "Ustaw PIN i włącz panel", change: "Zmień PIN",
+    path: `/api/devices/${device.id}/pin`, name: "pin", label: connection.hub ? "PIN" : "Nowy PIN", set: "Ustaw PIN i włącz panel", change: "Zmień PIN",
     saved: "PIN zapisany. Inne telefony muszą zalogować się od nowa.", off: connection.hub ? "Wyłącz panel" : null,
   });
-  const tunnel = tunnelPart(device);
+  const part = setting("panel", connection.hub ? "Panel na telefonie" : "PIN do panelu", note, link, pin.root,
+    h("p.muted.small", {}, "Zmiana PIN-u wylogowuje inne telefony. Linki do przycisków działają dalej, cofasz je osobno przy każdym przycisku."));
   let shown;
   return {
-    root: h("section.card", {}, h("h2", {}, connection.hub ? "Panel na telefonie" : "Dostęp do panelu"), note, link, pin.root, tunnel.root),
+    root: part.root,
     update(d) {
       // Older firmware says nothing about a panel.
-      this.root.hidden = d.net?.web == null;
+      this.root.hidden = Boolean(d.net) && d.net.web == null;
       const on = Boolean(d.net?.web);
+      if (d.net) part.status(on ? "good" : "off", on ? "ustawiony" : "wyłączony");
       put(note, on ? "Sterownik pokazuje swój panel sam, bez huba. Telefon podaje PIN tylko raz."
         : "Sterownik może sam pokazywać swój panel, bez huba. Otworzy go ten, kto zna PIN.");
       pin.update(on, d.online);
-      tunnel.update(d);
       const domain = d.net?.tunnel?.domain;
       const address = domain ? `https://${domain}/` : d.net?.state === 2 ? `http://${d.net.ip}/` : null;
       link.hidden = !on || !address || !connection.hub;
@@ -494,66 +763,124 @@ function panelCard(device) {
 /** Phones over Bluetooth, with a password of its own. */
 function bluetoothCard(device) {
   const note = h("p");
-  const part = passwordPart({
+  const password = passwordPart({
     path: `/api/devices/${device.id}/bluetooth`, name: "password", label: "Hasło Bluetooth", set: "Włącz Bluetooth", change: "Zmień hasło",
     saved: "Hasło Bluetooth zapisane.", off: "Wyłącz Bluetooth",
   });
+  const part = setting("bluetooth", "Bluetooth dla telefonu", note,
+    h("p.muted.small", {}, "Działa w Chrome na Androidzie i komputerze, ze strony otwartej przez HTTPS, czyli po włączeniu dostępu z internetu. Otwarta raz działa potem bez sieci. Safari na iPhonie nie obsługuje Bluetooth."), password.root);
   return {
-    root: h("section.card", {}, h("h2", {}, "Bluetooth dla telefonu"), note,
-      h("p.muted.small", {}, "Działa w Chrome na Androidzie i komputerze, ze strony otwartej przez HTTPS, czyli po włączeniu dostępu z internetu. Otwarta raz działa potem bez sieci. Safari na iPhonie nie obsługuje Bluetooth."), part.root),
+    root: part.root,
     update(d) {
-      this.root.hidden = d.net?.bluetooth == null;
+      this.root.hidden = Boolean(d.net) && d.net.bluetooth == null;
       const on = Boolean(d.net?.bluetooth);
+      part.status(...ways(d).bluetooth);
       put(note, on ? "Włączony. Telefon może sterować bez sieci Wi-Fi i bez internetu." : "Wyłączony. Możesz sterować z telefonu także wtedy, gdy nie działa sieć.");
-      part.update(on, d.online);
+      password.update(on, d.online);
     },
   };
 }
 
 /** The same panel from the internet, through Cloudflare Tunnel. */
-function tunnelPart(device) {
+function tunnelCard(device) {
   const path = `/api/devices/${device.id}/tunnel`;
-  const note = h("p");
-  const domain = h("input", { name: "domain", required: true, maxLength: 100, placeholder: "brama.example.com", autocapitalize: "off", spellcheck: false });
-  const token = h("input", { name: "token", type: "password", required: true, autocomplete: "off" });
-  const save = h("button", {}, "Włącz dostęp z internetu");
-  const off = h("button.danger", { type: "button" }, "Wyłącz dostęp z internetu");
-  const form = h("form.lines", {},
-    h("label", {}, "Domena", domain),
-    h("label", {}, "Token tunelu z Cloudflare", token),
-    h("p.muted.small", {}, "Token trafia tylko do sterownika. Hub go nie zapamiętuje."),
-    h("div.row", {}, save));
+  const domain = field("Domena panelu", "domain", { required: true, maxLength: 100, placeholder: "brama.example.com", inputMode: "url" });
+  const token = field("Token albo całe polecenie z Cloudflare", "token", { type: "password", required: true });
+  const save = h("button.primary", {}, "Zapisz i połącz");
+  const cancel = h("button", { type: "button" }, "Anuluj");
+  const form = h("form.lines", {}, domain, token,
+    h("p.muted.small", {}, "Token trafia tylko do sterownika, w zaszyfrowanej sesji."), h("div.row", {}, save, cancel));
+  const outside = (href, text) => h("a", { href, target: "_blank", rel: "noreferrer" }, text);
+  const guide = h("div.body", {},
+    h("p", {}, "Po włączeniu otworzysz panel i przyciski z każdego miejsca, pod własną domeną. Potrzebujesz bezpłatnego konta Cloudflare z dodaną domeną."),
+    h("ol.steps", {},
+      h("li", {}, "Otwórz ", outside("https://dash.cloudflare.com/?to=/:account/tunnels", "Networking → Tunnels w Cloudflare"), " i wybierz ", h("b", {}, "Create a tunnel"), ". Nazwa jest dowolna."),
+      h("li", {}, "Cloudflare pokaże polecenie instalacji. Skopiuj je w całości i wklej poniżej jako token. Niczego nie instaluj."),
+      h("li", {}, "W tunelu, w zakładce ", h("b", {}, "Routes"), ", wybierz ", h("b", {}, "Add route → Published application"), ". Podaj poddomenę, na przykład „brama”, a jako Service URL wpisz ", h("code", {}, "http://localhost"), "."),
+      h("li", {}, "Wpisz poniżej tę samą domenę i zapisz. Zielona kropka znaczy, że sterownik połączył się z Cloudflare.")),
+    h("p.muted.small", {}, "Cloudflare nie widzi poleceń ani stanu, ale podaje stronę, więc musisz mu ufać. Wybierz dłuższy PIN."));
+  const status = h("p", { role: "status" });
+  const open = h("a.button", { target: "_blank", rel: "noreferrer" }, "Otwórz i sprawdź");
+  const change = h("button", { type: "button" }, "Zmień domenę lub token");
+  const off = h("button.danger", { type: "button" }, "Wyłącz");
+  const running = h("div.body", {}, status, h("div.row", {}, open, change, off));
+  const first = h("p.note", {}, "Najpierw ustaw PIN. Bez niego panel nie może być dostępny z internetu.");
+  const part = setting("internet", "Dostęp z internetu", first, running, guide, form);
+  let editing = false;
+  let now = device;
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     act(save, async () => {
-      await post(path, { domain: domain.value, token: token.value });
-      token.value = "";
-      toast("Zapisano. Sterownik łączy się z Cloudflare.");
+      await post(path, { domain: form.elements.domain.value, token: form.elements.token.value });
+      form.reset();
+      editing = false;
+      toast("Zapisano. Sterownik łączy się z Cloudflare, to trwa kilkanaście sekund.");
     });
   });
-  off.addEventListener("click", () => act(off, () => post(path, { domain: "", token: "" })));
-  const root = h("div.tunnel", {}, h("h3", {}, "Dostęp z internetu"), note, form, off);
+  change.addEventListener("click", () => {
+    editing = true;
+    form.elements.domain.value = now.net.tunnel.domain;
+    draw(now);
+    form.elements.token.focus();
+  });
+  cancel.addEventListener("click", () => {
+    editing = false;
+    draw(now);
+  });
+  off.addEventListener("click", async () => {
+    if (await confirm("Wyłączyć dostęp z internetu?", "Panel i linki będą działać tylko w domowej sieci. Żeby włączyć go znowu, trzeba podać token.", "Wyłącz"))
+      act(off, () => post(path, { domain: "", token: "" }));
+  });
+  function draw(d) {
+    now = d;
+    const t = d.net?.tunnel;
+    part.root.hidden = Boolean(d.net) && !t;
+    part.status(...ways(d).internet);
+    // Without the panel there is nothing to show to the internet.
+    first.hidden = !d.net || d.net.web;
+    const [ready, set] = [Boolean(t && d.net.web), Boolean(t?.domain)];
+    running.hidden = !ready || !set;
+    guide.hidden = !ready || (set && !editing);
+    form.hidden = guide.hidden;
+    cancel.hidden = !set;
+    save.disabled = off.disabled = change.disabled = !d.online;
+    if (running.hidden) return;
+    open.href = `https://${t.domain}/`;
+    open.hidden = t.state !== 2;
+    put(status, t.state === 2 ? `Połączono z Cloudflare. Panel ma adres https://${t.domain}`
+      : t.detail ? `Nie można połączyć z Cloudflare: ${TUNNEL_FAILURE[t.detail] ?? t.detail}. Próbuję dalej.`
+      : "Łączenie z Cloudflare…");
+  }
+  return { root: part.root, update: draw };
+}
+
+/** Finds the board among others, and explains its light. */
+function lightPart(device) {
+  const show = h("button", { type: "button" }, "Zaświeć diodę");
+  show.addEventListener("click", () => act(show, async () => {
+    await post(`/api/devices/${device.id}/identify`);
+    toast("Dioda świeci mocno na biało przez 5 sekund.");
+  }));
+  const legend = [
+    ["good", "Zielona", "wszystko działa"],
+    ["good blink", "Miga na zielono", "uruchamia się albo łączy z siecią"],
+    ["warn", "Żółta", "działa w domu, ale nie z internetu"],
+    ["bad", "Czerwona", "nie może połączyć się z siecią Wi-Fi"],
+    ["blue blink", "Miga na niebiesko", "czeka na pierwszą konfigurację"],
+    ["bad blink", "Szybko miga na czerwono", "trzymasz BOOT, zaraz skasuje ustawienia"],
+  ];
   return {
-    root,
+    root: setting("light", "Dioda na płytce", h("p", {}, "Na co dzień świeci najsłabiej, jak się da. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę."), h("div.row", {}, show),
+      h("ul.legend", {}, ...legend.map(([kind, name, what]) => h("li", {}, h(`span.dot.${kind.replace(" ", ".")}`), h("span", {}, h("b", {}, name), `: ${what}`))))).root,
     update(d) {
-      const t = d.net?.tunnel;
-      // Without the panel there is nothing to show to the internet.
-      root.hidden = !t || !d.net.web;
-      if (root.hidden) return;
-      const failure = TUNNEL_FAILURE[t.detail] ?? t.detail;
-      put(note, !t.domain ? "Sterownik może sam połączyć się z Cloudflare i pokazać ten panel pod Twoją domeną. Cloudflare nie widzi poleceń ani stanu, ale podaje stronę, więc musisz mu ufać."
-        : t.state === 2 ? `Panel jest dostępny pod adresem https://${t.domain}`
-        : failure ? `Nie można połączyć z Cloudflare: ${failure}. Próbuję dalej.`
-        : "Łączenie z Cloudflare…");
-      form.hidden = Boolean(t.domain);
-      off.hidden = !t.domain;
-      save.disabled = off.disabled = !d.online;
+      if (d.online !== this.was) show.disabled = !d.online;
+      this.was = d.online;
     },
   };
 }
 
 async function linkParts(address, d) {
-  // Only the hub has this file.
+  // Seldom needed, so it does not make the page slower for everybody.
   const { qr } = await import("./qr.js");
   return [
     picture(qr(address)),
@@ -566,7 +893,7 @@ async function linkParts(address, d) {
 
 /** A QR code needs a bright margin, also in the dark theme. */
 function picture(modules) {
-  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z adresem panelu" });
+  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z adresem" });
   canvas.width = canvas.height = modules.length + 8;
   const c = canvas.getContext("2d");
   c.fillStyle = "#fff";
@@ -576,7 +903,7 @@ function picture(modules) {
   return canvas;
 }
 
-function factsCard() {
+function factsCard(...actions) {
   const list = h("dl.facts");
   const rows = new Map();
   const fact = (name, value) => {
@@ -588,7 +915,7 @@ function factsCard() {
     put(rows.get(name), value);
   };
   return {
-    root: h("section.card", {}, h("h2", {}, "O sterowniku"), list),
+    root: setting("about", "O sterowniku", list, h("div.row", {}, ...actions)).root,
     update(d) {
       for (const e of d.entities) {
         if (e.kind === KIND.binary || e.flags & FLAG.diagnostic) fact(ENTITY[e.name] ?? e.name, show(e));
@@ -600,25 +927,28 @@ function factsCard() {
   };
 }
 
+const TABS = { use: "Sterowanie", pins: "Piny", settings: "Ustawienia" };
+
 class DevicePage {
   constructor(device) {
     this.id = device.id;
     this.shape = shape(device);
     const path = `/api/devices/${device.id}`;
     this.name = h("h1");
-    this.sub = h("p.muted");
-    this.identify = h("button", { type: "button" }, "Mignij diodą");
+    this.sub = h("p.muted.small");
     const rename = h("button", { type: "button" }, "Zmień nazwę");
     const reboot = h("button", { type: "button" }, "Uruchom ponownie");
-    const forget = h("button.danger", { type: "button" }, "Usuń");
+    const forget = h("button.danger", { type: "button" }, "Usuń z huba");
     const reset = h("button.danger", { type: "button" }, "Ustawienia fabryczne");
-    this.online = [this.identify, rename, reboot, reset];
-    this.identify.addEventListener("click", () => act(this.identify, () => post(`${path}/identify`)));
+    this.online = [rename, reboot, reset];
     reboot.addEventListener("click", () => act(reboot, async () => {
       await post(`${path}/reboot`);
       toast("Sterownik uruchamia się ponownie.");
     }));
-    rename.addEventListener("click", () => this.rename(path, rename));
+    rename.addEventListener("click", () => {
+      scrollTo({ top: 0 });
+      this.rename(path, rename);
+    });
     forget.addEventListener("click", async () => {
       const ok = await confirm("Usunąć sterownik z huba?", "Sterownik z ustawionym PIN-em działa dalej samodzielnie. Bez PIN-u wróci do ustawień fabrycznych. Ponowne dodanie wymaga kabla USB.", "Usuń z huba");
       if (ok) act(forget, async () => {
@@ -628,7 +958,7 @@ class DevicePage {
     });
 
     reset.addEventListener("click", async () => {
-      const ok = await confirm("Przywrócić ustawienia fabryczne?", "Sterownik zapomni nazwę, sieć, PIN, telefony i hub. Potem utworzy własną sieć Wi-Fi i będzie czekał na konfigurację.", "Przywróć");
+      const ok = await confirm("Przywrócić ustawienia fabryczne?", "Sterownik zapomni nazwę, sieć, PIN, telefony, przyciski, linki i hub. Potem utworzy własną sieć Wi-Fi i będzie czekał na konfigurację.", "Przywróć");
       if (ok) act(reset, async () => {
         await post(`${path}/reset`);
         toast(`Sterownik uruchamia się od nowa. ${SETUP_HINT}`);
@@ -637,25 +967,75 @@ class DevicePage {
 
     this.parts = [];
     const visible = device.entities.filter((e) => !(e.flags & FLAG.diagnostic));
-    const of = (kind, make) => visible.filter((e) => e.kind === kind).map((e) => {
+    const of = (want, make) => visible.filter(want).map((e) => {
       const p = make(device, e);
       this.parts.push([e.id, p]);
       return p.root;
     });
+    const kind = (k) => (e) => e.kind === k;
     this.links = linksRow();
+    this.ways = waysRow((id) => {
+      remember(id, true);
+      const part = this.root.querySelector(`#setting-${id}`);
+      part.open = true;
+      this.choose("settings");
+      part.scrollIntoView({ block: "start" });
+    });
     // Who came with the password of Bluetooth may use the device, but not change it.
-    this.whole = device.limited ? [factsCard()] : [panelCard(device), bluetoothCard(device), wifiCard(device), factsCard()];
-    const settings = device.limited ? [] : [rename, reboot, reset, ...(connection.hub ? [forget] : [])];
-    const pins = of(KIND.gpio, pinRow);
+    const actions = device.limited ? [] : [rename, reboot, reset, ...(connection.hub ? [forget] : [])];
+    this.whole = [
+      ...(device.limited ? [] : [tunnelCard(device), wifiCard(device), panelCard(device), bluetoothCard(device)]),
+      lightPart(device), factsCard(...actions),
+    ];
+    const controls = of((e) => e.id >= CONTROLS, controlCard);
+    const pins = of(kind(KIND.gpio), pinRow);
+    this.panels = {
+      use: [
+        h("div.controls", {}, ...controls),
+        ...(device.limited ? [] : [addPart(device, controls.length)]),
+        h("div.pair", {}, ...of(kind(KIND.sensor), sensorCard), ...of(kind(KIND.light), lightCard)),
+      ],
+      pins: [h("section.card.live", {},
+        h("p.muted.small", {}, "Tu sprawdzisz pojedyncze piny. Do codziennego użycia zrób z pinu przycisk w zakładce Sterowanie."), h("div.pins", {}, ...pins))],
+      settings: [
+        ...(device.limited ? [h("p.muted", {}, "Hasło Bluetooth pozwala tylko sterować. Ustawienia zmienia telefon zalogowany PIN-em.")] : []),
+        ...of((e) => e.name === "power_save", powerCard), ...this.whole.map((p) => p.root),
+      ],
+    };
+    const tabs = h("div.tabs", { role: "tablist", ariaLabel: "Części panelu" });
+    for (const [id, text] of Object.entries(TABS)) {
+      this.panels[id] = h("div.panel", { id: `panel-${id}`, role: "tabpanel" }, ...this.panels[id]);
+      this.panels[id].setAttribute("aria-labelledby", `tab-${id}`);
+      const tab = h("button", { id: `tab-${id}`, type: "button", role: "tab" }, text);
+      tab.setAttribute("aria-controls", `panel-${id}`);
+      tab.addEventListener("click", () => this.choose(id));
+      tabs.append(tab);
+    }
+    tabs.addEventListener("keydown", (e) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      const ids = Object.keys(TABS);
+      if (!step) return;
+      this.choose(ids[(ids.indexOf(view.tab) + step + ids.length) % ids.length]);
+      this.tabs.children[ids.indexOf(view.tab)].focus();
+    });
+    this.tabs = tabs;
     this.head = h("div", {}, this.name, this.sub);
     this.root = h("div.device", {},
-      h("header.device-head", {}, this.head, h("div.row", {}, this.identify, ...settings)),
-      ...(device.limited ? [h("p.muted", {}, "Hasło Bluetooth pozwala tylko sterować. Ustawienia zmienia telefon zalogowany PIN-em.")] : []),
-      ...(connection.hub ? [this.links.root] : []),
-      h("div.pair", {}, ...of(KIND.sensor, sensorCard), ...of(KIND.light, lightCard)),
-      ...of(KIND.switch, switchCard),
-      ...(pins.length ? [h("section.card.live", {}, h("h2", {}, "Piny"), h("div.pins", {}, ...pins))] : []),
-      h("div.pair.even", {}, ...this.whole.map((p) => p.root)));
+      h("header.device-head", {}, this.head),
+      // The hub already shows its own links to the device here.
+      ...(connection.hub ? [this.links.root] : device.limited ? [] : [this.ways.root]),
+      tabs, ...Object.values(this.panels));
+    this.choose(view.tab);
+  }
+
+  choose(id) {
+    view.tab = id;
+    for (const tab of this.tabs.children) {
+      const chosen = tab.id === `tab-${id}`;
+      tab.ariaSelected = String(chosen);
+      tab.tabIndex = chosen ? 0 : -1;
+    }
+    for (const [name, panel] of Object.entries(this.panels)) panel.hidden = name !== id;
   }
 
   rename(path, button) {
@@ -684,11 +1064,13 @@ class DevicePage {
   update(d, state) {
     put(this.name, title(d));
     const seen = d.seen ? `Ostatnio widziany ${new Date(d.seen).toLocaleString("pl")}` : "Jeszcze niewidziany";
-    put(this.sub, d.online ? `${d.model}, połączony` : d.wakes ? `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}` : `Niedostępny. ${seen}`);
+    put(this.sub, d.online ? (connection.hub ? `${d.model}, połączony` : "") : d.wakes ? `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}` : `Niedostępny. ${seen}`);
+    this.sub.hidden = !this.sub.textContent;
     this.root.classList.toggle("offline", !d.online && !d.wakes);
     if (this.wasOnline !== d.online) for (const b of this.online) b.disabled = !d.online;
     this.wasOnline = d.online;
     if (connection.hub) this.links.update(d, state.hub);
+    this.ways.update(d);
     for (const [id, part] of this.parts) part.update(d.entities.find((e) => e.id === id), state.now, d.online, d);
     for (const p of this.whole) p.update(d);
   }
@@ -774,7 +1156,9 @@ function render(state) {
   if (connection.hub) renderHub(state);
   else {
     $("hub").className = "hub";
-    put($("hub"), connection.overBluetooth() ? "Połączono przez Bluetooth" : "Połączono bezpośrednio");
+    const online = state.devices[0].online;
+    if (online) $("hub").classList.add("good");
+    put($("hub"), !online ? "Łączę ponownie…" : connection.overBluetooth() ? "Połączono przez Bluetooth" : "Połączono");
     selected = state.devices[0].id;
   }
   renderDevice(state);
@@ -890,6 +1274,7 @@ function flashForm(f, settings) {
 let latest = null;
 
 function showLogin() {
+  if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth();
   $("home").hidden = true;
   $("login").hidden = false;
   put($("hub"), connection.hub ? "Wymagane logowanie" : "Podaj PIN");
@@ -903,8 +1288,7 @@ function showLogin() {
 
 // Only the page of a device has this button.
 const radio = $("bluetooth");
-if (radio && connection.canBluetooth) {
-  radio.hidden = false;
+if (radio) {
   radio.addEventListener("click", () => act(radio, async () => {
     try {
       await connection.useBluetooth();
@@ -929,9 +1313,12 @@ connection.connect({
     latest = state;
     $("login").hidden = true;
     $("home").hidden = false;
+    // The other way is only of interest while this one does not work.
+    if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth() || state.devices[0].online;
     render(state);
   },
   lost() {
+    if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth();
     $("hub").className = "hub bad";
     put($("hub"), `Brak połączenia ${connection.PEER}`);
   },

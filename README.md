@@ -35,11 +35,36 @@ Zasilaj go potem z ładowarki. Gdy jest podłączony do komputera z działający
 
 ## Panel sterownika
 
-Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. Telefon robi to tylko raz. W panelu są też wszystkie ustawienia: nazwa, sieć, PIN, Bluetooth, dostęp z internetu, ponowne uruchomienie i ustawienia fabryczne.
+Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. Telefon robi to tylko raz. Panel ma trzy zakładki: **Sterowanie**, **Piny** i **Ustawienia**. Na górze widać, czy działa Wi-Fi, dostęp z internetu i Bluetooth: zielona kropka znaczy, że tak. Dotknięcie prowadzi od razu do ustawień tego połączenia.
 
 - PIN ma co najmniej 6 znaków, mogą to być też litery. Oczywiste, jak `123456`, są odrzucane. Zmiana PIN-u wylogowuje wszystkie inne telefony.
 - Po 5 błędnych próbach logowanie zamyka się na 30 s, a każda następna wydłuża przerwę, najwyżej do godziny.
 - Nie pamiętasz PIN-u albo zmieniłeś router? Przytrzymaj przycisk BOOT przez 10 sekund. Dioda miga na czerwono, a potem sterownik wraca do ustawień fabrycznych. Bez kasowania ustawienia zmienisz z huba po kablu albo przez Bluetooth telefonem, który zalogował się wcześniej PIN-em.
+
+## Przyciski i linki dla rodziny
+
+1. Podłącz przekaźnik do wolnego pinu. W zakładce **Sterowanie** wybierz **Dodaj przycisk**, podaj nazwę i pin.
+2. Wybierz działanie. Brama i domofon potrzebują krótkiego impulsu, lampa przełącznika. Impuls kończy sam sterownik, więc zerwane połączenie nie zostawi włączonego przekaźnika.
+3. Sprawdź przekaźnik, zanim podłączysz bramę. Po zapisaniu ma być wyłączony. Jeśli od razu się załączył, zmień ustawienie **Przekaźnik załącza**.
+4. W **Udostępnij lub zmień** utwórz link, osobny dla każdej osoby. Otwiera on stronę tylko z tym jednym przyciskiem, bez PIN-u. Można ją dodać do ekranu głównego telefonu.
+
+Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w tym samym miejscu, a zmiana PIN-u go nie cofa. Najpierw włącz dostęp z internetu, a potem twórz linki, bo link z sieci domowej działa tylko w domu.
+
+Po restarcie wszystkie przekaźniki są wyłączone. Sam moduł przekaźnika może jednak drgnąć, zanim sterownik ustawi piny. Gdy ma to znaczenie, daj na pin rezystor podciągający do stanu spoczynku. Dla przycisków panel proponuje tylko piny, które nie wpływają na start układu.
+
+## Dioda na płytce
+
+| Światło | Znaczenie |
+|---|---|
+| Zielone | Wszystko działa |
+| Miga na zielono | Uruchamia się albo łączy z siecią |
+| Żółte | Działa w domu, ale nie z internetu |
+| Czerwone | Nie może połączyć się z siecią Wi-Fi |
+| Miga na niebiesko | Czeka na pierwszą konfigurację |
+| Szybko miga na czerwono | Trzymasz BOOT, zaraz skasuje ustawienia |
+| Mocne białe przez 5 s | Ktoś nacisnął **Zaświeć diodę** w ustawieniach panelu |
+
+Poza dwoma ostatnimi świeci najsłabiej, jak potrafi. W trybie oszczędzania energii jest we śnie zgaszona.
 
 ## Bluetooth z telefonu
 
@@ -55,9 +80,9 @@ Hub trzyma klucze i listę sterowników w `~/.watra`. **Zrób kopię tego katalo
 
 Ten sam panel może działać spoza domu, przez Cloudflare Tunnel, bez otwierania portów i bez dodatkowego urządzenia. Potrzebna jest domena w Cloudflare.
 
-1. W panelu Cloudflare (Zero Trust, Networks, Tunnels) utwórz tunel typu Cloudflared i skopiuj jego token.
-2. W tunelu dodaj publiczną nazwę, na przykład `brama.example.com`, z usługą `http://localhost`. Watra nie używa tego adresu, ale Cloudflare go wymaga.
-3. Na stronie sterownika, w części **Dostęp z internetu**, wpisz domenę i token.
+1. W panelu Cloudflare otwórz **Networking → Tunnels**, wybierz **Create a tunnel** i skopiuj całe polecenie instalacji. Jest w nim token. Niczego nie instaluj.
+2. W tunelu, w zakładce **Routes**, wybierz **Add route → Published application**. Podaj na przykład `brama.example.com`, a jako Service URL `http://localhost`. Watra nie używa tego adresu, ale Cloudflare go wymaga.
+3. W panelu sterownika dotknij **Internet** na górze, wpisz domenę i wklej skopiowane polecenie. Zielona kropka znaczy, że sterownik połączył się z Cloudflare.
 4. Otwórz domenę w telefonie i podaj PIN. Przy dostępie z internetu wybierz dłuższy, na przykład z kilku słów.
 
 Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).

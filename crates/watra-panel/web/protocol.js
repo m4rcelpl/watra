@@ -1,0 +1,201 @@
+// The protocol of Watra for the pages that a device serves by itself.
+//
+// HTTP and Bluetooth carry only sealed packets, so neither the network nor another page can read
+// or forge anything. The cryptography is the code of the firmware, compiled to WebAssembly.
+
+const MSG = { request: 1, response: 2 };
+export const OP = {
+  info: 1, set: 3, identify: 4, name: 5, "wifi-scan": 6, wifi: 7, reboot: 9, state: 12, tunnel: 13,
+  pin: 14, bluetooth: 15, net: 16, setup: 17, reset: 18, history: 19, control: 20, share: 21, controls: 22,
+};
+const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
+/** The device forgets a session after 10 s of silence. Before that a new one is the faster way. */
+const QUIET = 7500;
+/** A command is worthless after this long. The device takes at most 6 s. */
+const PATIENCE = 5000;
+
+export const fail = (code, more = {}) => Object.assign(new Error(code), { code, ...more });
+export const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+
+const wasm = (async () => {
+  const r = await fetch("/protocol.bin");
+  const { instance } = await WebAssembly.instantiate(await r.arrayBuffer());
+  return instance.exports;
+})();
+// Whoever needs it learns about a failure. Until then it is not an error of its own.
+wasm.catch(() => {});
+
+/** Runs one function of the protocol: bytes in, bytes out. Null means refused. */
+export async function run(name, input) {
+  const x = await wasm;
+  const at = x.buffer();
+  const memory = () => new Uint8Array(x.memory.buffer);
+  memory().set(input, at);
+  const length = x[name](input.length);
+  return length ? memory().slice(at, at + length) : null;
+}
+
+export const join = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
+  return out;
+};
+/** `[length][bytes]` for each of them. */
+export const fields = (...parts) => join(...parts.flatMap((p) => {
+  const bytes = typeof p === "string" ? new TextEncoder().encode(p) : p;
+  if (bytes.length > 255) throw fail("bad_request");
+  return [[bytes.length], bytes];
+}));
+
+export class Reader {
+  constructor(bytes) {
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.at = 0;
+  }
+  get empty() {
+    return this.at === this.view.byteLength;
+  }
+  u8() {
+    return this.view.getUint8(this.at++);
+  }
+  u16() {
+    return this.u8() | (this.u8() << 8);
+  }
+  i32() {
+    this.at += 4;
+    return this.view.getInt32(this.at - 4, true);
+  }
+  bytes(n) {
+    this.at += n;
+    return new Uint8Array(this.view.buffer, this.view.byteOffset + this.at - n, n);
+  }
+  text() {
+    return new TextDecoder().decode(this.bytes(this.u8()));
+  }
+}
+
+export const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0"));
+export const unhex = (text) => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
+export const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
+export const unbase64 = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+
+/** Takes one packet to the device and returns the answer. */
+export const http = {
+  async exchange(packet) {
+    const stop = new AbortController();
+    this.current = { stop, since: Date.now() };
+    const timer = setTimeout(() => stop.abort(fail("late")), 4000);
+    try {
+      const r = await fetch("/packet", { method: "POST", body: packet, cache: "no-store", signal: stop.signal });
+      if (r.status === 403) throw fail("refused");
+      // Cloudflare answers for a device that it cannot reach.
+      if (r.status >= 502) throw fail("unreachable");
+      if (!r.ok) throw fail("failed");
+      return new Uint8Array(await r.arrayBuffer());
+    } finally {
+      clearTimeout(timer);
+      this.current = null;
+    }
+  },
+  /** Does not wait any longer for an answer that is already late by this much. */
+  giveUp(after) {
+    if (this.current && Date.now() - this.current.since > after) this.current.stop.abort(fail("late"));
+  },
+};
+
+/** Entities, and what the device calls itself. */
+export function readInfo(r) {
+  const [name, model, firmware] = [r.text(), r.text(), r.text()];
+  const mac = hex(r.bytes(6)).join(":").toUpperCase();
+  const entities = Array.from({ length: r.u8() }, () => (
+    { id: r.u8(), kind: r.u8(), unit: r.u8(), flags: r.u8(), name: r.text(), value: null }));
+  return { name, model, firmware, mac, entities, revision: r.u8() };
+}
+
+export class Session {
+  /** `key` is our secret and the public key of the device, 32 bytes each. */
+  constructor(way, key) {
+    [this.way, this.key] = [way, key];
+    this.close();
+  }
+
+  close() {
+    this.ready = false;
+  }
+  /** Whether the device still knows this session. */
+  get works() {
+    return this.ready && Date.now() - this.heard < QUIET;
+  }
+
+  async open() {
+    this.close();
+    const hello = await run("hello", join(this.key, random(36)));
+    if (!hello) throw fail("refused");
+    const clock = await run("answer", await this.way.exchange(hello));
+    if (!clock) throw fail("refused");
+    [this.ready, this.last] = [true, 0];
+    this.sync(new Reader(clock).i32());
+  }
+
+  /** What the clock of the device says now, a little too early rather than too late. */
+  get clock() {
+    return this.device + Date.now() - this.heard;
+  }
+  sync(device) {
+    [this.device, this.heard] = [device >>> 0, Date.now()];
+  }
+
+  /** Sends one request. After any failure the session is given up, so a late packet is worthless. */
+  async ask(op, args = []) {
+    const id = new Uint8Array(8);
+    new DataView(id.buffer).setUint32(0, ++this.last, true);
+    const sealed = await run("seal", join([MSG.request], id, [op], args));
+    this.close();
+    const plain = await run("open", await this.way.exchange(sealed));
+    if (!plain || plain[0] !== MSG.response || id.some((b, i) => plain[1 + i] !== b)) throw fail("failed");
+    this.ready = true;
+    // Only the device can have said this, and it did not do what we asked for.
+    if (plain[9]) throw fail(STATUS[plain[9]] ?? "failed", { answered: true });
+    this.device += Date.now() - this.heard;
+    this.heard = Date.now();
+    return new Reader(plain.subarray(10));
+  }
+
+  /** The values of all entities, by number, and the revision of the description. */
+  async state() {
+    const r = await this.ask(OP.state);
+    const values = new Map(Array.from({ length: r.u8() }, () => [r.u8(), r.i32()]));
+    this.sync(r.i32());
+    return { values, revision: r.u8() };
+  }
+
+  set(entity, value) {
+    const args = new DataView(new ArrayBuffer(9));
+    args.setUint8(0, entity);
+    args.setInt32(1, value, true);
+    args.setUint32(5, this.clock + PATIENCE, true);
+    return this.ask(OP.set, new Uint8Array(args.buffer));
+  }
+}
+
+/** Runs work one after another: the device takes requests in order. */
+export function line() {
+  let queue = Promise.resolve();
+  return (work) => {
+    const result = queue.then(work);
+    queue = result.catch(() => {});
+    return result;
+  };
+}
+
+export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Keeps a copy of this page in the phone, so that it opens at once next time. Only with HTTPS. */
+export async function keepPage() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    // Written so that the build leaves it alone: this address must stay the same.
+    await navigator.serviceWorker.register("/offline.js", { updateViaCache: "none" });
+    (await navigator.serviceWorker.ready).active?.postMessage(location.pathname);
+  } catch {}
+}

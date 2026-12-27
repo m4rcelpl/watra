@@ -75,9 +75,39 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 - Odrzucony pakiet dostaje `403` bez wyjaśnienia. Milczenie nic by nie dało, bo HTTP i tak zdradza, że sterownik istnieje.
 - Otwarty panel przedłuża czuwanie sterownika w trybie oszczędzania.
 
-Pliki strony są spakowane. Przeglądarka je zapamiętuje i za każdym razem pyta tylko, czy się zmieniły. Własny TCP przyjmuje do 8 połączeń, wysyła pliki prosto z flasha i odrzuca segmenty poza kolejnością. O zgubionych segmentach dowiaduje się z SACK.
+Pliki strony są spakowane. Strona wymienia je z numerem wersji w adresie, więc przeglądarka zapamiętuje je na stałe i pyta tylko o samą stronę. Przez HTTPS telefon trzyma kopię całości i otwiera ją od razu, a nową wersję pobiera w tle na następny raz. Własny TCP przyjmuje do 8 połączeń, wysyła pliki prosto z flasha i odrzuca segmenty poza kolejnością. O zgubionych segmentach dowiaduje się z SACK.
 
 Ten sam panel może wychodzić do internetu przez Cloudflare Tunnel, opisany w [tunnel.md](tunnel.md). Pakiety i sesje są identyczne. Token idzie w żądaniu `Tunnel`, a sterownik nigdy go nie odsyła.
+
+## Przyciski i linki
+
+Właściciel nadaje pinowi nazwę i tak powstaje nowa encja: przełącznik albo przycisk z impulsem. Mieszka w sterowniku, najwyżej 6 naraz.
+
+| Żądanie | Treść |
+|---|---|
+| `Control` (20) | `[numer][pin][odwrócony][impuls u16 ms][nazwa]` dodaje (numer 0) albo zmienia, sam `[numer]` usuwa razem z linkami |
+| `Share` (21) | `[klucz publiczny][numer][nazwa]` dodaje link, `[identyfikator klucza, 4 bajty]` go cofa |
+| `Controls` (22) | Lista przycisków i linków, bez kluczy |
+
+- Impuls liczy sterownik, od 0,1 do 10 s. Naciśnięcie w trakcie impulsu go nie wydłuża. Zmiana przycisku, restart i sen wyłączają wyjście.
+- Pinu, który należy do przycisku, nie da się ustawić z pominięciem przycisku. Pin istniejącego przycisku jest stały, więc link nie zacznie nagle sterować czymś innym. Numery usuniętych przycisków nie wracają od razu z tego samego powodu.
+- Przycisk przyjmuje wartość 2, a przełącznik 0 i 1. Strona, która nie wie jeszcze o zmianie jednego w drugie, dostaje odmowę, zamiast zostawić włączony przekaźnik.
+
+### Spóźnione naciśnięcie
+
+Brama nie może ruszyć minutę po naciśnięciu. `Set` niesie więc dla przycisku termin według zegara sterownika, najwyżej 6 s do przodu. Zegar telefon poznaje z odpowiedzi na handshake i z każdego stanu, a oba są uwierzytelnione. Po terminie, bez terminu albo z terminem sprzed restartu sterownik odpowiada `stale` i nic nie robi. Strona mówi wtedy, czy polecenia nie wysłano, czy tylko nie ma potwierdzenia. Sama ponawia wyłącznie to, czego sterownik na pewno nie wykonał.
+
+### Link
+
+Link to adres `/przycisk#…`. Część po `#` nie wychodzi z przeglądarki. Zawiera nowy klucz prywatny tylko dla tego linku, klucz publiczny sterownika, numer, rodzaj i nazwę przycisku. Sterownik zapisuje wyłącznie klucz publiczny, więc drugi raz tego samego linku nie pokaże nikt. Linków jest najwyżej 12.
+
+- Klucz z linku może trzy rzeczy: opis i stan swojego przycisku oraz jego naciśnięcie. Reszta jest zamknięta z góry, także żądania, które dopiero powstaną.
+- Cofnięcie działa od razu, także na otwartą stronę, i usuwa klucz z flasha.
+- Zmiana PIN-u nie cofa linków. Panel to mówi i pokazuje ich listę.
+
+## Zegar i wersja opisu
+
+Odpowiedź na handshake telefonu niesie 4 bajty z zegarem sterownika. Stan kończy się zegarem (u32, milisekundy) i numerem wersji opisu (u8). Kto widzi inny numer niż w ostatnim `Info`, pyta o `Info` jeszcze raz.
 
 ## Pierwsza konfiguracja
 
@@ -93,7 +123,7 @@ Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Od tej chwil
 
 ## Encje
 
-Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin, przełącznik), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.
+Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin, przełącznik, przycisk), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.
 
 ## Model zagrożeń
 
@@ -108,7 +138,9 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 | Zgadywanie PIN-u | Jedna próba na logowanie, po pięciu rosnące przerwy, brak oczywistych haseł |
 | Podsłuch przez pośrednika tunelu | Ta sama sesja, klucz nie opuszcza telefonu |
 | Zalewanie handshake'ami z internetu | Osobny limit prób, więc sieć domowa działa dalej |
-| Zgubiony telefon | Zmiana PIN-u wylogowuje go od razu |
+| Zgubiony telefon | Zmiana PIN-u wylogowuje go od razu, a link cofa się osobno |
+| Ktoś z linkiem próbuje zrobić więcej | Klucz linku ma prawo do jednego przycisku |
+| Przytrzymane naciśnięcie | Termin według zegara sterownika |
 | Złośliwa strona otwarta w tej samej przeglądarce | Hub: tylko `127.0.0.1`, kontrola `Host` i `Origin`, ciasteczko `HttpOnly` i `SameSite=Strict`, ścisłe CSP |
 
 ### Czego jeszcze nie chronimy
@@ -118,6 +150,7 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 - **Przycisk BOOT.** Kto ma dostęp do płytki, może ją wyczyścić. Nie przejmie przez to starych ustawień, ale sterownik przestanie działać do nowej konfiguracji.
 - **Podmiana strony panelu w sieci domowej.** Strona idzie zwykłym HTTP. Kto jest w tej samej sieci i potrafi podszyć się pod sterownik, może podsunąć własną stronę i wykraść wpisany PIN albo klucz z przeglądarki. Samo podsłuchiwanie nie wystarczy. Usunie to dopiero HTTPS.
 - **Podmiana strony przez Cloudflare.** Przy włączonym tunelu Cloudflare podaje stronę, więc mogłoby ją podmienić i wykraść PIN lub klucz. Kto nie chce mu ufać, nie włącza tunelu.
+- **Przekazany link.** Link działa u każdego, kto go dostanie: przesłany dalej, odczytany z historii przeglądarki albo z kopii zapasowej komunikatora. Można go tylko cofnąć. Dlatego każda osoba dostaje osobny.
 - **Zagłuszanie radia** i zalewanie pakietami. Zostaje wtedy kabel.
 - **Rozładowanie baterii.** Kto zagłusza radio, sprawi, że sterownik będzie po każdym wybudzeniu szukał huba przez 30 s zamiast kilku.
 - **WPA3.** Sterownik radiowy go nie obsługuje, sieć musi pozwalać na WPA2.

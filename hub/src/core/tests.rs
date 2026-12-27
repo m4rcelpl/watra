@@ -259,6 +259,38 @@ fn sets_the_pin_and_the_network_and_resets() {
 }
 
 #[test]
+fn makes_a_button_and_shares_it() {
+    let r = Rig::new("controls");
+    r.pair();
+    let id = r.id();
+    let value = |r: &Rig, entity: u8| {
+        let state = r.state();
+        let all = state.get("devices").list()[0].get("entities").list();
+        all.iter().find(|e| e.get("id").int() == Some(entity)).map(|e| e.get("value").int::<i32>())
+    };
+    // Pin 18 of the simulator, a pulse of 300 ms, and a relay that a low level switches on.
+    let gate = [&[0, 118, 1, 44, 1, 5][..], b"Brama"].concat();
+    let gate = r.hub.request(&id, Op::Control, gate).unwrap()[0];
+    r.until("the hub knows the new entity", |r| value(r, gate) == Some(Some(0)));
+    let press = |value: i32| r.hub.request(&id, Op::Set, [&[gate][..], &value.to_le_bytes()].concat());
+    // The hub adds the time by itself. This number belongs to a switch.
+    assert_eq!(press(1), Err("bad_request".into()));
+    assert_eq!(press(msg::PRESS), Ok(Vec::new()));
+    r.until("on", |r| value(r, gate) == Some(Some(1)));
+    r.until("off by itself", |r| value(r, gate) == Some(Some(0)));
+
+    let link = r.hub.share(&id, gate, "Mama").unwrap();
+    assert_eq!(hex(&watra_proto::crypto::device_id(link[32..].try_into().unwrap())), id);
+    let known = r.hub.controls(&id).unwrap();
+    let first = |key: &str| known.get(key).list()[0].clone();
+    assert_eq!((first("controls").get("name").str(), first("controls").get("pulse").int()), (Some("Brama"), Some(300)));
+    assert_eq!((first("links").get("name").str(), first("links").get("control").int()), (Some("Mama"), Some(gate)));
+    r.hub.request(&id, Op::Control, vec![gate]).unwrap();
+    r.until("gone", |r| value(r, gate).is_none());
+    assert!(r.hub.controls(&id).unwrap().get("links").list().is_empty());
+}
+
+#[test]
 fn sees_a_board_without_our_firmware_and_lends_its_port() {
     let dir = std::env::temp_dir().join(format!("watra-core-silent-{}", std::process::id()));
     let hub = Arc::new(Hub::new(Store::open(&dir).unwrap()).unwrap());

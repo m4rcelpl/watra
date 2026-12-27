@@ -338,6 +338,27 @@ impl Server {
             }
             "wifi-clear" => Op::WifiClear,
             "identify" => Op::Identify,
+            "controls" => return self.hub.controls(id),
+            "control" => {
+                let number = |name: &str| body.get(name).int::<u8>().ok_or_else(bad);
+                let pulse: u16 = body.get("pulse").int().ok_or_else(bad)?;
+                w.u8(number("id")?).u8(number("pin")?).u8((body.get("inverted") == &Json::Bool(true)) as u8);
+                w.raw(&pulse.to_le_bytes()).bytes(body.get("name").str().ok_or_else(bad)?.trim().as_bytes());
+                Op::Control
+            }
+            "control-remove" => {
+                w.u8(body.get("id").int().ok_or_else(bad)?);
+                Op::Control
+            }
+            "share" => {
+                let (control, name) = (body.get("control").int().ok_or_else(bad)?, body.get("name").str());
+                let key = self.hub.share(id, control, name.ok_or_else(bad)?.trim())?;
+                return Ok(map! { "ok": true, "key": hex(&key) });
+            }
+            "unshare" => {
+                w.raw(&body.get("id").str().and_then(unhex::<4>).ok_or_else(bad)?);
+                Op::Share
+            }
             "reboot" => Op::Reboot,
             "tunnel" => {
                 let (domain, token) = (body.get("domain").str(), body.get("token").str());

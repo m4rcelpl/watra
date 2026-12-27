@@ -15,7 +15,16 @@
 - [x] PIN zamiast linku z kluczem, osobne hasło Bluetooth, wszystkie ustawienia i reset w panelu sterownika
 - [ ] **Następny krok:** dodawanie sterownika do huba przez sieć, bez kabla, lżejszym protokołem niż HTTP, ale nadal szyfrowanym. Sesja po UDP już jest, brakuje parowania za zgodą kogoś, kto zna PIN
 - [ ] Bluetooth z iPhone'a, odłożony: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja. Na razie iPhone łączy się przez sieć
-- [ ] Impuls na wyjściu (włącz na pół sekundy), potrzebny do bramy
+- [x] Przyciski z impulsem na wyjściu, potrzebne do bramy, i linki do jednego przycisku dla rodziny
+- [ ] Jeszcze szybsze otwieranie bramy, zobacz niżej
+
+### Jak otwierać bramę jeszcze szybciej
+
+Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granica także dla aplikacji. Zwykły POST bez sesji byłby o jedną krótszy, ale ktoś mógłby go nagrać i powtórzyć.
+
+1. **Strona przycisku na ekranie głównym.** To już działa. Zostaje czas startu przeglądarki.
+2. **Mała aplikacja na iPhone'a**, ten sam protokół skompilowany z `watra-proto`. Zysk to widżet, Siri i przycisk czynności bez otwierania strony, a przy bramie także Bluetooth bez zasięgu sieci. Koszt to konto deweloperskie Apple i druga aplikacja do utrzymania.
+3. **Skrót w aplikacji Skróty** nie policzy naszej sesji, więc wymagałby słabszego wejścia. Odrzucone.
 
 ## Do sprawdzenia na sprzęcie
 
@@ -27,6 +36,8 @@
 - [x] Sterowanie przez Bluetooth z Chrome na macOS.
 - [ ] Czy strona konfiguracji otwiera się sama na Androidzie i iPhonie.
 - [x] Światło diody RGB na GPIO15, włączane z panelu po zalogowaniu.
+- [ ] Kolory diody w każdym stanie i mocne białe światło z panelu.
+- [ ] Przycisk z prawdziwym przekaźnikiem: impuls, stan spoczynku po restarcie, link na iPhonie przez LTE.
 - [ ] Reset przytrzymaniem BOOT.
 - [ ] Bluetooth z telefonu z Androidem, razem z podłączonym hubem.
 - [ ] Panel na prawdziwym telefonie, po nazwie `.local`.

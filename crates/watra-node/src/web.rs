@@ -32,7 +32,7 @@ use crate::{ANSWER_LEN, COMMAND_MS, HELLO_INTERVAL_MS, Node, Platform, config::P
 
 pub const QUIET_MS: u64 = 10_000;
 /// Phones at the same time.
-const SESSIONS: usize = 4;
+const SESSIONS: usize = 8;
 /// Logins at the same time, and how long one may take.
 const LOGINS: usize = 4;
 const LOGIN_MS: u64 = 10_000;
@@ -57,6 +57,8 @@ enum Rights {
     All,
     /// The password for Bluetooth: to use the device, over Bluetooth.
     Control,
+    /// A link from the owner: to use this one control.
+    One(u8),
     /// None, on a new device: the first setup.
     Setup,
     /// The same phone after that, until the network of the device ends: to see the new address.
@@ -147,8 +149,10 @@ impl<P: Platform> Node<P> {
     /// None for a phone that has to log in first.
     fn rights(&self, place: Place, key: &Key) -> Option<Rights> {
         let guest = self.wants_setup_network() && self.phones.guests.contains(key);
+        let one = self.config.shares.iter().find(|s| s.key == *key).map(|s| Rights::One(s.control));
         match place {
             _ if self.config.phones.contains(key) => Some(Rights::All),
+            _ if one.is_some() => one,
             Place::Bluetooth => self.config.bluetooth_phones.contains(key).then_some(Rights::Control),
             Place::Home if guest => Some(if self.is_new() { Rights::Setup } else { Rights::Watch }),
             _ => None,
@@ -251,13 +255,16 @@ impl<P: Platform> Node<P> {
         *next_at = now + HELLO_INTERVAL_MS;
         let (head, noise) = packet.split_first_chunk_mut::<9>().ok_or(Rejected)?;
         let [_, a, b, c, d, who @ ..] = *head;
-        let mut all = [&self.config.phones, &self.config.bluetooth_phones, &self.phones.guests].into_iter().flatten();
+        let known = [&self.config.phones, &self.config.bluetooth_phones, &self.phones.guests].into_iter().flatten();
+        let mut all = known.chain(self.config.shares.iter().map(|s| &s.key));
         let phone = *all.find(|k| device_id(k) == who && self.rights(place, k).is_some()).ok_or(Rejected)?;
         let (responder, _) = Responder::read(&self.keys, &phone, &PHONE_PROLOGUE, noise)?;
-        let mut out = vec![0; ANSWER_LEN];
+        // The clock comes along, so that the first request may already be a command.
+        let clock = (now as u32).to_le_bytes();
+        let mut out = vec![0; ANSWER_LEN + clock.len()];
         out[0] = packet::ANSWER;
         out[1..5].copy_from_slice(&[a, b, c, d]);
-        let (keys, _) = responder.answer(self.platform.random(), &[], &mut out[5..])?;
+        let (keys, _) = responder.answer(self.platform.random(), &clock, &mut out[5..])?;
         let session = Session::new(u32::from_le_bytes([a, b, c, d]), keys);
         self.phones.pending = Some(Phone { key: phone, place, session, newest_request: 0, last_rx: now });
         Ok(out)
@@ -316,6 +323,12 @@ impl<P: Platform> Node<P> {
             phone.newest_request = id;
             let allowed = match (Op::from_u8(op), rights) {
                 (None, _) => false,
+                // First, so that nothing below ever opens more to a stranger with a link.
+                (Some(op), Rights::One(id)) => match op {
+                    Op::Info | Op::State => true,
+                    Op::Set => r.0.first() == Some(&id),
+                    _ => false,
+                },
                 (Some(Op::Info | Op::State | Op::Net), _) => true,
                 (_, Rights::Watch) => false,
                 (Some(Op::Identify), _) => true,
@@ -330,7 +343,8 @@ impl<P: Platform> Node<P> {
             if !allowed {
                 return Status::Unsupported;
             }
-            self.execute(op, Some(phone.key), &mut r, w).unwrap_or(Status::BadRequest)
+            let only = if let Rights::One(id) = rights { Some(id) } else { None };
+            self.execute(op, Some(phone.key), only, &mut r, w).unwrap_or(Status::BadRequest)
         }))
     }
 }

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Watra</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<link rel="modulepreload" href="/protocol.js">
+<link rel="preload" href="/protocol.bin" as="fetch" crossorigin>
+<script type="module" src="/button.js"></script>
+</head>
+<body>
+<main class="one">
+  <p id="link" class="chip" role="status"><span class="dot"></span><span>Łączenie…</span></p>
+  <h1 id="name">Przycisk</h1>
+  <button id="press" class="press" type="button" disabled>Naciśnij</button>
+  <p id="result" class="result" role="status" aria-live="assertive"></p>
+  <p id="hint" class="muted small" hidden>Żeby mieć ten przycisk pod ręką, dodaj stronę do ekranu głównego telefonu. Link działa jak klucz, więc nie przekazuj go dalej.</p>
+</main>
+</body>
+</html>
