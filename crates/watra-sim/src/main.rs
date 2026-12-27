@@ -19,6 +19,8 @@ use watra_sim::Sim;
 use watra_tunnel::{Carrier, Client, Credentials, Wire};
 
 const PANEL_PORT: u16 = 8480;
+/// Longer than any request that a browser sends us.
+const MAX_REQUEST: usize = 16 * 1024;
 
 /// A packet from a browser, and where the answer goes.
 type FromWeb = (Vec<u8>, Sender<Option<Vec<u8>>>);
@@ -30,6 +32,7 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
             let mut buf = [0; 4096];
             match stream.read(&mut buf)? {
                 0 => return Ok(()),
+                _ if input.len() > MAX_REQUEST => return Ok(()),
                 n => input.extend(&buf[..n]),
             }
             continue;
@@ -60,6 +63,20 @@ struct Internet {
     /// Connecting takes a while, so another thread does it.
     opening: Option<Receiver<Option<TcpStream>>>,
     stream: Option<TcpStream>,
+    /// Written, but the other side has no room for it yet.
+    out: Vec<u8>,
+}
+
+impl Internet {
+    fn flush(&mut self) {
+        while let Some(s) = self.stream.as_mut().filter(|_| !self.out.is_empty()) {
+            match s.write(&self.out) {
+                Ok(n) if n > 0 => drop(self.out.drain(..n)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                _ => self.stream = None,
+            }
+        }
+    }
 }
 
 impl Carrier for Internet {
@@ -71,14 +88,14 @@ impl Carrier for Internet {
             let stream = to.and_then(|to| TcpStream::connect_timeout(&to, Duration::from_secs(5)).ok());
             let _ = tx.send(stream.filter(|s| s.set_nonblocking(true).is_ok()));
         });
-        *self = Self { opening: Some(rx), stream: None };
+        *self = Self { opening: Some(rx), ..Self::default() };
     }
 
     fn wire(&mut self) -> Wire {
         match self.opening.as_ref().map(|o| o.try_recv()) {
             Some(Err(TryRecvError::Empty)) => return Wire::Opening,
             Some(done) => (self.opening, self.stream) = (None, done.ok().flatten()),
-            None => (),
+            None => self.flush(),
         }
         if self.stream.is_some() { Wire::Open } else { Wire::Closed }
     }
@@ -98,17 +115,12 @@ impl Carrier for Internet {
     }
 
     fn waiting(&mut self) -> usize {
-        0
+        self.out.len()
     }
 
-    fn write(&mut self, mut data: Vec<u8>) {
-        while let Some(s) = self.stream.as_mut().filter(|_| !data.is_empty()) {
-            match s.write(&data) {
-                Ok(n) if n > 0 => drop(data.drain(..n)),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(1)),
-                _ => self.stream = None,
-            }
-        }
+    fn write(&mut self, data: Vec<u8>) {
+        self.out.extend(data);
+        self.flush();
     }
 
     fn close(&mut self) {

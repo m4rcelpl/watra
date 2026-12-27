@@ -132,7 +132,8 @@ fn questions_without_end_do_not_fill_the_memory() {
     r.att(&[2, 247, 0]);
     r.att(&[0x12, 9, 0, 1, 0]);
     (r.p.acl_len, r.p.acl_total) = (27, 0);
-    assert!(r.p.fits(0x40, 2 * 243) && !r.p.fits(0x40, 3 * 243));
+    // The last piece counts only for what it is.
+    assert!(r.p.fits(0x40, 2 * 243 + 100) && !r.p.fits(0x40, 2 * 243 + 101));
     for i in 0..3 {
         r.p.notify(0x40, i, &[9; 243], &mut |x: &[u8]| r.sent.push(x.to_vec()));
     }
@@ -150,6 +151,20 @@ fn drops_strangers_and_advertises_again() {
     r.feed(0, &[4, 5, 4, 0, 0x40, 0, 0x16]);
     assert!(!r.p.is_connected(0x40));
     assert_eq!(r.sent.pop().unwrap(), [1, 0x0a, 0x20, 1, 1]);
+}
+
+#[test]
+fn silent_after_it_is_turned_off() {
+    let mut r = Rig::connected();
+    r.p.stop(&mut |x: &[u8]| r.sent.push(x.to_vec()));
+    let [a, b] = op::RESET.to_le_bytes();
+    assert_eq!(r.sent.pop().unwrap(), [1, a, b, 0]);
+    r.feed(0, &[4, 0x0e, 4, 1, a, b, 0]);
+    assert!(r.sent.is_empty() && !r.p.is_started());
+    r.p.start(&mut |x: &[u8]| r.sent.push(x.to_vec()));
+    r.sent.clear();
+    r.feed(0, &[4, 0x0e, 4, 1, a, b, 0]);
+    assert_eq!(r.sent.len(), 1);
 }
 
 #[test]

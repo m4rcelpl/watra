@@ -149,18 +149,26 @@ impl Peripheral {
     /// Whether there is room for a packet, split into notifications. Check it first so that packets
     /// are never cut in half.
     pub fn fits(&self, conn: u16, len: usize) -> bool {
-        self.piece_len(conn).is_some_and(|size| self.has_room(len.div_ceil(size - 1), size - 1))
+        self.piece_len(conn).is_some_and(|size| {
+            let (whole, rest) = (len / (size - 1), len % (size - 1));
+            let last = if rest > 0 { self.parts(rest) } else { 0 };
+            self.has_room(whole * self.parts(size - 1) + last)
+        })
     }
 
-    fn has_room(&self, notifications: usize, data: usize) -> bool {
+    /// Packets for the controller that one notification takes.
+    fn parts(&self, data: usize) -> usize {
         // Around the data are 4 bytes of L2CAP, 3 of ATT and the head.
-        let parts = notifications * (8 + data).div_ceil(self.acl_len);
+        (8 + data).div_ceil(self.acl_len)
+    }
+
+    fn has_room(&self, parts: usize) -> bool {
         self.queue.len() + parts + ANSWERS <= QUEUE
     }
 
     /// Queues one notification: `head` followed by `data`.
     pub fn notify(&mut self, conn: u16, head: u8, data: &[u8], hci: &mut impl Controller) {
-        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || !self.has_room(1, data.len()) {
+        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || !self.has_room(self.parts(data.len())) {
             return;
         }
         let mut pdu = Vec::with_capacity(4 + data.len());
@@ -191,6 +199,8 @@ impl Peripheral {
         written: &mut impl FnMut(u16, &[u8]),
     ) {
         match packet {
+            // The answer to our last command, after which there must be silence.
+            _ if !self.enabled => (),
             [EVENT, code, _, params @ ..] => self.event(now, *code, params, hci),
             [ACL, a, b, _, _, data @ ..] => self.acl(u16::from_le_bytes([*a, *b]), data, hci, written),
             _ => (),

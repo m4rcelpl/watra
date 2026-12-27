@@ -237,6 +237,9 @@ impl<P: Platform> Node<P> {
                 }
                 self.phones.guests.clear();
                 self.phones.stop_logins();
+                // Nothing of a hub that was here before: the new one counts its requests from one.
+                (self.links, self.leave_at) = (Default::default(), None);
+                (self.newest_request, self.answers) = (0, VecDeque::new());
                 self.config.hub = Some(key);
                 self.platform.save(&self.config, false);
             }
@@ -410,7 +413,8 @@ impl<P: Platform> Node<P> {
             self.seal(link, &answer);
             return;
         }
-        let stale = self.erased || id <= self.newest_request;
+        // A hub that was just removed only gets the answers that it missed.
+        let stale = self.erased || self.leave_at.is_some() || id <= self.newest_request;
         let out = respond(id, |w| {
             if stale {
                 return Status::Stale;

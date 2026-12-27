@@ -780,6 +780,10 @@ fn leaving_the_hub_keeps_a_device_with_a_pin() {
     let mut p = Phone::new(1);
     p.login(&mut r, Place::Home, PIN).unwrap();
     assert_eq!(r.request(Link::Usb, &mut hub, 2, Op::Unpair, &[]), Status::Ok);
+    r.node.platform.saved = None;
+    assert_eq!(r.request(Link::Usb, &mut hub, 3, Op::Pin, &texts(&["cudzy-pin"])), Status::Stale);
+    assert_eq!(r.request(Link::Usb, &mut hub, 2, Op::Unpair, &[]), Status::Ok, "the answer got lost");
+    assert!(r.node.platform.saved.is_none());
     r.tick(GOODBYE_MS);
     r.node.poll();
     assert!(!r.node.platform.rebooted && !r.node.is_paired() && !r.node.is_new());
@@ -788,6 +792,28 @@ fn leaving_the_hub_keeps_a_device_with_a_pin() {
     let n = hub.seal(&[msg::PING, 0, 0, 0, 0], &mut ping).unwrap();
     assert!(!r.node.receive(Link::Usb, &mut ping[..n]));
     assert!(p.try_connect(&mut r, Place::Home).is_some());
+}
+
+#[test]
+fn a_new_hub_inherits_nothing_from_the_old_one() {
+    let mut r = Rig::paired();
+    let mut old = r.connect(Link::Usb, 100);
+    assert_eq!(r.request(Link::Usb, &mut old, 900, Op::Pin, &texts(&[PIN])), Status::Ok);
+    assert_eq!(r.request(Link::Usb, &mut old, 901, Op::Unpair, &[]), Status::Ok);
+    // At once, while the old one still waits for its last answers.
+    r.hub = Keypair::from_secret([77; 32]);
+    r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &r.hub.public[..]].concat());
+    r.node.platform.sent.clear();
+    // Its clock is behind, and it uses the number of an answer that the old one got.
+    let mut new = r.connect(Link::Usb, 1);
+    assert_eq!(r.request(Link::Usb, &mut new, 900, Op::Rename, &texts(&["Brama"])), Status::Ok);
+    assert!(r.node.config.name == "Brama");
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    assert_eq!(r.request(Link::Usb, &mut new, 902, Op::Rename, &texts(&["Furtka"])), Status::Ok);
+    let mut ping = vec![0; 64];
+    let n = old.seal(&[msg::PING, 0, 0, 0, 0], &mut ping).unwrap();
+    assert!(!r.node.receive(Link::Usb, &mut ping[..n]));
 }
 
 #[test]
