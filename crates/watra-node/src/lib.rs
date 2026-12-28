@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+mod apple;
 pub mod config;
 pub mod controls;
 pub mod history;
@@ -171,6 +172,8 @@ struct Value {
 
 pub struct Node<P> {
     pub platform: P,
+    /// While a control is in Apple Home. Its connections are the business of the caller.
+    pub apple: Option<watra_hap::Server>,
     config: Config,
     keys: Keypair,
     links: [LinkState; 3],
@@ -215,6 +218,7 @@ impl<P: Platform> Node<P> {
         let mut node = Self {
             awake_until: platform.now_ms() + SEARCH_MS,
             platform,
+            apple: apple::server(&config),
             keys: Keypair::from_secret(config.secret),
             config,
             links: Default::default(),
@@ -708,6 +712,7 @@ impl<P: Platform> Node<P> {
             Op::Share => return self.edit_share(args),
             Op::Controls => self.encode_controls(out),
             Op::Update => self.update(args, out),
+            Op::Apple => return self.edit_apple(args, out),
         }
         Ok(Status::Ok)
     }
@@ -720,6 +725,9 @@ impl<P: Platform> Node<P> {
             self.rest();
             self.platform.reboot();
             return;
+        }
+        if self.sleep_at.is_none() {
+            self.poll_apple(now);
         }
         if self.leave_at.is_some_and(|at| now >= at) {
             self.leave_at = None;

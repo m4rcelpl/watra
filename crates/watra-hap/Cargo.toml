@@ -3,7 +3,7 @@ name = "watra-hap"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Prototype: a switch for Apple Home, HomeKit Accessory Protocol over IP. No sockets here"
+description = "A switch for Apple Home: HomeKit Accessory Protocol over IP. No sockets here"
 
 [dependencies]
 watra-json = { path = "../watra-json" }

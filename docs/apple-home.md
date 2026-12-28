@@ -1,34 +1,39 @@
-# Apple Home (prototyp)
+# Apple Home
 
-`crates/watra-hap` to jeden przełącznik dla aplikacji Dom, w protokole HomeKit Accessory Protocol (HAP) przez Wi-Fi. Napisaliśmy go sami, bez chmury i bez certyfikatu Apple. **Firmware go jeszcze nie używa.** Prototyp miał pokazać, czy iPhone w ogóle przyjmie takie urządzenie. Przyjął: 28 grudnia 2026 prawdziwy iPhone sparował się z programem na Macu, po ostrzeżeniu o braku certyfikatu, i przełączał go w obie strony. Na płytce nic jeszcze nie sprawdzono.
+Sterownik sam pokazuje jeden wybrany przycisk w aplikacji Dom. Zna do tego protokół Apple, HomeKit Accessory Protocol (HAP) przez Wi-Fi, w `crates/watra-hap`. Napisaliśmy go sami, bez chmury i bez certyfikatu. iPhone paruje się ze sterownikiem i steruje nim bezpośrednio w sieci domowej. Hub nie bierze w tym udziału.
 
-## Jak spróbować bez płytki
+## Jak włączyć
 
-Na Macu w tej samej sieci co iPhone:
+1. W panelu sterownika albo huba: **Udostępnij lub zmień → Apple Home → Dodaj do Apple Home** przy wybranym przycisku.
+2. Na iPhonie w tej samej sieci Wi-Fi: **Dom → + → Dodaj akcesorium** i zeskanuj kod QR. Można też wybrać **Więcej opcji**, nazwę przycisku i wpisać kod.
+3. iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz **Dodaj mimo to**.
 
-```sh
-cargo run --release -p watra-hap --example apple-home -- 482-19-375 ~/apple-home.bin "Watra test"
-```
+Domowników dodaje się i usuwa już tylko w aplikacji Dom. Usunięcie akcesorium w tej aplikacji wyłącza Apple Home także w sterowniku.
 
-1. Podaj własny kod w tym samym układzie. Oczywiste, jak `123-45-678`, są odrzucane.
-2. Jeśli macOS zapyta o połączenia przychodzące, zezwól.
-3. Na iPhonie: **Dom → + → Dodaj akcesorium → Więcej opcji → Watra test**. Zaakceptuj ostrzeżenie o braku certyfikatu i wpisz kod.
-4. Dotknij przełącznika. Program wypisze `WŁĄCZONY` albo `wyłączony`.
+## Co widać w aplikacji Dom
 
-Dodatkowa liczba na końcu, na przykład `500`, robi z niego przycisk z impulsem 500 ms, jak do bramy. Plik zawiera klucze: dzięki niemu parowanie przetrwa restart programu. Program kończy `Ctrl+C`. Na koniec usuń akcesorium w aplikacji Dom i skasuj plik.
+- Przełącznik zostaje przełącznikiem. Przycisk z impulsem włącza się i sam wraca do wyłączonego, a wyłączenie w trakcie niczego nie skraca, tak jak w panelu.
+- Zmiana z panelu albo z linku pojawia się na iPhonie sama.
+- Zamiana na inny przycisk, usunięcie przycisku i wyłączenie odcinają wszystkie telefony od razu. Sterownik ma jednak nadal ten sam numer akcesorium, więc stare trzeba najpierw usunąć w aplikacji Dom.
+- Poza domem działa to tylko przez hub domowy Apple (HomePod albo Apple TV).
 
 ## Bezpieczeństwo
 
-- To osobna droga obok sesji Watra, bo o protokole decyduje Apple. Też jest szyfrowana i obie strony udowadniają, kim są (SRP-6a, Ed25519, X25519, ChaCha20-Poly1305).
-- Paruje się tylko pierwszy telefon i tylko z kodem. Potem to on dopuszcza domowników i huby domowe, najwyżej 16 razem. Usunięcie ostatniego właściciela zwalnia urządzenie.
+- To osobna droga obok sesji Watra, bo o protokole decyduje Apple. Też jest szyfrowana i obie strony udowadniają, kim są (SRP-6a, Ed25519, X25519, ChaCha20-Poly1305). Domyślnie jest wyłączona, a wtedy sterownik niczego nie ogłasza i nie słucha na tym porcie (8481).
+- Kto wejdzie tą drogą, może tyle samo co ktoś z linkiem: widzi i używa jednego przycisku. Pozostałych funkcji sterownika tam nie ma.
+- Włącza ją tylko hub albo telefon z PIN-em. Kod losuje sterownik i kasuje go, gdy sparuje się pierwszy telefon. Potem to ten telefon dopuszcza domowników i huby domowe, najwyżej 16 razem.
 - Po 100 błędnych kodach parowanie zamyka się do restartu. Tyle dopuszcza Apple.
-- Kto jest w domu w Apple Home, używa przełącznika bez PIN-u Watry. Zwykły przełącznik może też włączyć głosem ktoś stojący przy HomePodzie.
+- Kto jest w domu w Apple Home, używa przycisku bez PIN-u Watry, a zmiana PIN-u go nie usuwa. Przełącznik może też włączyć głosem ktoś stojący przy HomePodzie.
+- Usługę widać tylko w sieci domowej, nie w sieci konfiguracyjnej sterownika i nie zza routera. Nazwę przycisku widzi tam każdy.
 - Inaczej niż w pozostałych częściach systemu, odmowa jest jawna. Wymaga tego protokół.
-- Spóźniony zapis odrzucamy tylko wtedy, gdy iPhone sam nada mu termin (`/prepare`). Przed podłączeniem bramy trzeba to wymusić, bo inaczej naciśnięcie zatrzymane w złej sieci może zadziałać później.
 
-## Czego brakuje do płytki
+### Spóźnione naciśnięcie
 
-- Drugiego portu TCP z połączeniami, które trwają całe dni, i ogłaszania usługi w mDNS. To samo robi gałąź z Home Assistantem, więc najpierw ona powinna trafić do `main`.
-- Zapisu parowań w ustawieniach sterownika i połączenia z przyciskami z panelu.
-- Kodu i kodu QR w panelu, z możliwością wyłączenia.
-- Pomiarów na C6: czasu parowania, pamięci i rozmiaru. Obliczenia są podzielone na małe kroki, żeby nie wstrzymywały przekaźników.
+Sterownik mówi iPhone'owi, że każdą zmianę trzeba zapowiedzieć (`tw`, żądanie `/prepare`). Zapowiedź jest ważna najwyżej 6 s, tak jak naciśnięcie w panelu. Zapis po terminie albo bez zapowiedzi sterownik odrzuca, więc naciśnięcie zatrzymane w złej sieci nie otworzy bramy później.
+
+## Ograniczenia
+
+- Jeden przycisk na sterownik.
+- Tylko Wi-Fi. To jedyna funkcja, która nie działa przez USB i Bluetooth, bo wymaga tego Apple. Panel, linki i hub działają niezależnie od niej.
+- W trybie oszczędzania energii sterownik śpi, więc aplikacja Dom pokaże brak odpowiedzi.
+- Symulator zna ustawienia, ale nie przyjmuje telefonów Apple.

@@ -457,7 +457,7 @@ function managePart(device, entity) {
     });
     const remove = h("button.danger", { type: "button" }, "Usuń przycisk");
     remove.addEventListener("click", async () => {
-      if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony, a wszystkie linki do tego przycisku przestaną działać.", "Usuń przycisk"))
+      if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony. Przycisk zniknie z Apple Home, a wszystkie linki do niego przestaną działać.", "Usuń przycisk"))
         act(remove, () => post(`${path}/control-remove`, { id: entity.id }));
     });
     const domain = latest.devices.find((d) => d.id === device.id)?.net?.tunnel?.domain;
@@ -479,6 +479,7 @@ function managePart(device, entity) {
         return h("li.row.between", {}, h("span", {}, l.name), end);
       })),
       form,
+      applePart(device, own, all.controls),
       h("h3", {}, "Ustawienia przycisku"),
       controlForm(device, own, () => {
         toast("Zapisano.");
@@ -494,6 +495,57 @@ function managePart(device, entity) {
   // The page was built again with this part open.
   if (root.open) load();
   return { root };
+}
+
+/** A control in the Home app of Apple. The device takes one of them. */
+function applePart(device, own, controls) {
+  const path = `/api/devices/${device.id}`;
+  const root = h("div.lines", { hidden: true });
+  const set = (button, control) => act(button, async () => show(await post(`${path}/apple-set`, { control })));
+  const button = (kind, text, question, control) => {
+    const b = h(kind, { type: "button" }, text);
+    b.addEventListener("click", async () => {
+      if (!question || (await confirm(...question, text))) set(b, control);
+    });
+    return b;
+  };
+  async function load() {
+    // Older firmware does not know it, and then there is nothing to see.
+    show(await post(`${path}/apple`).catch(() => null));
+  }
+  async function show(a) {
+    root.hidden = !a;
+    if (!a) return;
+    const parts = [h("h3", {}, "Apple Home")];
+    const again = "W aplikacji Dom usuń najpierw stare akcesorium, jeśli jeszcze tam jest.";
+    if (a.control !== own.id) {
+      const other = controls.find((c) => c.id === a.control);
+      parts.push(h("p.muted.small", {}, "Przycisk pojawi się w aplikacji Dom na iPhonie i zadziała przez Siri. Kto jest w Twoim domu w Apple Home, użyje go bez PIN-u."),
+        ...(other ? [h("p.note", {}, `W Apple Home jest teraz „${other.name}”. Sterownik może tam pokazać jeden przycisk naraz.`)] : []),
+        h("div.row", {}, button("button", other ? "Pokaż ten zamiast tamtego" : "Dodaj do Apple Home",
+          other && [`Zamienić „${other.name}” na „${own.name}”?`, `„${other.name}” przestanie działać w Apple Home. ${again}`], own.id)));
+    } else if (a.code) {
+      const code = h("div.code");
+      parts.push(h("p", {}, "Na iPhonie w tej samej sieci Wi-Fi otwórz ", h("b", {}, "Dom → + → Dodaj akcesorium"), " i zeskanuj kod. Możesz też wybrać ", h("b", {}, "Więcej opcji"), ", a potem ", h("b", {}, own.name), " i wpisać:"),
+        h("p", {}, h("b", {}, a.code)), code,
+        h("p.muted.small", {}, `iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz „Dodaj mimo to”. ${again}`),
+        h("div.row", {}, button("button", "Anuluj dodawanie", null, 0)));
+      try {
+        const { qr } = await import("./qr.js");
+        code.append(picture(qr(a.link)));
+      } catch {
+        // The code to type is still there.
+      }
+      // Until the phone is in.
+      setTimeout(() => root.isConnected && !root.querySelector("button:disabled") && load(), 4000);
+    } else {
+      parts.push(h("p", {}, "Ten przycisk jest w Apple Home. Domowników dodajesz i usuwasz w aplikacji Dom."),
+        h("div.row", {}, button("button.danger", "Usuń z Apple Home", [`Usunąć „${own.name}” z Apple Home?`, "Przestanie tam działać od razu, u wszystkich. W aplikacji Dom usuń też akcesorium."], 0)));
+    }
+    root.replaceChildren(...parts);
+  }
+  load();
+  return root;
 }
 
 /** Whether we talk to the device through the domain of this page. Only then the domain is known to
@@ -927,7 +979,7 @@ async function linkParts(address, d) {
 
 /** A QR code needs a bright margin, also in the dark theme. */
 function picture(modules) {
-  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z adresem" });
+  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR" });
   canvas.width = canvas.height = modules.length + 8;
   const c = canvas.getContext("2d");
   c.fillStyle = "#fff";

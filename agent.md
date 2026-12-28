@@ -19,7 +19,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
 | `p256` | protokół, tunel, sterownik, symulator | Prymityw: logowanie PIN-em (SPAKE2), TLS do Cloudflare i podpis wydań firmware'u |
-| `ed25519-dalek`, `crypto-bigint` | prototyp Apple Home | Prymitywy, których wymaga Apple: podpisy i liczby 3072-bitowe do parowania kodem. `crypto-bigint` i tak wchodzi już z `p256` |
+| `ed25519-dalek`, `crypto-bigint` | Apple Home | Prymitywy, których wymaga Apple: podpisy i liczby 3072-bitowe do parowania kodem. `crypto-bigint` i tak wchodzi już z `p256` |
 | `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
 
 Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash` (używa go też hub do wgrywania), Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
@@ -35,7 +35,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `crates/watra-net` | Stos IPv4 dla sterownika |
 | `crates/watra-panel` | Panel WWW, który sterownik podaje sam: HTTP, pliki strony i strona jednego przycisku dla kogoś z linkiem |
 | `crates/watra-tunnel` | Klient Cloudflare Tunnel: TLS 1.3, HTTP/2 i rejestracja, bez gniazd |
-| `crates/watra-hap` | Prototyp przełącznika dla Apple Home, bez gniazd. Firmware go jeszcze nie używa |
+| `crates/watra-hap` | Jeden przycisk w Apple Home: protokół HAP, bez gniazd |
 | `crates/watra-json` | JSON dla huba i Apple Home |
 | `crates/watra-ble` | Host BLE dla sterownika |
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
@@ -45,7 +45,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
-`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` prototyp dla Apple Home, `PLAN.md` kolejne kroki.
+`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki.
 
 ## Zasady kodu
 
@@ -67,7 +67,8 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 - Nową sieć zapisujemy dopiero wtedy, gdy działa.
 - Pakiet, którego nie da się uwierzytelnić, odrzucamy po cichu, bez odpowiedzi. Wyjątkiem są pytanie `ASK` i odmowa logowania, bo człowiek musi wiedzieć, co zrobić.
 - Hub nasłuchuje tylko na `127.0.0.1`, dopóki nie ma TLS.
-- Panel działa, gdy ustawiono PIN, a wcześniej tylko w sieci, którą nowy sterownik tworzy sam. Bluetooth dla telefonów i tunel są domyślnie wyłączone. Przez ich HTTP idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
+- Panel działa, gdy ustawiono PIN, a wcześniej tylko w sieci, którą nowy sterownik tworzy sam. Bluetooth dla telefonów, tunel i Apple Home są domyślnie wyłączone. Przez HTTP panelu i tunelu idą tylko pliki strony i zaszyfrowane pakiety sesji, nigdy jawne polecenia, stan ani hasła.
+- Apple Home ma własną szyfrowaną sesję, bo wymaga tego Apple, i działa tylko przez Wi-Fi. Daje tyle co link: jeden przycisk i nic więcej.
 - Zmiana w protokole wymaga testu, który próbuje go oszukać, a zmiana niezgodna wstecz nowej wartości w `Link::prologue`.
 - Nie palimy eFuse'ów (Secure Boot, Flash Encryption) bez wyraźnej zgody właściciela. Tego nie da się cofnąć.
 

@@ -43,7 +43,15 @@ const SERVICES: [(u32, &str, &[Characteristic]); 3] = [
         ],
     ),
     (8, "A2", &[text(9, "37")]),
-    (10, "49", &[Characteristic { iid: ON, kind: "25", format: "bool", perms: &["pr", "pw", "ev"] }, text(12, "23")]),
+    (
+        10,
+        "49",
+        &[
+            // The last one tells the phone to announce every write, see `Server::trusted`.
+            Characteristic { iid: ON, kind: "25", format: "bool", perms: &["pr", "pw", "ev", "tw"] },
+            text(12, "23"),
+        ],
+    ),
 ];
 
 fn find(aid: Option<u32>, iid: Option<u32>) -> Option<&'static Characteristic> {
@@ -140,12 +148,16 @@ pub struct Events {
 }
 
 /// `PUT /characteristics`. Returns None when everything worked, or else what happened to each part.
-/// With `late` nothing is written, because the phone does not want it any more.
-pub fn put(body: &Json, late: bool, events: &mut Events, device: &mut impl Device) -> Option<Json> {
+/// `in_time` is None for a write that nobody announced. After a late one the phone does not want it any
+/// more.
+pub fn put(body: &Json, in_time: Option<bool>, events: &mut Events, device: &mut impl Device) -> Option<Json> {
     let mut results = Vec::new();
     for item in body.get("characteristics").list() {
         let (aid, iid) = (item.get("aid").int::<u32>(), item.get("iid").int::<u32>());
-        let status = if late { Err(INVALID) } else { write(find(aid, iid), item, events, device) };
+        let status = match in_time {
+            Some(false) => Err(INVALID),
+            _ => write(find(aid, iid), item, in_time.is_some(), events, device),
+        };
         results.push((aid, iid, status.err().unwrap_or(0)));
     }
     if results.iter().all(|r| r.2 == 0) {
@@ -155,7 +167,13 @@ pub fn put(body: &Json, late: bool, events: &mut Events, device: &mut impl Devic
     Some(map! { "characteristics": Json::List(list.collect()) })
 }
 
-fn write(c: Option<&Characteristic>, item: &Json, events: &mut Events, device: &mut impl Device) -> Result<(), i32> {
+fn write(
+    c: Option<&Characteristic>,
+    item: &Json,
+    timed: bool,
+    events: &mut Events,
+    device: &mut impl Device,
+) -> Result<(), i32> {
     let iid = c.ok_or(UNKNOWN)?.iid;
     match item.get("ev") {
         Json::Null => (),
@@ -174,6 +192,8 @@ fn write(c: Option<&Characteristic>, item: &Json, events: &mut Events, device: &
     };
     match iid {
         IDENTIFY => device.identify(),
+        // Nobody knows how old it is.
+        ON if !timed => return Err(INVALID),
         ON => {
             if !device.switch(on) {
                 return Err(FAILED);

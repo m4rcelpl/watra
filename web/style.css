@@ -274,7 +274,7 @@ dialog p { margin: .5rem 0 1.25rem; }
 .share[open] { display: grid; gap: .75rem; }
 .share p { margin: 0; }
 .share .code:empty { display: none; }
-.share canvas { display: block; margin: 0 auto; width: min(244px, 100%); image-rendering: pixelated; border-radius: 8px; }
+.share canvas, .manage canvas { display: block; margin: 0 auto; width: min(244px, 100%); image-rendering: pixelated; border-radius: 8px; }
 
 @media (max-width: 60rem) {
   .home { grid-template-columns: minmax(0, 1fr); }

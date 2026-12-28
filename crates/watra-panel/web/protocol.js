@@ -8,6 +8,7 @@ const MSG = { request: 1, response: 2 };
 export const OP = {
   info: 1, set: 3, identify: 4, name: 5, "wifi-scan": 6, wifi: 7, reboot: 9, state: 12, tunnel: 13,
   pin: 14, bluetooth: 15, net: 16, setup: 17, reset: 18, history: 19, control: 20, share: 21, controls: 22, update: 23,
+  apple: 24,
 };
 const STATUS = ["ok", "bad_request", "unsupported", "stale", "failed"];
 /** The device forgets a session after 10 s of silence. Before that a new one is the faster way. */

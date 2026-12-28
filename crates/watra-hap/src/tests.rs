@@ -82,7 +82,7 @@ struct World {
 }
 
 fn world() -> World {
-    World { s: Server::new(CODE, &[9; 32]).unwrap(), lamp: Lamp::default(), now: 0 }
+    World { s: Server::new(CODE, &[9; 32]), lamp: Lamp::default(), now: 0 }
 }
 
 /// With a phone that is paired and connected.
@@ -197,14 +197,24 @@ impl World {
         String::from_utf8_lossy(&self.open(channel, answer)).into_owned()
     }
 
+    fn switch(&mut self, id: u32, channel: &mut Channel, value: &str) -> String {
+        assert!(self.ask(id, channel, &prepare()).ends_with("{\"status\":0}"));
+        self.ask(id, channel, &switch(value))
+    }
+
     fn manage(&mut self, id: u32, channel: &mut Channel, items: &[(u8, &[u8])]) -> Tlv {
         let answer = self.plain(id, &channel.seal(&post("/pairings", &tlv::encode(items)))).unwrap();
         Tlv::parse(body(&self.open(channel, answer))).unwrap()
     }
 }
 
+fn prepare() -> Vec<u8> {
+    put("/prepare", "{\"ttl\":1000,\"pid\":77}")
+}
+
+/// Works only right after `prepare`.
 fn switch(value: &str) -> Vec<u8> {
-    put("/characteristics", &format!("{{\"characteristics\":[{{{ON},\"value\":{value}}}]}}"))
+    put("/characteristics", &format!("{{\"characteristics\":[{{{ON},\"value\":{value}}}],\"pid\":77}}"))
 }
 
 #[test]
@@ -240,9 +250,13 @@ fn a_phone_pairs_with_the_code_and_only_once() {
     assert_eq!(w.lamp.pairings, [phone.pairing(true)]);
     assert!(w.s.text(&w.lamp).contains(&"sf=0".to_string()));
 
+    // Neither now nor when the owner is gone, because the code was for one phone.
+    let owner = core::mem::take(&mut w.lamp.pairings);
+    assert_eq!(w.error(2, "/pair-setup", &[(tlv::STATE, &[1])]), Error::Unavailable as u8);
+    w.lamp.pairings = owner;
     assert_eq!(w.error(2, "/pair-setup", &[(tlv::STATE, &[1])]), Error::Unavailable as u8);
     let mut channel = w.connect(3, &phone).unwrap();
-    assert!(w.ask(3, &mut channel, &switch("true")).starts_with("HTTP/1.1 204"));
+    assert!(w.switch(3, &mut channel, "true").starts_with("HTTP/1.1 204"));
     assert!(w.lamp.on);
 }
 
@@ -354,6 +368,7 @@ fn without_a_proof_nothing_can_be_read_or_switched() {
 fn a_recorded_or_changed_message_ends_the_connection() {
     for change in [false, true] {
         let (mut w, mut c) = paired();
+        w.ask(1, &mut c, &prepare());
         let mut sent = c.seal(&switch("true"));
         if change {
             sent[10] ^= 1;
@@ -382,7 +397,9 @@ fn apple_home_reads_switches_and_hears_about_changes() {
     assert_eq!(services.iter().map(|s| s.get("type").str().unwrap()).collect::<Vec<_>>(), ["3E", "A2", "49"]);
     assert_eq!(services[0].get("characteristics").list()[3].get("value").str(), Some("Brama \"1\""));
     let text = w.ask(1, &mut c, b"GET /characteristics?id=1.11&ev=1&perms=1 HTTP/1.1\r\n\r\n");
-    assert!(text.ends_with(&format!("{{{ON},\"value\":false,\"perms\":[\"pr\",\"pw\",\"ev\"],\"ev\":false}}]}}")));
+    assert!(
+        text.ends_with(&format!("{{{ON},\"value\":false,\"perms\":[\"pr\",\"pw\",\"ev\",\"tw\"],\"ev\":false}}]}}"))
+    );
 
     // Another phone listens.
     let mut other = w.connect(2, &Phone::new("owner", 40)).unwrap();
@@ -390,7 +407,7 @@ fn apple_home_reads_switches_and_hears_about_changes() {
     for (id, c) in [(1, &mut c), (2, &mut other)] {
         assert!(w.ask(id, c, &events).starts_with("HTTP/1.1 204 No Content\r\n\r\n"));
     }
-    assert!(w.ask(1, &mut c, &switch("1")).starts_with("HTTP/1.1 204"));
+    assert!(w.switch(1, &mut c, "1").starts_with("HTTP/1.1 204"));
     assert!(w.lamp.on);
     let news = w.s.output(2).unwrap();
     let news = String::from_utf8(w.open(&mut other, news)).unwrap();
@@ -405,34 +422,44 @@ fn apple_home_reads_switches_and_hears_about_changes() {
 #[test]
 fn errors_name_the_part_that_failed() {
     let (mut w, mut c) = paired();
-    let two = format!("{{\"characteristics\":[{{{ON},\"value\":true}},{{\"aid\":1,\"iid\":5,\"value\":\"x\"}}]}}");
+    let two =
+        format!("{{\"characteristics\":[{{{ON},\"value\":true}},{{\"aid\":1,\"iid\":5,\"value\":\"x\"}}],\"pid\":77}}");
+    w.ask(1, &mut c, &prepare());
     let answer = w.ask(1, &mut c, &put("/characteristics", &two));
     assert!(answer.starts_with("HTTP/1.1 207"));
     assert!(answer.contains(&format!("{ON},\"status\":0")) && answer.contains("\"iid\":5,\"status\":-70410"));
-    assert!(w.ask(1, &mut c, &switch("2")).contains("-70410"));
+    assert!(w.switch(1, &mut c, "2").contains("-70410"));
     let answer = w.ask(1, &mut c, b"GET /characteristics?id=1.11,1.2,1.99,2.11 HTTP/1.1\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 207") && answer.contains("-70405"));
     assert_eq!(answer.matches("-70409").count(), 2);
     assert!(w.ask(1, &mut c, b"GET /characteristics?id=x HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 400"));
     w.lamp.worn = true;
-    assert!(w.ask(1, &mut c, &switch("true")).contains("-70402"));
+    assert!(w.switch(1, &mut c, "true").contains("-70402"));
 }
 
 #[test]
-fn a_timed_write_does_nothing_when_it_is_late() {
+fn a_write_counts_once_and_only_right_after_its_announcement() {
     let (mut w, mut c) = paired();
-    let write = put("/characteristics", &format!("{{\"characteristics\":[{{{ON},\"value\":true}}],\"pid\":77}}"));
-    assert!(w.ask(1, &mut c, &write).contains("-70410"), "never announced");
-    let prepare = put("/prepare", "{\"ttl\":1000,\"pid\":77}");
-    assert!(w.ask(1, &mut c, &prepare).ends_with("{\"status\":0}"));
-    w.now += 1001;
-    assert!(w.ask(1, &mut c, &write).contains("-70410"));
-    assert_eq!(w.lamp.writes, 0);
-    w.ask(1, &mut c, &prepare);
-    w.now += 1000;
-    assert!(w.ask(1, &mut c, &write).starts_with("HTTP/1.1 204"));
-    assert!(w.ask(1, &mut c, &write).contains("-70410"), "only once");
-    assert_eq!(w.lamp.writes, 1);
+    let bare = put("/characteristics", &format!("{{\"characteristics\":[{{{ON},\"value\":true}}]}}"));
+    for write in [&bare, &switch("true")] {
+        assert!(w.ask(1, &mut c, write).contains("-70410"), "never announced");
+    }
+    w.ask(1, &mut c, &prepare());
+    assert!(w.ask(1, &mut c, &bare).contains("-70410"), "another write than the announced one");
+    // The phone decides how long it waits, but never longer than any other phone may.
+    for (ttl, most) in [("1000", 1000), ("4294967295", u64::from(PRESS_MS))] {
+        let prepare = put("/prepare", &format!("{{\"ttl\":{ttl},\"pid\":77}}"));
+        let before = w.lamp.writes;
+        w.ask(1, &mut c, &prepare);
+        w.now += most + 1;
+        assert!(w.ask(1, &mut c, &switch("true")).contains("-70410"));
+        assert_eq!(w.lamp.writes, before);
+        w.ask(1, &mut c, &prepare);
+        w.now += most;
+        assert!(w.ask(1, &mut c, &switch("true")).starts_with("HTTP/1.1 204"));
+        assert!(w.ask(1, &mut c, &switch("true")).contains("-70410"), "only once");
+        assert_eq!(w.lamp.writes, before + 1);
+    }
 }
 
 #[test]
@@ -446,7 +473,7 @@ fn the_owner_lets_people_in_and_out() {
     let add: Vec<(u8, &[u8])> = items.iter().map(|(k, v)| (*k, &v[..])).collect();
     assert_eq!(w.manage(1, &mut c, &add).byte(tlv::ERROR), Err(Rejected));
     let mut g = w.connect(2, &guest).unwrap();
-    w.ask(2, &mut g, &switch("true"));
+    w.switch(2, &mut g, "true");
     assert!(w.lamp.on);
 
     // A guest may switch, and nothing else.
@@ -500,7 +527,7 @@ fn strangers_cannot_keep_everybody_else_out() {
         assert!(w.s.open(id, w.now));
         assert!(w.s.clients.len() <= CLIENTS);
     }
-    assert!(w.ask(1, &mut c, &switch("true")).starts_with("HTTP/1.1 204"), "a phone stays");
+    assert!(w.switch(1, &mut c, "true").starts_with("HTTP/1.1 204"), "a phone stays");
     w.now += STRANGER_MS;
     w.s.poll(w.now, &mut w.lamp);
     assert!(w.s.output(99).is_none() && w.s.output(1).is_some());
@@ -513,16 +540,19 @@ fn strangers_cannot_keep_everybody_else_out() {
 #[test]
 fn requests_arrive_in_any_pieces() {
     let (mut w, mut c) = paired();
-    let mut data = c.seal(&switch("true")[..30]);
-    data.extend(c.seal(&[&switch("true")[30..], &switch("false")].concat()));
+    let (on, off) = ([prepare(), switch("true")].concat(), [prepare(), switch("false")].concat());
+    let mut data = c.seal(&on[..30]);
+    data.extend(c.seal(&[&on[30..], &off].concat()));
     let mut answers = Vec::new();
     for b in data {
         w.s.receive(1, &[b]);
         w.s.poll(0, &mut w.lamp);
         answers.extend(w.s.output(1).unwrap());
     }
-    w.s.poll(0, &mut w.lamp);
-    answers.extend(w.s.output(1).unwrap());
+    for _ in 0..3 {
+        w.s.poll(0, &mut w.lamp);
+        answers.extend(w.s.output(1).unwrap());
+    }
     let text = w.open(&mut c, answers);
     assert_eq!(text.windows(12).filter(|p| *p == b"HTTP/1.1 204").count(), 2);
     assert_eq!((w.lamp.writes, w.lamp.on), (2, false));
@@ -566,15 +596,23 @@ fn garbage_never_panics() {
 #[test]
 fn the_code_and_the_qr_code_have_the_form_of_apple() {
     for bad in ["111-11-111", "123-45-678", "876-54-321", "48219375", "482-193-75", "482-19-37x", "", "482-19-3755"] {
-        assert!(Server::new(bad, &[9; 32]).is_none(), "{bad}");
+        assert!(!is_code(bad), "{bad}");
     }
-    let s = Server::new(CODE, &[9; 32]).unwrap();
+    // One above the limit, one that everybody tries first, and then a good one.
+    let mut randoms = [u32::MAX, 4_112_345_678, 4_048_219_375].into_iter();
+    let code = new_code(|| {
+        let mut key = [0; 32];
+        key[..4].copy_from_slice(&randoms.next().unwrap().to_le_bytes());
+        key
+    });
+    assert_eq!((&code[..], randoms.next()), (CODE, None));
+    let s = Server::new(CODE, &[9; 32]);
     let link = s.link();
     let number = u64::from_str_radix(link.strip_prefix("X-HM://").unwrap().get(..9).unwrap(), 36).unwrap();
     assert_eq!((number & 0x7ff_ffff, number >> 27 & 15, number >> 31), (48_219_375, 2, CATEGORY));
     assert_eq!((link.len(), s.id().len()), (7 + 9 + 4, 17));
     assert_eq!((base64(*b"Watr"), base64([0xff; 4])), ("V2F0cg==".into(), "/////w==".into()));
     // Another device is somebody else, and the same one stays the same.
-    assert_eq!(s.id(), Server::new(CODE, &[9; 32]).unwrap().id());
-    assert_ne!(s.id(), Server::new(CODE, &[8; 32]).unwrap().id());
+    assert_eq!(s.id(), Server::new(CODE, &[9; 32]).id());
+    assert_ne!(s.id(), Server::new(CODE, &[8; 32]).id());
 }

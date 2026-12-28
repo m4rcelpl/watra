@@ -581,6 +581,7 @@ name = "watra-node"
 version = "0.1.0"
 dependencies = [
  "p256",
+ "watra-hap",
  "watra-proto",
 ]
 
@@ -588,6 +589,7 @@ dependencies = [
 name = "watra-panel"
 version = "0.1.0"
 dependencies = [
+ "watra-hap",
  "watra-net",
  "watra-proto",
  "watra-tunnel",

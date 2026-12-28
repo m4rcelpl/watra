@@ -75,6 +75,10 @@ pub enum Op {
     Controls = 22,
     /// New firmware, see [`update`].
     Update = 23,
+    /// `[control]`: shows this one in Apple Home, and nobody who used another one there may go on.
+    /// `[0]` ends it, and nothing only asks. Answers with `[control or 0 u8][phones and home hubs u8]`
+    /// and then, until the first one of them is in, `[code][text of the QR code]`, or both empty.
+    Apple = 24,
 }
 
 /// The arguments of [`Op::Update`] begin with one of these, or are empty to only ask. The answer is
@@ -165,7 +169,7 @@ impl Op {
         use Op::*;
         [
             Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
-            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls, Update,
+            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls, Update, Apple,
         ]
         .into_iter()
         .find(|op| *op as u8 == v)

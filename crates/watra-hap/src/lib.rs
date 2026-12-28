@@ -1,9 +1,8 @@
-//! Prototype: the device as a switch in Apple Home, without a hub and without a cloud.
+//! The device as a switch in Apple Home, without a hub and without a cloud.
 //!
 //! This is the HomeKit Accessory Protocol over IP, for one switch. There are no sockets here: whoever
-//! uses [`Server`] gives it what arrives on each connection and sends what comes out, so the same code
-//! runs on a computer and later on the device. Apple Home finds the device through DNS-SD, with the
-//! service [`SERVICE`] and the text of [`Server::text`].
+//! uses [`Server`] gives it what arrives on each connection and sends what comes out. Apple Home finds
+//! the device through DNS-SD, with the service [`SERVICE`] and the text of [`Server::text`].
 //!
 //! The session of Watra is not used here, because Apple decides how its phones talk. This one is
 //! encrypted and proves both sides too. Without a proof a phone gets only the pairing, and only until the first one is done.
@@ -28,11 +27,16 @@ use http::{MAX_REQUEST, Request, Response};
 use pair::{Error, Setup, Verify, failure};
 use tlv::Tlv;
 use watra_json::{Json, map};
-use watra_proto::crypto::{Key, Rejected};
+use watra_proto::{
+    crypto::{Key, Rejected},
+    msg::PRESS_MS,
+};
 
 pub use pair::PAIRINGS;
 
-pub const SERVICE: &str = "_hap._tcp";
+pub const SERVICE: &str = "_hap";
+/// Any free one will do, because the announcement tells it.
+pub const PORT: u16 = 8481;
 /// As many as Apple asks for.
 pub const CLIENTS: usize = 8;
 /// After this many wrong codes the pairing is over until the next start.
@@ -107,9 +111,12 @@ impl Client {
 }
 
 pub struct Server {
+    /// Empty once it has done its work.
     code: String,
     identity: Identity,
     clients: Vec<Client>,
+    /// Number of the newest connection.
+    last: u32,
     /// The connection that pairs, since when, and how far it is.
     setup: Option<(u32, u64, Box<Setup>)>,
     failures: u8,
@@ -123,11 +130,36 @@ fn is_code(code: &str) -> bool {
     shape && digits.iter().all(u8::is_ascii_digit) && !same && !matches!(&digits[..], b"12345678" | b"87654321")
 }
 
+/// A code that nobody can guess.
+pub fn new_code(mut random: impl FnMut() -> Key) -> String {
+    loop {
+        let [a, b, c, d, ..] = random();
+        let n = u32::from_le_bytes([a, b, c, d]);
+        let code = format!("{:03}-{:02}-{:03}", n / 100_000 % 1000, n / 1000 % 100, n % 1000);
+        // Above that some codes would come more often than others.
+        if n < 4_200_000_000 && is_code(&code) {
+            return code;
+        }
+    }
+}
+
 impl Server {
-    /// `secret` is the one of the device. None for a code that Apple does not take.
-    pub fn new(code: &str, secret: &Key) -> Option<Self> {
-        let identity = Identity::new(secret);
-        is_code(code).then(|| Self { code: code.into(), identity, clients: Vec::new(), setup: None, failures: 0 })
+    /// `code` lets the first phone in. It may be empty when there are phones already. `secret` is the
+    /// one of the device.
+    pub fn new(code: &str, secret: &Key) -> Self {
+        Self {
+            code: code.into(),
+            identity: Identity::new(secret),
+            clients: Vec::new(),
+            last: 0,
+            setup: None,
+            failures: 0,
+        }
+    }
+
+    /// Whether nobody is connected.
+    pub fn is_idle(&self) -> bool {
+        self.clients.is_empty()
     }
 
     /// The name of the device for Apple Home.
@@ -166,8 +198,20 @@ impl Server {
         ]
     }
 
+    /// Whether [`Server::open`] has not seen this connection yet. The numbers only grow.
+    pub fn is_new(&self, id: u32) -> bool {
+        id > self.last
+    }
+
+    /// Forgets the connections that are over.
+    pub fn retain(&mut self, mut is_there: impl FnMut(u32) -> bool) {
+        self.clients.retain(|c| is_there(c.id));
+        self.setup.take_if(|s| !is_there(s.0));
+    }
+
     /// A new connection. Returns false when there is no room, and then it has to be closed.
     pub fn open(&mut self, id: u32, now: u64) -> bool {
+        self.last = id;
         if self.clients.len() == CLIENTS {
             // Somebody in the network must not lock out the owner with empty connections.
             let pairs = |c: &Client| self.setup.as_ref().is_some_and(|s| s.0 == c.id);
@@ -225,9 +269,9 @@ impl Server {
                 self.clients[at].closed = true;
             }
         }
-        let on = device.is_on();
-        for c in self.clients.iter_mut().filter(|c| c.secure.is_some() && !c.closed) {
-            if c.events.wanted && c.events.seen != on {
+        for c in self.clients.iter_mut().filter(|c| c.secure.is_some() && !c.closed && c.events.wanted) {
+            let on = device.is_on();
+            if c.events.seen != on {
                 c.events.seen = on;
                 c.send(Response::event(&accessory::changed(on)));
             }
@@ -336,7 +380,7 @@ impl Server {
     fn pair(&mut self, at: usize, now: u64, state: u8, request: &Tlv, device: &mut impl Device) -> Option<Vec<u8>> {
         let id = self.clients[at].id;
         // Asked every time: another phone may have been faster.
-        if !device.pairings().is_empty() {
+        if !device.pairings().is_empty() || self.code.is_empty() {
             self.setup = None;
             return Some(failure(state.saturating_add(1), Error::Unavailable));
         }
@@ -362,6 +406,9 @@ impl Server {
                 let answer = setup.finish(request, &self.identity, device);
                 self.setup = None;
                 self.clients[at].since = now;
+                if answer.is_ok() {
+                    self.code.clear();
+                }
                 Some(answer.unwrap_or_else(|e| failure(6, e)))
             }
             _ => Some(failure(state.saturating_add(1), Error::Unknown)),
@@ -384,11 +431,11 @@ impl Server {
             ("PUT", "/characteristics") => match body() {
                 Some(body) => {
                     let timed = c.timed.take();
-                    let late = match body.get("pid") {
-                        Json::Null => false,
-                        pid => !timed.is_some_and(|(known, until)| known == *pid && now <= until),
+                    let in_time = match body.get("pid") {
+                        Json::Null => None,
+                        pid => Some(timed.is_some_and(|(known, until)| known == *pid && now <= until)),
                     };
-                    match accessory::put(&body, late, &mut c.events, device) {
+                    match accessory::put(&body, in_time, &mut c.events, device) {
                         None => done,
                         Some(answer) => Response::json("207 Multi-Status", &answer),
                     }
@@ -399,7 +446,7 @@ impl Server {
             // network delivers it much later.
             ("PUT", "/prepare") => match body().map(|b| (b.get("pid").clone(), b.get("ttl").int::<u32>())) {
                 Some((pid @ Json::Num(_), Some(ttl))) => {
-                    c.timed = Some((pid, now + u64::from(ttl)));
+                    c.timed = Some((pid, now + u64::from(ttl.min(PRESS_MS))));
                     Response::json("200 OK", &map! { "status": 0 })
                 }
                 _ => bad,

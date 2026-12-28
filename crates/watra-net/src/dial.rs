@@ -75,8 +75,7 @@ impl Dial {
             Step::Name => lease.dns,
             Step::Way(ip) => Some(ip),
         };
-        let near = |ip: Ip| (0..4).all(|i| (ip[i] ^ lease.ip[i]) & lease.mask[i] == 0);
-        let hop = target.and_then(|ip| if near(ip) { Some(ip) } else { lease.router });
+        let hop = target.and_then(|ip| if lease.is_near(ip) { Some(ip) } else { lease.router });
         let (Some(target), Some(hop)) = (target, hop.filter(|_| now < self.until)) else {
             self.step = Step::Idle;
             return;

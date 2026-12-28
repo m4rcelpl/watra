@@ -163,8 +163,12 @@ impl<P: Platform> Node<P> {
             let at = config.controls.iter().position(|c| c.id == id).ok_or(Rejected)?;
             let old = config.controls.remove(at);
             config.shares.retain(|s| s.control != id);
+            let shown = config.apple.take_if(|a| a.control == id).is_some();
             let status = self.adopt(config, true);
             if status == Status::Ok {
+                if shown {
+                    self.apple = None;
+                }
                 self.pulses.retain(|p| p.0 != id);
                 self.platform.write(old.pin, gpio::pack(gpio::OFF, 0));
             }

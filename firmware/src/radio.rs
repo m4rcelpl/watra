@@ -20,7 +20,7 @@ use esp_radio::{
         sta::{ScanMethod, StationConfig},
     },
 };
-use watra_net::{Endpoint, Stack};
+use watra_net::{Endpoint, Service, Stack};
 use watra_node::{AccessPoint, Net, config};
 use watra_panel::tunnel::{self, Line};
 use watra_proto::{UDP_PORT, crypto::Key, frag, msg::NetState, msg::UNKNOWN};
@@ -155,6 +155,15 @@ impl Wifi {
     pub fn answer_web(&mut self, to: &FromWeb, answer: Option<Vec<u8>>) {
         let side = if to.portal { &mut self.own } else { &mut self.home };
         to.packet.answer(&mut side.stack.tcp, answer);
+    }
+
+    /// The same for Apple Home, only in the network of the house.
+    pub fn poll_apple(&mut self, now: u64, server: &mut watra_hap::Server) {
+        watra_panel::apple::poll(&mut self.home.stack.streams, server, now);
+    }
+
+    pub fn offer(&mut self, service: Option<Service>) {
+        self.home.stack.offer(service);
     }
 
     /// Starts anew with these settings.
