@@ -18,7 +18,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `esp-hal`, `esp-rtos`, `esp-alloc` | firmware | Wymaga ich `esp-radio`: rejestry, przełączanie zadań sterownika, pamięć. Skoro są, używamy też sterowników peryferiów z `esp-hal` |
 | `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
-| `p256` | protokół, tunel | Prymityw: logowanie PIN-em (SPAKE2) i TLS do Cloudflare |
+| `p256` | protokół, tunel, sterownik | Prymityw: logowanie PIN-em (SPAKE2), TLS do Cloudflare i podpis wydań firmware'u |
 | `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
 
 Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash` (używa go też hub do wgrywania), Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.

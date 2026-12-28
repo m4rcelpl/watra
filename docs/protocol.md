@@ -131,6 +131,15 @@ Po nieudanej aktualizacji wraca starsza wersja i musi zastać swoje ustawienia.
 - **Nieczytelne ustawienia to nie to samo co brak ustawień.** Nową tożsamość dostaje tylko płytka, na której nic nie zapisano albo został sam przerwany zapis. Wersja na próbie, która nie umie odczytać ustawień, od razu ustępuje starszej. Każda inna niczego nie kasuje, z nikim nie rozmawia i świeci na czerwono. Wtedy trzeba wgrać poprzedni firmware albo skasować wszystko, przytrzymując BOOT przez 10 s.
 - Liczy się tylko najnowsza kopia. Gdy jest nieczytelna, starsza nie wraca, bo mogłaby przywrócić cofnięte prawa.
 
+## Wydania firmware'u
+
+Plik wydania to 128 bajtów nagłówka i obraz: `WATRAFW1`, model (16 bajtów), numer wydania i rozmiar (po 4), SHA-256 obrazu i podpis ECDSA P-256 tego wszystkiego. Sterownik wie więc po pierwszych 128 bajtach, czy chce resztę.
+
+- Klucz publiczny jest wkompilowany w firmware (`crates/watra-node/src/release.pub`). Skradziony PIN ani przejęty hub nie wystarczą, żeby wgrać obcy kod.
+- Sterownik odrzuca wydanie dla innego modelu i każde, które nie jest nowsze od działającego, bo stare mogą mieć znane błędy.
+- `tools/release.sh` najpierw uruchamia obraz na płytce, a potem podpisuje dokładnie te same bajty.
+- Kto ma klucz i dostęp do sesji, może wgrać wszystko. Klucz leży poza repozytorium, a hasło do niego w pęku kluczy macOS, który pyta o zgodę. Utrata klucza oznacza, że następną aktualizację każdego sterownika trzeba wgrać kablem.
+
 ## Encje
 
 Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin, przełącznik, przycisk), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.

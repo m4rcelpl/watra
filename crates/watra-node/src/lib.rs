@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod config;
 pub mod controls;
 pub mod history;
+pub mod release;
 pub mod slots;
 mod web;
 

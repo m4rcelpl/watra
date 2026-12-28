@@ -30,7 +30,11 @@ pub struct Esp {
 
 impl Platform for Esp {
     const MODEL: &'static str = "ESP32-C6";
-    const FIRMWARE: &'static str = env!("CARGO_PKG_VERSION");
+    /// The number of the release, if tools/release.sh built this.
+    const FIRMWARE: &'static str = match option_env!("WATRA_RELEASE") {
+        Some(number) => number,
+        None => env!("CARGO_PKG_VERSION"),
+    };
 
     fn now_ms(&self) -> u64 {
         now_ms()

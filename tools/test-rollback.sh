@@ -11,22 +11,8 @@ case "${1:-}" in
     silent) wait=630 ;;
     *) sed -n '2,6s/^# //p' "../tools/$(basename "$0")" >&2; exit 2 ;;
 esac
-port=${2:-$(ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -n 1)}
-[ -n "$port" ] || { echo "No board found" >&2; exit 1; }
-if command -v lsof >/dev/null && lsof "$port" >/dev/null 2>&1; then
-    echo "$port is in use. Stop the hub first." >&2
-    exit 1
-fi
-tmp=$(mktemp -d)
-listener=
-stop_listening() {
-    [ -n "$listener" ] || return 0
-    touch "$tmp/stop"
-    pkill -P "$listener" 2>/dev/null || true
-    wait "$listener" 2>/dev/null || true
-    listener=
-}
-trap 'stop_listening; rm -rf "$tmp"' EXIT
+port=${2:-}
+. ../tools/board.sh
 
 entry() { # number of the entry
     espflash read-flash --port "$port" --non-interactive "$1" 32 "$tmp/read" >/dev/null 2>&1
@@ -59,14 +45,7 @@ espflash save-image --chip esp32c6 target/broken/riscv32imac-unknown-none-elf/re
 espflash write-bin --port "$port" --non-interactive --after no-reset 0x200000 "$tmp/image"
 espflash write-bin --port "$port" --non-interactive 0xe000 "$tmp/entry"
 echo "The new firmware runs. Waiting at most $wait seconds for the old one"
-# The port goes away for a moment with every restart. Not espflash: it would restart the board itself.
-(
-    while [ ! -e "$tmp/stop" ]; do
-        { stty raw -echo; cat; } <"$port" >>"$tmp/log" || true
-        sleep 0.1
-    done
-) 2>/dev/null &
-listener=$!
+listen
 end=$(($(date +%s) + wait))
 # The old firmware starts after a restart by software, the new one after that of espflash.
 until LC_ALL=C grep -aq 'start, reset: Some(CoreSw)' "$tmp/log" 2>/dev/null || [ "$(date +%s)" -ge "$end" ]; do sleep 1; done

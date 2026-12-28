@@ -27,7 +27,7 @@ use esp_hal::{
 use platform::Esp;
 use watra_net::Endpoint;
 use watra_node::{
-    Health, Node, Place,
+    Health, Node, Place, Platform,
     config::{Config, Store, Unreadable},
 };
 use watra_proto::Link;
@@ -80,7 +80,7 @@ fn main() -> ! {
     esp_alloc::heap_allocator!(size: 160 * 1024);
 
     let mut usb = usb::Usb::new(p.USB_DEVICE, p.GPIO12, p.GPIO13);
-    usb.log(&format!("watra {} start, reset: {:?}", env!("CARGO_PKG_VERSION"), esp_hal::system::reset_reason()));
+    usb.log(&format!("watra {} start, reset: {:?}", <Esp as Platform>::FIRMWARE, esp_hal::system::reset_reason()));
 
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0);
 
