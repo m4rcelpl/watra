@@ -25,7 +25,7 @@ static ENTITIES: &[Entity<'static>] = &[
     entity(msg::POWER_SAVE, Kind::Switch, Unit::None, 0, "power_save"),
     entity(100, Kind::Gpio, Unit::None, ANALOG, "GPIO0"),
     entity(118, Kind::Gpio, Unit::None, 0, "GPIO18"),
-    entity(115, Kind::Gpio, Unit::None, 0, "led"),
+    entity(115, Kind::Gpio, Unit::None, 0, msg::LED),
 ];
 
 /// The only network that checks its password. All others work at once.

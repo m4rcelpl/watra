@@ -60,7 +60,7 @@ pub static ENTITIES: &[Entity<'static>] = &[
     pin(21, 0, "GPIO21"),
     pin(22, 0, "GPIO22"),
     pin(23, 0, "GPIO23"),
-    entity(LED, Kind::Gpio, Unit::None, 0, "led"),
+    entity(LED, Kind::Gpio, Unit::None, 0, msg::LED),
 ];
 
 macro_rules! pins {
@@ -273,8 +273,8 @@ impl Board {
         let color = match self.health {
             _ if warning => blink(WARNING, 125),
             _ if now < self.identify_until => IDENTIFY,
-            _ if self.lamp == gpio::pack(gpio::OUTPUT, 1) => LAMP,
             None => 0,
+            _ if self.lamp == gpio::pack(gpio::OUTPUT, 1) => LAMP,
             Some(Health::Setup) => blink(BLUE, BLINK_MS),
             Some(Health::Busy) => blink(GREEN, BLINK_MS),
             Some(Health::Ok) => GREEN,
@@ -317,7 +317,7 @@ impl Board {
             if !matches!(mode, gpio::OFF | gpio::OUTPUT) {
                 return Status::BadRequest;
             }
-            self.lamp = gpio::pack(mode, (level != 0) as u16);
+            self.lamp = gpio::pack(mode, (mode == gpio::OUTPUT && level != 0) as u16);
             return Status::Ok;
         }
         let analog = ENTITIES.iter().any(|e| e.id == id && e.flags & ANALOG != 0);

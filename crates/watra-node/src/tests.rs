@@ -5,17 +5,19 @@ use watra_proto::{PHONE_PROLOGUE, noise::Initiator};
 const PIN_A: u8 = 100;
 const PIN_B: u8 = 101;
 const PIN_START: u8 = 102;
+const PIN_LED: u8 = 103;
 const fn pin(id: u8, flags: u8) -> Entity<'static> {
     Entity { id, kind: Kind::Gpio as u8, unit: 0, flags, name: "g" }
 }
 
-const ENTITIES: [Entity; 6] = [
+const ENTITIES: [Entity; 7] = [
     Entity { id: 1, kind: Kind::Sensor as u8, unit: 0, flags: 0, name: "t" },
     Entity { id: 2, kind: Kind::Light as u8, unit: 0, flags: 0, name: "l" },
     Entity { id: msg::POWER_SAVE, kind: Kind::Switch as u8, unit: 0, flags: 0, name: "p" },
     pin(PIN_A, 0),
     pin(PIN_B, 0),
     pin(PIN_START, msg::START),
+    Entity { name: msg::LED, ..pin(PIN_LED, 0) },
 ];
 
 fn network(state: NetState, detail: &str) -> Net {
@@ -36,7 +38,7 @@ struct Fake {
     sent: Vec<(Link, Vec<u8>)>,
     saved: Option<(Config, bool)>,
     light: i32,
-    pins: [i32; 3],
+    pins: [i32; 4],
     /// The flash does not work.
     worn: bool,
     writes: u32,
@@ -104,13 +106,13 @@ impl Platform for Fake {
     fn read(&mut self, entity: u8) -> i32 {
         match entity {
             2 => self.light,
-            PIN_A..=PIN_START => self.pins[(entity - PIN_A) as usize],
+            PIN_A..=PIN_LED => self.pins[(entity - PIN_A) as usize],
             _ => 20,
         }
     }
     fn write(&mut self, entity: u8, value: i32) -> Status {
         match entity {
-            PIN_A..=PIN_START => self.pins[(entity - PIN_A) as usize] = value,
+            PIN_A..=PIN_LED => self.pins[(entity - PIN_A) as usize] = value,
             _ => self.light = value,
         }
         self.writes += 1;
@@ -819,9 +821,9 @@ fn a_phone_reads_switches_and_changes_settings() {
     let mut s = p.connect(&mut r);
     assert_eq!(web(&mut r, &mut s, 1, Op::Set, &LIGHT), Some((0, vec![])));
     let (_, state) = web(&mut r, &mut s, 2, Op::State, &[]).unwrap();
-    assert_eq!(state[..16], [6, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
+    assert_eq!(state[..16], [7, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
     // The clock and the revision at the end.
-    assert_eq!(state[31..], [&r.node.clock().to_le_bytes()[..], &[r.node.revision]].concat());
+    assert_eq!(state[36..], [&r.node.clock().to_le_bytes()[..], &[r.node.revision]].concat());
     assert_eq!(web(&mut r, &mut s, 3, Op::Info, &[]).unwrap().0, 0);
     assert_eq!(web(&mut r, &mut s, 4, Op::Rename, &texts(&["Brama"])).unwrap().0, 0);
     assert_eq!(r.node.platform.saved.take().unwrap().0.name, "Brama");
@@ -1175,6 +1177,19 @@ fn gate_and_lamp() -> (Rig, Phone, Session, u8, u8) {
     let (_, gate) = web(&mut r, &mut s, 1, Op::Control, &control(0, PIN_A, true, 500, "Brama")).unwrap();
     let (_, lamp) = web(&mut r, &mut s, 2, Op::Control, &control(0, PIN_B, false, 0, "Lampa")).unwrap();
     (r, p, s, gate[0], lamp[0])
+}
+
+#[test]
+fn the_light_on_the_board_is_dark_when_its_control_is_off() {
+    let (mut r, _, mut s, ..) = gate_and_lamp();
+    // What the form of an older hub sends.
+    let (status, id) = web(&mut r, &mut s, 3, Op::Control, &control(0, PIN_LED, true, 0, "Dioda")).unwrap();
+    assert_eq!((status, r.node.platform.pins[3]), (0, OUT_LOW));
+    let on = press(&r, id[0], 1);
+    assert_eq!(web(&mut r, &mut s, 4, Op::Set, &on).unwrap().0, 0);
+    assert_eq!(r.node.platform.pins[3], OUT_HIGH);
+    assert_eq!(web(&mut r, &mut s, 5, Op::Control, &control(id[0], PIN_LED, true, 500, "Dioda")).unwrap().0, 0);
+    assert_eq!(r.node.platform.pins[3], OUT_LOW);
 }
 
 #[test]

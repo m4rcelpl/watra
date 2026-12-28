@@ -387,21 +387,21 @@ function controlForm(device, old, done) {
     h("option", { value: 1, selected: old?.inverted ?? true }, "Stan niski (większość gotowych modułów)"),
     h("option", { value: 0, selected: !(old?.inverted ?? true) }, "Stan wysoki"));
   const save = h("button.primary", {}, old ? "Zapisz zmiany" : "Dodaj przycisk");
-  // The light on the board has no relay that could be the other way round.
+  // The light on the board has no relay that could be the other way round, and the device knows it.
   const isLed = () => device.entities.find((e) => e.id === (old?.pin ?? Number(pin.value)))?.name === "led";
   const relay = h("div.lines", { hidden: isLed() },
     h("label", {}, "Przekaźnik załącza", inverted),
     h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."));
   pin.addEventListener("change", () => (relay.hidden = isLed()));
   const form = h("form.lines", {}, name,
-    ...(old ? [] : [h("label", {}, "Pin, do którego podłączony jest przekaźnik, albo dioda", pin)]),
+    ...(old ? [] : [h("label", {}, `Pin, do którego podłączony jest przekaźnik${free.some((e) => e.name === "led") ? ", albo dioda" : ""}`, pin)]),
     h("label", {}, "Działanie", pulse),
     relay,
     h("div.row", {}, save));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     act(save, async () => {
-      const value = { id: old?.id ?? 0, pin: old?.pin ?? Number(pin.value), name: form.elements.name.value.trim(), pulse: Number(pulse.value), inverted: !isLed() && inverted.value === "1" };
+      const value = { id: old?.id ?? 0, pin: old?.pin ?? Number(pin.value), name: form.elements.name.value.trim(), pulse: Number(pulse.value), inverted: inverted.value === "1" };
       if (!value.name) throw new Error("Podaj nazwę.");
       // The device counts bytes, and Polish letters take two.
       if (new TextEncoder().encode(value.name).length > 24) throw new Error("Ta nazwa jest za długa.");

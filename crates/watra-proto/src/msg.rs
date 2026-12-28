@@ -233,6 +233,9 @@ pub const PRESS_MS: u32 = 6_000;
 /// for a sleeping device.
 pub const POWER_SAVE: u8 = 7;
 
+/// Name of the pin that is the light on the board. A control for it never works the other way round.
+pub const LED: &str = "led";
+
 /// Value of a sensor that has nothing to report yet.
 pub const UNKNOWN: i32 = i32::MIN;
 
