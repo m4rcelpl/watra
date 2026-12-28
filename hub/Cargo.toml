@@ -3,6 +3,7 @@ name = "watra-hub"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Watra hub: talks to the devices, serves the front end. No dependencies outside of this repository"
 
 [[bin]]

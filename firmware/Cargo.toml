@@ -3,6 +3,7 @@ name = "watra-esp32c6"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "PolyForm-Noncommercial-1.0.0"
 description = "Watra firmware for the ESP32-C6. Bare metal: no ESP-IDF, no operating system underneath"
 
 [dependencies]

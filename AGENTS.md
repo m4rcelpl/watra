@@ -4,7 +4,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 
 ## Najważniejsze zasady
 
-1. **Piszemy sami.** Biblioteka zewnętrzna wchodzi tylko wtedy, gdy jest niezbędna i wyraźnie zmniejsza ilość kodu, który utrzymujemy. Każda nowa zależność wymaga zgody właściciela i wpisu w tabeli poniżej.
+1. **Piszemy sami.** Biblioteka zewnętrzna wchodzi tylko wtedy, gdy jest niezbędna i wyraźnie zmniejsza ilość kodu, który utrzymujemy. Każda nowa zależność wymaga zgody właściciela, licencji bez obowiązku otwierania kodu (na przykład MIT, Apache-2.0, BSD) i wpisu w tabeli poniżej oraz w `THIRD_PARTY.md`.
 2. **Żadnej chmury i żadnego cudzego oprogramowania w działaniu.** System ma działać w całości bez internetu. Jedyny wyjątek to dostęp z internetu przez Cloudflare Tunnel: domyślnie wyłączony i nic od niego nie zależy.
 3. **Bezpieczeństwo przed wygodą.** Nie wolno dodać ścieżki, która omija szyfrowaną sesję, nawet tymczasowo i do testów.
 4. **Redundancja.** Każda funkcja sterownika działa tak samo przez USB, Wi-Fi i Bluetooth. Nic nie może zależeć od jednego łącza.
@@ -45,11 +45,11 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
-`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki.
+`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki. `LICENSE.md` to licencja niekomercyjna, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.
 
 ## Zasady kodu
 
-- Kod, komentarze i commity po angielsku. Dokumentacja i teksty w interfejsie po polsku.
+- Kod, komentarze i commity po angielsku. Dokumentacja przechodzi na angielski: nowe pliki piszemy już po angielsku. Teksty w interfejsie po polsku.
 - Komentarz mówi **dlaczego**, nie co. Zwykłe zdania, bez żargonu.
 - `unsafe` jest zabronione poza `firmware/`. Tam każdy blok ma komentarz `// Safety:`.
 - Dane z zewnątrz (radio, kabel, przeglądarka) nigdy nie mogą wywołać paniki. Do ich czytania służy `codec::Reader`, a nie indeksowanie.

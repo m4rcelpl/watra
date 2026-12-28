@@ -3,6 +3,7 @@ name = "watra-hap"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "A switch for Apple Home: HomeKit Accessory Protocol over IP. No sockets here"
 
 [dependencies]

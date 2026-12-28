@@ -2,6 +2,8 @@
 
 Sterownik sam łączy się z Cloudflare i przez to połączenie wystawia ten sam panel co w sieci domowej. Nie ma przekierowania portów, publicznego adresu ani żadnego urządzenia pomiędzy. Tunel jest jedynym świadomym wyjątkiem od zasady „żadnej chmury”: jest domyślnie wyłączony, a bez niego wszystko działa jak dotąd.
 
+To nieoficjalny klient, niezwiązany z firmą Cloudflare. Może przestać działać, gdy Cloudflare coś zmieni. Korzystasz z własnego konta i obowiązują Cię warunki Cloudflare. Zobacz [THIRD_PARTY.md](../THIRD_PARTY.md).
+
 ## Co już jest
 
 Panel i jego szyfrowanie nie zmieniają się. Telefon otwiera `https://<domena>/` i loguje się tym samym PIN-em co w domu. PIN nie jest wysyłany, a `POST /packet` niesie zaszyfrowane pakiety. Cloudflare widzi pliki strony, adresy i czas ruchu, ale nie widzi PIN-u, klucza, stanu ani poleceń.

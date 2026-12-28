@@ -3,6 +3,7 @@ name = "watra-ble"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Minimal BLE peripheral host: HCI, L2CAP, ATT and one GATT service that carries packets"
 
 [lints]

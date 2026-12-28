@@ -3,6 +3,7 @@ name = "watra-net"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Minimal IPv4 host for a microcontroller: ARP replies, ping, DHCP client, UDP"
 
 [lints]
