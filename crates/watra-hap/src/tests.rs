@@ -603,11 +603,12 @@ fn garbage_never_panics() {
         }
         request.truncate(request.len() - usize::from(next() % 3));
         // Once in clear text, and once from a phone that was let in.
-        w.s.close(2);
-        w.s.open(2, 0);
+        w.s.retain(|id| id == 1);
+        w.now += VERIFY_MS;
+        w.s.open(2, w.now);
         w.s.receive(2, &request);
         w.s.receive(1, &c.seal(&request));
-        w.s.poll(0, &mut w.lamp);
+        w.s.poll(w.now, &mut w.lamp);
         if w.s.output(1).is_none() || w.s.clients.iter().any(|c| c.id == 1 && !c.input.is_empty()) {
             (w, c) = paired();
         }

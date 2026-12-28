@@ -546,6 +546,7 @@ function applePart(device, own, controls) {
       } catch {
         // The code to type is still there.
       }
+      if (known !== a) return;
       // Until the phone is in.
       watch(a);
     } else {

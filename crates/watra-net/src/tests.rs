@@ -684,6 +684,20 @@ fn a_flood_does_not_end_streams_but_a_closed_one_gives_way() {
     assert!(s.streams.connections().next().is_none());
 }
 
+/// They confirm our end, but keep talking and never end their side.
+#[test]
+fn nobody_keeps_a_stream_that_we_closed() {
+    let mut s = bound();
+    s.offer(Some(switch()));
+    let (seq, ack) = stream(&mut s, 10, 7000);
+    s.streams.connections().next().unwrap().close();
+    for now in (10..40_000).step_by(100) {
+        run(|mut tx| s.streams.poll(now, &mut tx));
+        s.receive(now, &segment(7000, 8481, seq, ack.wrapping_add(1), ACK, &[]), &mut |_: &[u8]| true);
+    }
+    assert!(s.streams.connections().next().is_none());
+}
+
 #[test]
 fn the_service_is_only_for_neighbours() {
     let mut s = bound();

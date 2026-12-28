@@ -305,7 +305,10 @@ impl Connection {
             (self.timer, self.tries) = (None, 0);
             self.measure(now);
         }
-        self.active_at = now;
+        // Whoever does not end their side after we did must not keep it for ever.
+        if !self.closed {
+            self.active_at = now;
+        }
         self.confirmed(now, s);
         self.take(s);
         !(self.closed && self.peer_done)
@@ -402,7 +405,7 @@ impl Connection {
     /// Sends what is due, at most one segment. Returns false when the connection is over.
     fn poll(&mut self, now: u64, tx: &mut impl Transmit) -> bool {
         let quiet = now.saturating_sub(self.active_at);
-        if quiet >= if self.stream { STREAM_FORGET_MS } else { FORGET_MS } {
+        if quiet >= if self.stream && !self.closing { STREAM_FORGET_MS } else { FORGET_MS } {
             return false;
         }
         if self.open && !self.outgoing && !self.stream && quiet >= IDLE_MS && self.queued == 0 {

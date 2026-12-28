@@ -214,7 +214,7 @@ impl Server {
 
     /// A new connection. Returns false when there is no room, and then it has to be closed.
     pub fn open(&mut self, id: u32, now: u64) -> bool {
-        if self.clients.iter().filter(|c| !c.closed).count() == CLIENTS {
+        if self.clients.iter().filter(|c| !c.closed).count() >= CLIENTS {
             // Somebody in the network must not lock out the owner with empty connections.
             let pairs = |c: &Client| self.setup.as_ref().is_some_and(|s| s.0 == c.id);
             let strangers = self.clients.iter().filter(|c| !c.closed && c.secure.is_none() && !pairs(c));
