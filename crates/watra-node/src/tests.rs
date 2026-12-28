@@ -1362,12 +1362,23 @@ fn home_assistant_session() {
     use watra_proto::crypto::{open, seal};
     let (mut r, _, _, gate, lamp) = gate_and_lamp();
     let mut server = ha::Server::default();
-    let mut client = ha::Client::default();
+    let now = r.node.platform.now_ms();
     assert!(!server.changed(&r.node) && !server.enabled());
     // Same first flight as the independent Noise vector in watra-proto.
     let psk = core::array::from_fn(|i| i as u8);
     r.node.config.ha = Some(psk);
     assert!(server.changed(&r.node));
+    let mut silent = ha::Client::new(now);
+    r.node.platform.now.set(now + 4_999);
+    server.poll(&mut r.node, &mut silent, Some(vec![])).unwrap();
+    r.node.platform.now.set(now + 5_000);
+    assert!(server.poll(&mut r.node, &mut silent, None).is_err());
+    let now = r.node.platform.now_ms();
+    let mut bad = ha::Client::new(now);
+    server.poll(&mut r.node, &mut bad, Some(vec![])).unwrap();
+    let denial = server.poll(&mut r.node, &mut bad, Some(vec![0; 49])).unwrap();
+    assert!(bad.closed && denial.ends_with(b"Handshake MAC failure"));
+    let mut client = ha::Client::new(now);
     let hello = server.poll(&mut r.node, &mut client, Some(vec![])).unwrap();
     assert!(ha::record(&hello).unwrap().unwrap().starts_with(b"\x01watra-"));
     let first = "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c7944d00c03baeaaafe2457b12e29cb504957";
@@ -1376,6 +1387,7 @@ fn home_assistant_session() {
     let (keys, answer) = noise::esphome_answer(&psk, [r.node.platform.rng + 1; 32], &mut first).unwrap();
     let reply = server.poll(&mut r.node, &mut client, Some(packet)).unwrap();
     assert_eq!(&reply[4..], answer);
+    assert!(client.expired(now + 5_000));
     let (mut sent, mut received) = (0, 0);
     let mut request = |r: &mut Rig, id: u16, body: &[u8]| -> Result<Vec<u16>, Rejected> {
         let mut data = [&id.to_be_bytes()[..], &(body.len() as u16).to_be_bytes(), body].concat();

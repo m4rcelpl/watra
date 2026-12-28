@@ -631,7 +631,8 @@ fn ha(s: &mut Stack, now: u64, f: &[u8]) -> Vec<Vec<u8>> {
 fn ha_connect(s: &mut Stack, now: u64, port: u16) -> u32 {
     assert!(ha(s, now, &segment(port, HA_PORT, 1, 0, SYN, &[])).is_empty());
     let answer = run(|mut tx| s.poll(now, &mut tx));
-    let (seq, ack, flags, _) = answer.iter().filter(|f| f[23] == TCP).map(|f| parts(f)).next().unwrap();
+    let reply = answer.iter().find(|f| f[23] == TCP && f[36..38] == port.to_be_bytes()).unwrap();
+    let (seq, ack, flags, _) = parts(reply);
     assert_eq!((ack, flags), (2, SYN | ACK));
     ha(s, now, &segment(port, HA_PORT, 2, seq.wrapping_add(1), ACK, &[]));
     assert!(s.ha.connections().any(|c| c.is_open()));
@@ -706,6 +707,22 @@ fn ha_streams_stay_open_while_quiet_and_in_a_flood() {
     run(|mut tx| (45_003..80_000).for_each(|now| s.ha.poll(now, &mut tx)));
     s.ha.connection(id).unwrap().close();
     assert_eq!(parts(&run(|mut tx| s.ha.poll(80_000, &mut tx))[0]).2, ACK | 1);
+}
+
+#[test]
+fn closing_streams_release_their_slots_even_with_unacknowledged_output() {
+    let mut s = bound();
+    s.set_ha(true);
+    for port in 1..=4 {
+        ha_connect(&mut s, 5, port);
+    }
+    for c in s.ha.connections() {
+        c.send(&b"hello"[..]);
+        c.close();
+    }
+    run(|mut tx| s.ha.poll(6, &mut tx));
+    ha_connect(&mut s, 7, 5);
+    assert_eq!(s.ha.connections().count(), 4);
 }
 
 #[test]

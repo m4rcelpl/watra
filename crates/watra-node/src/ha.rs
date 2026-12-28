@@ -154,6 +154,7 @@ fn state(e: Entity, value: i32) -> (u16, Message) {
 }
 #[derive(Default)]
 pub struct Client {
+    deadline: u64,
     hello: bool,
     transport: Option<Transport>,
     ready: bool,
@@ -163,6 +164,22 @@ pub struct Client {
     ping: Option<u64>,
     fresh: Option<u64>,
     pub closed: bool,
+}
+
+impl Client {
+    /// A replay of the first Noise flight does not prove that the peer knows the key.
+    /// Only authenticated transport records can extend this deadline.
+    pub fn new(now: u64) -> Self {
+        Self { deadline: now + 5_000, ..Self::default() }
+    }
+
+    pub fn expired(&self, now: u64) -> bool {
+        now >= self.deadline
+    }
+
+    pub fn probing(&self) -> bool {
+        !self.hello
+    }
 }
 
 impl<P: Platform> Node<P> {
@@ -214,7 +231,7 @@ impl Server {
         let (psk, _) = self.current.ok_or(Rejected)?;
         let now = node.platform.now_ms();
         let mut out = Vec::new();
-        if client.closed {
+        if client.closed || client.expired(now) {
             return Err(Rejected);
         }
         if client.transport.is_none() {
@@ -235,9 +252,10 @@ impl Server {
                 if now < self.next_attempt {
                     return Err(Rejected);
                 }
-                self.next_attempt = now + super::HELLO_INTERVAL_MS;
                 match noise::esphome_answer(&psk, node.platform.random(), first) {
                     Ok((keys, answer)) => {
+                        // Invalid tags are cheap and must not lock out another connection.
+                        self.next_attempt = now + super::HELLO_INTERVAL_MS;
                         let mut body = vec![0];
                         body.extend(answer);
                         frame(&mut out, &body);
@@ -255,6 +273,7 @@ impl Server {
         let t = client.transport.as_mut().ok_or(Rejected)?;
         if let Some(data) = input.as_deref_mut() {
             let (id, body) = t.open(data)?;
+            client.deadline = now + 30_000;
             let mut m = Message::default();
             match id {
                 1 if !client.ready => {

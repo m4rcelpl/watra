@@ -487,7 +487,8 @@ impl Connection {
     /// May be dropped to make room: it has nothing to do.
     fn is_spare(&self) -> bool {
         // A quiet stream is still in use, until we close it.
-        let done = self.queued == 0 && if self.stream { self.closing } else { self.input.is_empty() };
+        // A closing stream cannot reserve a slot by withholding the final ACK.
+        let done = if self.stream { self.closing } else { self.queued == 0 && self.input.is_empty() };
         !self.outgoing && (!self.open || done)
     }
 }
