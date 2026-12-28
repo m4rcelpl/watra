@@ -163,22 +163,29 @@ impl<P: Platform> Node<P> {
             let at = config.controls.iter().position(|c| c.id == id).ok_or(Rejected)?;
             let old = config.controls.remove(at);
             config.shares.retain(|s| s.control != id);
+            let shown = config.apple.take_if(|a| a.control == id).is_some();
             let status = self.adopt(config, true);
             if status == Status::Ok {
+                if shown {
+                    self.apple = None;
+                }
                 self.pulses.retain(|p| p.0 != id);
                 self.platform.write(old.pin, gpio::pack(gpio::OFF, 0));
             }
             return Ok(status);
         }
         let mut new = Control::read(args)?;
-        let is_pin = self
+        let pin = self
             .platform
             .entities()
             .iter()
-            .any(|e| e.id == new.pin && e.kind == Kind::Gpio as u8 && e.flags & msg::START == 0);
+            .find(|e| e.id == new.pin && e.kind == Kind::Gpio as u8 && e.flags & msg::START == 0);
+        // The light on the board has no relay. A front end that does not know it asks for one that
+        // switches with a low level, and then it would shine whenever the control is off.
+        new.inverted &= pin.is_some_and(|e| e.name != msg::LED);
         let is_free = self.config.controls.iter().all(|c| (c.pin == new.pin) == (c.id == new.id));
         let pulse = new.pulse_ms == 0 || PULSE_MS.contains(&new.pulse_ms);
-        if !args.0.is_empty() || !is_pin || !is_free || !pulse || !is_name(&new.name) {
+        if !args.0.is_empty() || pin.is_none() || !is_free || !pulse || !is_name(&new.name) {
             return Err(Rejected);
         }
         match new.id {

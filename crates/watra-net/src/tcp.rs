@@ -29,6 +29,13 @@ const HANDSHAKE_TRIES: u8 = 4;
 /// A quiet connection is closed after this long, and forgotten a little later.
 const IDLE_MS: u64 = 20_000;
 const FORGET_MS: u64 = 30_000;
+/// A stream may be quiet for days. After the first time we ask whether the other side is still
+/// there, and again after the second one, until it is gone.
+const ASK_MS: u64 = 60_000;
+const ASK_AGAIN_MS: u64 = 10_000;
+const STREAM_FORGET_MS: u64 = 150_000;
+/// More than the service behind them takes, so that it sees everybody and decides who has to go.
+const STREAMS: usize = 10;
 
 const FIN: u8 = 1;
 const SYN: u8 = 2;
@@ -159,6 +166,10 @@ pub struct Connection {
     path: Path,
     /// We opened it, and we decide when it ends.
     outgoing: bool,
+    /// Stays open while it is quiet.
+    stream: bool,
+    /// When to ask next whether anybody is there.
+    ask_at: u64,
     /// Both sides know that the other one can hear them.
     open: bool,
 
@@ -250,6 +261,10 @@ impl Connection {
         self.closing = true;
     }
 
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
     /// Returns false when the connection is over.
     fn receive(&mut self, now: u64, s: &Segment) -> bool {
         if self.outgoing && !self.open {
@@ -290,7 +305,10 @@ impl Connection {
             (self.timer, self.tries) = (None, 0);
             self.measure(now);
         }
-        self.active_at = now;
+        // Whoever does not end their side after we did must not keep it for ever.
+        if !self.closed {
+            self.active_at = now;
+        }
         self.confirmed(now, s);
         self.take(s);
         !(self.closed && self.peer_done)
@@ -387,11 +405,17 @@ impl Connection {
     /// Sends what is due, at most one segment. Returns false when the connection is over.
     fn poll(&mut self, now: u64, tx: &mut impl Transmit) -> bool {
         let quiet = now.saturating_sub(self.active_at);
-        if quiet >= FORGET_MS {
+        if quiet >= if self.stream && !self.closing { STREAM_FORGET_MS } else { FORGET_MS } {
             return false;
         }
-        if self.open && !self.outgoing && quiet >= IDLE_MS && self.queued == 0 {
+        if self.open && !self.outgoing && !self.stream && quiet >= IDLE_MS && self.queued == 0 {
             self.closing = true;
+        }
+        if self.stream && self.open && !self.closing && quiet >= ASK_MS && now >= self.ask_at {
+            self.ask_at = now + ASK_AGAIN_MS;
+            // A number from before has to be answered, RFC 9293 3.8.4.
+            let window = WINDOW - self.input.len();
+            self.path.send(self.una.wrapping_sub(1), self.rcv_next, ACK, window, core::iter::empty(), tx);
         }
         if self.timer.is_some_and(|at| now >= at) {
             self.tries += 1;
@@ -475,12 +499,17 @@ impl Connection {
 
     /// May be dropped to make room: it has nothing to do.
     fn is_spare(&self) -> bool {
-        !self.outgoing && (!self.open || (self.queued == 0 && self.input.is_empty()))
+        // A quiet stream is still in use. One that we close must not stay because the end of it is
+        // never confirmed.
+        let done = if self.stream { self.closing } else { self.queued == 0 && self.input.is_empty() };
+        !self.outgoing && (!self.open || done)
     }
 }
 
 pub struct Tcp {
-    port: u16,
+    pub(crate) port: u16,
+    /// Whether connections stay open while they are quiet.
+    streams: bool,
     connections: Vec<Connection>,
     last_id: u32,
     seed: u32,
@@ -488,7 +517,12 @@ pub struct Tcp {
 
 impl Tcp {
     pub(crate) fn new(port: u16) -> Self {
-        Self { port, connections: Vec::new(), last_id: 0, seed: 0 }
+        Self { port, streams: false, connections: Vec::new(), last_id: 0, seed: 0 }
+    }
+
+    /// For connections that last for days.
+    pub(crate) fn streams() -> Self {
+        Self { streams: true, ..Self::new(0) }
     }
 
     /// `seed` makes the first sequence numbers hard to guess.
@@ -527,7 +561,7 @@ impl Tcp {
             path.reset(&s, tx);
             return;
         }
-        if self.connections.len() >= CONNECTIONS {
+        if self.connections.len() >= if self.streams { STREAMS } else { CONNECTIONS } {
             let spare = self.connections.iter().enumerate().filter(|(_, c)| c.is_spare());
             // Without a spare one stay silent, the peer asks again in a second.
             let Some((oldest, _)) = spare.min_by_key(|(_, c)| c.active_at) else { return };
@@ -551,6 +585,8 @@ impl Tcp {
             id: self.last_id,
             path,
             outgoing,
+            stream: self.streams,
+            ask_at: 0,
             open: false,
             input: Vec::new(),
             rcv_next: if outgoing { 0 } else { s.seq.wrapping_add(1) },

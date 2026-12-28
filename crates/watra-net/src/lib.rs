@@ -2,7 +2,7 @@
 //!
 //! It answers ARP and ping, gets an address with DHCP or makes a network of its own, and exchanges UDP datagrams on one
 //! port. Optionally it accepts TCP connections on one more port and answers to a name in
-//! `.local`. Answers go back to the address (MAC, IP and port) that the question came from. For
+//! `.local`, and offers one [`Service`] to the neighbours. Answers go back to the address (MAC, IP and port) that the question came from. For
 //! the only connection that it opens itself it looks for the addresses anew every time, so there
 //! is no ARP cache to poison and no routing table. No IP fragments, no IPv6.
 #![no_std]
@@ -20,7 +20,7 @@ mod mdns;
 pub mod tcp;
 mod wire;
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 pub use dhcp::Lease;
 use tcp::Tcp;
 use wire::{ARP, IPV4, TCP, UDP, be16, checksum, pseudo_sum};
@@ -43,19 +43,38 @@ pub struct Endpoint {
     pub port: u16,
 }
 
+/// Something that others in the same network find by its kind, RFC 6763. Its connections last for days.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Service {
+    /// As in `_http`.
+    pub kind: &'static str,
+    /// For people, up to 63 bytes.
+    pub name: String,
+    pub port: u16,
+    /// What everybody may know about it, as `key=value`.
+    pub text: Vec<String>,
+}
+
 pub struct Stack {
     mac: Mac,
     port: u16,
     dhcp: dhcp::Client,
     /// Set while the device makes the network itself.
     host: Option<host::Host>,
-    /// While this is off, TCP and the name do not exist for the network.
+    /// While this is off, `tcp` does not exist for the network.
     serving: bool,
     pub tcp: Tcp,
+    service: Option<Service>,
+    /// What was offered before under another name, until everybody was told.
+    gone: Option<Service>,
+    /// Connections to the service. Their numbers have nothing to do with those in `tcp`.
+    pub streams: Tcp,
     pub dial: dial::Dial,
     /// Without `.local`.
     pub name: String,
     next_announcement: u64,
+    /// Whether the next announcement repeats the last news.
+    repeat: bool,
 }
 
 /// Sends one Ethernet frame. Returns false when the driver has no room for it.
@@ -79,9 +98,13 @@ impl Stack {
             host: None,
             serving: false,
             tcp: Tcp::new(tcp_port),
+            service: None,
+            gone: None,
+            streams: Tcp::streams(),
             dial: Default::default(),
             name: String::new(),
             next_announcement: 0,
+            repeat: false,
         }
     }
 
@@ -93,10 +116,36 @@ impl Stack {
         }
     }
 
+    /// Announces the service and takes connections to it, but only from the network that gave us an
+    /// address: not from behind a router, and not in the network that this device makes itself.
+    pub fn offer(&mut self, service: Option<Service>) {
+        if self.service == service {
+            return;
+        }
+        if self.service.is_none() || service.is_none() {
+            self.streams.clear();
+        }
+        self.streams.port = service.as_ref().map_or(0, |s| s.port);
+        // To the network, a name in other letters is the same one, and must not be taken back.
+        let new = |old: &Service| {
+            service.as_ref().is_none_or(|s| s.kind != old.kind || !s.name.eq_ignore_ascii_case(&old.name))
+        };
+        self.gone = self.service.take().filter(new).or(self.gone.take().filter(new));
+        self.service = service;
+        self.next_announcement = 0;
+        self.repeat = true;
+    }
+
+    /// The service, if somebody at this address may see it.
+    fn service_for(&self, ip: Ip) -> Option<&Service> {
+        self.service.as_ref().filter(|_| self.dhcp.lease().is_some_and(|l| l.is_near(ip)))
+    }
+
     /// Call when the Wi-Fi link comes up. `seed` makes the DHCP transaction hard to guess.
     pub fn link_up(&mut self, now_ms: u64, seed: u32) {
         self.dhcp.start(now_ms, seed);
         self.tcp.start(seed.rotate_left(16));
+        self.streams.start(seed.rotate_left(8));
         self.next_announcement = 0;
     }
 
@@ -111,6 +160,7 @@ impl Stack {
         self.host = None;
         self.dhcp.stop();
         self.tcp.clear();
+        self.streams.clear();
     }
 
     pub fn ip(&self) -> Option<Ip> {
@@ -123,18 +173,32 @@ impl Stack {
         self.dhcp.poll(now_ms, tx);
         if before != self.ip() {
             self.tcp.clear();
+            self.streams.clear();
         }
         if let Some(lease) = self.dhcp.lease() {
             self.dial.poll(now_ms, self.mac, &lease, &mut self.tcp, tx);
         }
         self.tcp.poll(now_ms, tx);
+        self.streams.poll(now_ms, tx);
+        // Nobody in the network that this device makes has to know about the service.
+        let home = self.host.is_none();
         if let Some(ip) = self.ip()
-            && self.serving
+            && (self.serving || home && (self.service.is_some() || self.gone.is_some()))
             && !self.name.is_empty()
             && now_ms >= self.next_announcement
         {
-            self.next_announcement = now_ms + mdns::ANNOUNCE_MS;
-            wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, &mdns::records(&self.name, ip, None), tx);
+            let again = core::mem::take(&mut self.repeat);
+            self.next_announcement = now_ms + if again { mdns::REPEAT_MS } else { mdns::ANNOUNCE_MS };
+            let mut tell = |m: &[u8]| wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, m, tx);
+            if let Some(s) = self.gone.as_ref().filter(|_| home) {
+                tell(&mdns::goodbye(s));
+            }
+            if self.serving || home && self.service.is_some() {
+                tell(&mdns::records(&self.name, ip, self.service_for(ip), None));
+            }
+            if !again {
+                self.gone = None;
+            }
         }
     }
 
@@ -148,7 +212,7 @@ impl Stack {
         let (head, body) = frame.split_at_checked(14)?;
         let src: Mac = head[6..12].try_into().ok()?;
         let to_us = head[..6] == self.mac;
-        let to_group = self.serving && head[..6] == mdns::MAC;
+        let to_group = (self.serving || self.service.is_some()) && head[..6] == mdns::MAC;
         if !(to_us || to_group || head[..6] == [0xff; 6]) || src == self.mac {
             return None;
         }
@@ -203,11 +267,18 @@ impl Stack {
                 self.ping(src_mac, src, dst, body, tx);
                 None
             }
-            TCP if to_us && self.serving && Some(dst) == self.ip() => {
+            TCP if to_us && Some(dst) == self.ip() => {
+                let port = be16(body, 2)?;
+                let service = self.service.as_ref().is_some_and(|s| s.port == port);
+                // Without an answer, as if nobody was there.
+                if !(if service { self.service_for(src).is_some() } else { self.serving }) {
+                    return None;
+                }
                 if checksum(pseudo_sum(src, dst, TCP, body.len()), body) == 0 {
                     let peer = Endpoint { mac: src_mac, ip: src, port: be16(body, 0)? };
-                    let path = tcp::Path { mac: self.mac, ip: dst, port: be16(body, 2)?, peer };
-                    self.tcp.receive(now_ms, path, body, tx);
+                    let path = tcp::Path { mac: self.mac, ip: dst, port, peer };
+                    let tcp = if service { &mut self.streams } else { &mut self.tcp };
+                    tcp.receive(now_ms, path, body, tx);
                 }
                 None
             }
@@ -241,8 +312,9 @@ impl Stack {
                     return None;
                 }
                 let from = Endpoint { mac: src_mac, ip: src, port: sport };
-                if dport == mdns::PORT && self.serving {
-                    let (to, answer) = mdns::answer(data, from, &self.name, self.ip()?)?;
+                let service = self.service_for(src);
+                if dport == mdns::PORT && (self.serving || service.is_some()) {
+                    let (to, answer) = mdns::answer(data, from, &self.name, self.ip()?, service)?;
                     wire::udp(self.mac, self.ip()?, mdns::PORT, to, &answer, tx);
                     return None;
                 }

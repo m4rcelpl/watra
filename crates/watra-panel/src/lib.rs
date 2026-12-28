@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod apple;
 pub mod http;
 pub mod tunnel;
 

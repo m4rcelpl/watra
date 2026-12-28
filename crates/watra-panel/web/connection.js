@@ -416,9 +416,12 @@ const ARGS = {
   control: (b) => join([b.id, b.pin, b.inverted ? 1 : 0, b.pulse & 255, b.pulse >> 8], fields(b.name)),
   "control-remove": (b) => [b.id],
   unshare: (b) => unhex(b.id),
+  "apple-set": (b) => [b.control],
 };
 /** Those that have another name here than in the protocol. */
-const SAME = { "control-remove": "control", unshare: "share" };
+const SAME = { "control-remove": "control", unshare: "share", "apple-set": "apple" };
+/** Those that only ask, so they change nothing. */
+const READS = ["controls", "apple"];
 
 function readControls(r) {
   const controls = Array.from({ length: r.u8() }, () => (
@@ -462,12 +465,14 @@ export async function request(path, body) {
       if (what === "update-keep") return void (await updates([STEP.confirm], u32(device.update.running)));
       const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
       if (what === "controls") return readControls(answer);
+      if (SAME[what] === "apple" || what === "apple")
+        return { control: answer.u8(), people: answer.u8(), code: answer.text(), link: answer.text() };
     } catch (e) {
-      throw e.sent && what !== "controls" ? fail("unsure") : e;
+      throw e.sent && !READS.includes(what) ? fail("unsure") : e;
     }
     rounds = 0;
   });
-  if (what !== "controls") again();
+  if (!READS.includes(what)) again();
   return result;
 }
 

@@ -4,13 +4,13 @@ mod ble;
 mod core;
 mod flash;
 mod http;
-mod json;
 mod store;
 mod udp;
 mod update;
 mod usb;
 
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc, thread, time::Duration};
+use watra_json::{self as json, map};
 
 const HELP: &str = "\
 Usage: watra [options]

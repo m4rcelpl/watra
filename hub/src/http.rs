@@ -350,6 +350,8 @@ impl Server {
             "wifi-clear" => Op::WifiClear,
             "identify" => Op::Identify,
             "controls" => return self.hub.controls(id),
+            "apple" => return self.hub.apple(id, None),
+            "apple-set" => return self.hub.apple(id, Some(body.get("control").int().ok_or_else(bad)?)),
             "control" => {
                 let number = |name: &str| body.get(name).int::<u8>().ok_or_else(bad);
                 let pulse: u16 = body.get("pulse").int().ok_or_else(bad)?;

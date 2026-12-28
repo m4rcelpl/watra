@@ -473,6 +473,15 @@ impl Hub {
         controls(&mut Reader(&data)).map_err(|_| "failed".into())
     }
 
+    /// Shows a control in Apple Home, with 0 none, and with None only asks. Returns what the owner has to
+    /// see.
+    pub fn apple(&self, device: &str, control: Option<u8>) -> Result<Json, String> {
+        let data = self.request(device, Op::Apple, control.into_iter().collect())?;
+        let read =
+            |r: &mut Reader| Ok(map! { "control": r.u8()?, "people": r.u8()?, "code": r.str()?, "link": r.str()? });
+        read(&mut Reader(&data)).map_err(|_: Rejected| "failed".into())
+    }
+
     /// Lets one more person use one control. Returns what the link has to carry: a new secret, which
     /// is kept nowhere else, and the key of the device.
     pub fn share(&self, device: &str, control: u8, name: &str) -> Result<Vec<u8>, String> {

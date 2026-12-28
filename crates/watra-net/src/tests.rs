@@ -622,3 +622,195 @@ fn garbage_for_the_setup_network_never_panics() {
         assert_eq!(answered.len(), usize::from(i < 100), "{i}");
     }
 }
+
+fn switch() -> Service {
+    let text = vec!["sf=1".into(), "ci=8".into()];
+    Service { kind: "_hap", name: "Brama \u{142}".into(), port: 8481, text }
+}
+
+/// Opens a connection to the service. Returns our next number, and theirs.
+fn stream(s: &mut Stack, now: u64, port: u16) -> (u32, u32) {
+    let give = |s: &mut Stack, f: &[u8]| assert!(s.receive(now, f, &mut |_: &[u8]| true).is_none());
+    give(s, &segment(port, 8481, 9, 0, SYN, &[]));
+    let answers = run(|mut tx| s.poll(now, &mut tx));
+    let (seq, ack, ..) = answers.iter().map(|f| parts(f)).find(|p| p.2 == SYN | ACK).unwrap();
+    give(s, &segment(port, 8481, ack, seq.wrapping_add(1), ACK, &[]));
+    (ack, seq.wrapping_add(1))
+}
+
+#[test]
+fn a_stream_lasts_as_long_as_somebody_answers() {
+    let mut s = bound();
+    s.offer(Some(switch()));
+    let (seq, ack) = stream(&mut s, 10, 7000);
+    // Somebody is there, and has nothing to say.
+    let mut questions = 0;
+    for now in (10..70_000).step_by(10) {
+        for f in run(|mut tx| s.streams.poll(now, &mut tx)) {
+            let (number, confirmed, flags, data) = parts(&f);
+            // An old number, so that the other side has to answer.
+            assert_eq!((number, confirmed, flags, data), (ack.wrapping_sub(1), seq, ACK, &[][..]));
+            questions += 1;
+            s.receive(now, &segment(7000, 8481, seq, ack, ACK, &[]), &mut |_: &[u8]| true);
+        }
+    }
+    assert_eq!((questions, s.streams.connections().count()), (1, 1));
+    // Nobody any more.
+    let mut asked = 0;
+    for now in (70_000..220_000).step_by(10) {
+        asked += run(|mut tx| s.streams.poll(now, &mut tx)).len();
+    }
+    assert!((8..=10).contains(&asked), "{asked}");
+    assert!(s.streams.connections().next().is_none());
+}
+
+#[test]
+fn a_flood_does_not_end_streams_but_a_closed_one_gives_way() {
+    let mut s = bound();
+    s.offer(Some(switch()));
+    for port in 0..10 {
+        stream(&mut s, 10, port);
+    }
+    for port in 100..200 {
+        s.receive(11, &segment(port, 8481, 1, 0, SYN, &[]), &mut |_: &[u8]| true);
+    }
+    assert_eq!(s.streams.connections().filter(|c| c.is_open()).count(), 10);
+    // Its end is never confirmed.
+    let id = s.streams.connections().next().unwrap().id();
+    s.streams.connection(id).unwrap().close();
+    stream(&mut s, 12, 300);
+    assert!(s.streams.connection(id).is_none() && s.streams.connections().count() == 10);
+    s.offer(None);
+    assert!(s.streams.connections().next().is_none());
+}
+
+/// They confirm our end, but keep talking and never end their side.
+#[test]
+fn nobody_keeps_a_stream_that_we_closed() {
+    let mut s = bound();
+    s.offer(Some(switch()));
+    let (seq, ack) = stream(&mut s, 10, 7000);
+    s.streams.connections().next().unwrap().close();
+    for now in (10..40_000).step_by(100) {
+        run(|mut tx| s.streams.poll(now, &mut tx));
+        s.receive(now, &segment(7000, 8481, seq, ack.wrapping_add(1), ACK, &[]), &mut |_: &[u8]| true);
+    }
+    assert!(s.streams.connections().next().is_none());
+}
+
+#[test]
+fn the_service_is_only_for_neighbours() {
+    let mut s = bound();
+    s.name = "watra-0a".into();
+    let syn = segment(1, 8481, 1, 0, SYN, &[]);
+    let far = {
+        let mut f = segment(1, 8481, 1, 0, SYN, &[]);
+        let us = [10, 0, 1, 9];
+        wire::headers(&mut f, PEER, US, us, IP, TCP, 20);
+        f[50..52].fill(0);
+        let sum = checksum(pseudo_sum(us, IP, TCP, 20), &f[34..]);
+        f[50..52].copy_from_slice(&sum.to_be_bytes());
+        f
+    };
+    let give = |s: &mut Stack, f: &[u8]| {
+        run(|mut tx| assert!(s.receive(5, f, &mut tx).is_none())).len() + s.streams.connections().count()
+    };
+    assert_eq!(give(&mut s, &syn), 0, "not offered");
+    s.offer(Some(switch()));
+    assert_eq!((give(&mut s, &far), give(&mut s, &syn)), (0, 1));
+    // The panel stays closed.
+    assert!(give(&mut s, &segment(1, 80, 1, 0, SYN, &[])) == 1 && s.tcp.connections().next().is_none());
+}
+
+#[test]
+fn tells_neighbours_about_its_service() {
+    let mut s = bound();
+    s.name = "watra-0a".into();
+    s.offer(Some(switch()));
+    let hello = run(|mut tx| s.poll(3, &mut tx));
+    let has = |f: &[u8], part: &[u8]| f.windows(part.len()).any(|w| w == part);
+    let kind = b"\x04_hap\x04_tcp\x05local\0";
+    let own = [&[8], "Brama \u{142}".as_bytes(), kind].concat();
+    // Where it is, and what it says: priority, weight, port and host.
+    let place = [&[0, 0, 0, 0, 0x21, 0x21][..], b"\x08watra-0a\x05local\0"].concat();
+    let ask = |s: &mut Stack, name: &[u8], kind: u8, from: Ip, port: u16| {
+        let q = [&[0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], name, &[0, kind, 0, 1]].concat();
+        let mut f = Vec::new();
+        wire::udp(PEER, from, port, mdns::GROUP, &q, &mut |x: &[u8]| {
+            f = x.to_vec();
+            true
+        });
+        run(|mut tx| assert!(s.receive(9, &f, &mut tx).is_none()))
+    };
+    for (name, number) in [(&kind[..], 12), (&own, 33), (&own, 16)] {
+        let answer = ask(&mut s, name, number, SERVER, 5353);
+        for f in [&answer[0], &hello[0]] {
+            assert_eq!(f[HEADERS + 7], 5);
+            assert!(has(f, &own) && has(f, &place) && has(f, b"\x04sf=1\x04ci=8") && has(f, &IP));
+        }
+    }
+    assert!(ask(&mut s, b"\x05_http\x04_tcp\x05local\0", 12, SERVER, 5353).is_empty());
+    assert!(ask(&mut s, kind, 12, [10, 0, 1, 9], 5353).is_empty(), "not a neighbour");
+    // News go out at once, and nothing after the end.
+    let paired = Service { text: vec!["sf=0".into()], ..switch() };
+    s.offer(Some(paired));
+    assert!(has(&run(|mut tx| s.poll(10, &mut tx))[0], b"\x04sf=0"));
+    s.offer(None);
+    assert!(ask(&mut s, kind, 12, SERVER, 5353).is_empty());
+}
+
+#[test]
+fn takes_an_old_name_of_the_service_back() {
+    let mut s = bound();
+    s.name = "watra-0a".into();
+    let named = |name: &str| Some(Service { name: name.into(), ..switch() });
+    let kind = b"\x04_hap\x04_tcp\x05local\0";
+    // Valid for zero seconds, and nothing else in the message.
+    let bye = |name: &str| {
+        let own = [&[name.len() as u8], name.as_bytes(), kind].concat();
+        let head = [0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        [&head[..], kind, &[0, 12, 0, 1, 0, 0, 0, 0, 0, own.len() as u8], &own].concat()
+    };
+    let told = |s: &mut Stack, now: u64| {
+        // Without the renewals of the address.
+        let sent = run(|mut tx| s.poll(now, &mut tx));
+        let ours = sent.iter().filter(|f| f[HEADERS - 6..][..2] == mdns::PORT.to_be_bytes());
+        ours.map(|f| f[HEADERS..].to_vec()).collect::<Vec<_>>()
+    };
+    s.offer(named("Test"));
+    assert_eq!((told(&mut s, 10).len(), told(&mut s, 1_010).len()), (1, 1));
+    // Another name, and the old one goes first. Said twice, and never again.
+    s.offer(named("Dioda"));
+    for now in [2_000, 3_000] {
+        let out = told(&mut s, now);
+        assert!(out.len() == 2 && out[0] == bye("Test") && out[1][7] == 5, "{now}");
+        assert!(told(&mut s, now + 999).is_empty());
+    }
+    assert_eq!(told(&mut s, 63_000).len(), 1);
+    // Turned off while the panel is closed too: only the goodbye.
+    s.offer(None);
+    assert_eq!((told(&mut s, 64_000), told(&mut s, 65_000)), (vec![bye("Dioda")], vec![bye("Dioda")]));
+    assert!(told(&mut s, 66_000).is_empty());
+    // Off and on again under the same name: nobody may hear that it is gone after it is back.
+    s.offer(named("Test"));
+    told(&mut s, 66_001);
+    s.offer(None);
+    s.offer(named("Test"));
+    let out = told(&mut s, 66_002);
+    assert!(out.len() == 1 && out[0][7] == 5);
+    // In other letters it is the same name, so it may not be taken back either.
+    s.offer(named("TEST"));
+    let out = told(&mut s, 66_003);
+    assert!(out.len() == 1 && out[0][7] == 5);
+    // Off, and then on under another one.
+    s.offer(None);
+    s.offer(named("Dioda"));
+    assert!(told(&mut s, 66_004)[0] == bye("TEST"));
+    // Not a word in the network that the device makes itself.
+    s.link_down();
+    s.host_up(1);
+    s.offer(None);
+    assert!(told(&mut s, 67_004).is_empty());
+    s.offer(named("Test"));
+    assert!(told(&mut s, 68_004).is_empty());
+}

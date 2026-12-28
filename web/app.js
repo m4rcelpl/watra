@@ -22,6 +22,7 @@ const CONTROLS = 200;
 const ENTITY = {
   chip_temperature: "Temperatura układu",
   rgb: "Dioda RGB",
+  led: "Dioda na płytce",
   boot_button: "Przycisk BOOT",
   wifi_rssi: "Sygnał Wi-Fi",
   heap_free: "Wolna pamięć",
@@ -379,18 +380,23 @@ const PULSES = [[500, "Impuls pół sekundy, jak dzwonek: brama, domofon"], [100
 function controlForm(device, old, done) {
   const name = field("Nazwa", "name", { required: true, maxLength: 24, placeholder: "Brama", value: old?.name ?? "" });
   const free = device.entities.filter((e) => e.kind === KIND.gpio && !(e.flags & (FLAG.start | FLAG.used)));
-  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, "Wybierz pin"), ...free.map((e) => h("option", { value: e.id }, e.name)));
+  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, "Wybierz pin"), ...free.map((e) => h("option", { value: e.id }, ENTITY[e.name] ?? e.name)));
   const choices = old && !PULSES.some(([ms]) => ms === old.pulse) ? [[old.pulse, `Impuls ${number(old.pulse / 1000, 1)} s`], ...PULSES] : PULSES;
   const pulse = h("select", { name: "pulse" }, ...choices.map(([ms, text]) => h("option", { value: ms, selected: ms === (old?.pulse ?? 500) }, text)));
   const inverted = h("select", { name: "inverted" },
     h("option", { value: 1, selected: old?.inverted ?? true }, "Stan niski (większość gotowych modułów)"),
     h("option", { value: 0, selected: !(old?.inverted ?? true) }, "Stan wysoki"));
   const save = h("button.primary", {}, old ? "Zapisz zmiany" : "Dodaj przycisk");
-  const form = h("form.lines", {}, name,
-    ...(old ? [] : [h("label", {}, "Pin, do którego podłączony jest przekaźnik", pin)]),
-    h("label", {}, "Działanie", pulse),
+  // The light on the board has no relay that could be the other way round, and the device knows it.
+  const isLed = () => device.entities.find((e) => e.id === (old?.pin ?? Number(pin.value)))?.name === "led";
+  const relay = h("div.lines", { hidden: isLed() },
     h("label", {}, "Przekaźnik załącza", inverted),
-    h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."),
+    h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."));
+  pin.addEventListener("change", () => (relay.hidden = isLed()));
+  const form = h("form.lines", {}, name,
+    ...(old ? [] : [h("label", {}, `Pin, do którego podłączony jest przekaźnik${free.some((e) => e.name === "led") ? ", albo dioda" : ""}`, pin)]),
+    h("label", {}, "Działanie", pulse),
+    relay,
     h("div.row", {}, save));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -457,7 +463,7 @@ function managePart(device, entity) {
     });
     const remove = h("button.danger", { type: "button" }, "Usuń przycisk");
     remove.addEventListener("click", async () => {
-      if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony, a wszystkie linki do tego przycisku przestaną działać.", "Usuń przycisk"))
+      if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony. Przycisk zniknie z Apple Home, a wszystkie linki do niego przestaną działać.", "Usuń przycisk"))
         act(remove, () => post(`${path}/control-remove`, { id: entity.id }));
     });
     const domain = latest.devices.find((d) => d.id === device.id)?.net?.tunnel?.domain;
@@ -479,6 +485,7 @@ function managePart(device, entity) {
         return h("li.row.between", {}, h("span", {}, l.name), end);
       })),
       form,
+      applePart(device, own, all.controls),
       h("h3", {}, "Ustawienia przycisku"),
       controlForm(device, own, () => {
         toast("Zapisano.");
@@ -494,6 +501,70 @@ function managePart(device, entity) {
   // The page was built again with this part open.
   if (root.open) load();
   return { root };
+}
+
+/** A control in the Home app of Apple. The device takes one of them. */
+function applePart(device, own, controls) {
+  const path = `/api/devices/${device.id}`;
+  const root = h("div.lines", { hidden: true });
+  const ask = () => post(`${path}/apple`);
+  let known;
+  const button = (kind, text, question, control) => {
+    const b = h(kind, { type: "button" }, text);
+    b.addEventListener("click", () => act(b, async () => {
+      // Another part of this page, or a phone that has just paired, may have changed it.
+      const now = await ask();
+      if (!same(now, known)) return show(now);
+      if (!question || (await confirm(...question, text))) await show(await post(`${path}/apple-set`, { control }));
+    }));
+    return b;
+  };
+  const same = (a, b) => a.control === b.control && a.code === b.code;
+  const watch = (a) => setTimeout(async () => {
+    if (!root.isConnected || known !== a) return;
+    // Without an answer it stays as it is.
+    const now = await ask().catch(() => a);
+    // A button may have changed it meanwhile, or is about to.
+    if (known !== a) return;
+    if (same(now, a) || root.querySelector("button:disabled")) watch(a);
+    else show(now);
+  }, 4000);
+  async function show(a) {
+    known = a;
+    root.hidden = false;
+    const parts = [h("h3", {}, "Apple Home")];
+    const again = "W aplikacji Dom usuń najpierw stare akcesorium, jeśli jeszcze tam jest.";
+    if (a.control !== own.id) {
+      const other = a.control && (controls.find((c) => c.id === a.control)?.name ?? "inny przycisk");
+      parts.push(h("p.muted.small", {}, "Przycisk pojawi się w aplikacji Dom na iPhonie i zadziała przez Siri. Kto jest w Twoim domu w Apple Home, użyje go bez PIN-u."),
+        ...(other ? [h("p.note", {}, `W Apple Home jest teraz „${other}”. Sterownik może tam pokazać jeden przycisk naraz.`)] : []),
+        h("div.row", {}, button("button", other ? "Pokaż ten zamiast tamtego" : "Dodaj do Apple Home",
+          other && [`Zamienić „${other}” na „${own.name}”?`, `„${other}” przestanie działać w Apple Home. ${again}`], own.id)));
+    } else if (a.code) {
+      const code = h("div.code");
+      parts.push(h("p", {}, "Na iPhonie w tej samej sieci Wi-Fi otwórz ", h("b", {}, "Dom → + → Dodaj akcesorium"), " i zeskanuj kod. Możesz też wybrać ", h("b", {}, "Więcej opcji"), ", a potem ", h("b", {}, own.name), " i wpisać:"),
+        // The way the iPhone writes it.
+        h("p", {}, h("b", {}, a.code.replace(/-/g, "").replace(/^.{4}/, "$&-"))), code,
+        h("p.muted.small", {}, `iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz „Dodaj mimo to”. ${again}`),
+        h("div.row", {}, button("button", "Anuluj dodawanie", null, 0)));
+      try {
+        const { qr } = await import("./qr.js");
+        code.append(picture(qr(a.link)));
+      } catch {
+        // The code to type is still there.
+      }
+      if (known !== a) return;
+      // Until the phone is in.
+      watch(a);
+    } else {
+      parts.push(h("p", {}, "Ten przycisk jest w Apple Home. Domowników dodajesz i usuwasz w aplikacji Dom."),
+        h("div.row", {}, button("button.danger", "Usuń z Apple Home", [`Usunąć „${own.name}” z Apple Home?`, "Przestanie tam działać od razu, u wszystkich. W aplikacji Dom usuń też akcesorium."], 0)));
+    }
+    root.replaceChildren(...parts);
+  }
+  // Older firmware does not know it, and then there is nothing to see.
+  ask().then(show, () => {});
+  return root;
 }
 
 /** Whether we talk to the device through the domain of this page. Only then the domain is known to
@@ -927,7 +998,7 @@ async function linkParts(address, d) {
 
 /** A QR code needs a bright margin, also in the dark theme. */
 function picture(modules) {
-  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR z adresem" });
+  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR" });
   canvas.width = canvas.height = modules.length + 8;
   const c = canvas.getContext("2d");
   c.fillStyle = "#fff";
@@ -1088,7 +1159,8 @@ class DevicePage {
       lightPart(device), ...(device.limited ? [] : [updateCard(device)]), factsCard(...actions),
     ];
     const controls = of((e) => e.id >= CONTROLS, controlCard);
-    const pins = of(kind(KIND.gpio), pinRow);
+    // The light on the board is no pin that somebody could measure or wire up.
+    const pins = of((e) => e.kind === KIND.gpio && e.name !== "led", pinRow);
     this.panels = {
       use: [
         h("div.controls", {}, ...controls),

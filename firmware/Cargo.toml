@@ -7,6 +7,7 @@ description = "Watra firmware for the ESP32-C6. Bare metal: no ESP-IDF, no opera
 
 [dependencies]
 watra-ble = { path = "../crates/watra-ble" }
+watra-hap = { path = "../crates/watra-hap" }
 watra-net = { path = "../crates/watra-net" }
 watra-node = { path = "../crates/watra-node" }
 watra-panel = { path = "../crates/watra-panel" }

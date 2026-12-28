@@ -5,17 +5,19 @@ use watra_proto::{PHONE_PROLOGUE, noise::Initiator};
 const PIN_A: u8 = 100;
 const PIN_B: u8 = 101;
 const PIN_START: u8 = 102;
+const PIN_LED: u8 = 103;
 const fn pin(id: u8, flags: u8) -> Entity<'static> {
     Entity { id, kind: Kind::Gpio as u8, unit: 0, flags, name: "g" }
 }
 
-const ENTITIES: [Entity; 6] = [
+const ENTITIES: [Entity; 7] = [
     Entity { id: 1, kind: Kind::Sensor as u8, unit: 0, flags: 0, name: "t" },
     Entity { id: 2, kind: Kind::Light as u8, unit: 0, flags: 0, name: "l" },
     Entity { id: msg::POWER_SAVE, kind: Kind::Switch as u8, unit: 0, flags: 0, name: "p" },
     pin(PIN_A, 0),
     pin(PIN_B, 0),
     pin(PIN_START, msg::START),
+    Entity { name: msg::LED, ..pin(PIN_LED, 0) },
 ];
 
 fn network(state: NetState, detail: &str) -> Net {
@@ -36,7 +38,7 @@ struct Fake {
     sent: Vec<(Link, Vec<u8>)>,
     saved: Option<(Config, bool)>,
     light: i32,
-    pins: [i32; 3],
+    pins: [i32; 4],
     /// The flash does not work.
     worn: bool,
     writes: u32,
@@ -104,13 +106,13 @@ impl Platform for Fake {
     fn read(&mut self, entity: u8) -> i32 {
         match entity {
             2 => self.light,
-            PIN_A..=PIN_START => self.pins[(entity - PIN_A) as usize],
+            PIN_A..=PIN_LED => self.pins[(entity - PIN_A) as usize],
             _ => 20,
         }
     }
     fn write(&mut self, entity: u8, value: i32) -> Status {
         match entity {
-            PIN_A..=PIN_START => self.pins[(entity - PIN_A) as usize] = value,
+            PIN_A..=PIN_LED => self.pins[(entity - PIN_A) as usize] = value,
             _ => self.light = value,
         }
         self.writes += 1;
@@ -727,6 +729,7 @@ fn what_cannot_be_saved_does_not_happen() {
         (Op::Bluetooth, texts(&["garaz-77"])),
         (Op::Rename, texts(&["Brama"])),
         (Op::Tunnel, tunnel),
+        (Op::Apple, vec![0]),
         (Op::Reset, vec![]),
     ];
     for (i, (op, args)) in changes.iter().enumerate() {
@@ -766,6 +769,7 @@ fn unproven_firmware_changes_no_settings() {
         (Op::Tunnel, vec![]),
         (Op::WifiSet, texts(&["nowa", "haslo123"])),
         (Op::Control, [&[0, PIN_A, 0, 0, 0], &texts(&["Brama"])[..]].concat()),
+        (Op::Apple, vec![0]),
         (Op::Reset, vec![]),
     ];
     for (i, (op, args)) in changes.iter().enumerate() {
@@ -817,9 +821,9 @@ fn a_phone_reads_switches_and_changes_settings() {
     let mut s = p.connect(&mut r);
     assert_eq!(web(&mut r, &mut s, 1, Op::Set, &LIGHT), Some((0, vec![])));
     let (_, state) = web(&mut r, &mut s, 2, Op::State, &[]).unwrap();
-    assert_eq!(state[..16], [6, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
+    assert_eq!(state[..16], [7, 1, 20, 0, 0, 0, 2, 9, 0, 0, 0, msg::POWER_SAVE, 0, 0, 0, 0]);
     // The clock and the revision at the end.
-    assert_eq!(state[31..], [&r.node.clock().to_le_bytes()[..], &[r.node.revision]].concat());
+    assert_eq!(state[36..], [&r.node.clock().to_le_bytes()[..], &[r.node.revision]].concat());
     assert_eq!(web(&mut r, &mut s, 3, Op::Info, &[]).unwrap().0, 0);
     assert_eq!(web(&mut r, &mut s, 4, Op::Rename, &texts(&["Brama"])).unwrap().0, 0);
     assert_eq!(r.node.platform.saved.take().unwrap().0.name, "Brama");
@@ -1176,6 +1180,19 @@ fn gate_and_lamp() -> (Rig, Phone, Session, u8, u8) {
 }
 
 #[test]
+fn the_light_on_the_board_is_dark_when_its_control_is_off() {
+    let (mut r, _, mut s, ..) = gate_and_lamp();
+    // What the form of an older hub sends.
+    let (status, id) = web(&mut r, &mut s, 3, Op::Control, &control(0, PIN_LED, true, 0, "Dioda")).unwrap();
+    assert_eq!((status, r.node.platform.pins[3]), (0, OUT_LOW));
+    let on = press(&r, id[0], 1);
+    assert_eq!(web(&mut r, &mut s, 4, Op::Set, &on).unwrap().0, 0);
+    assert_eq!(r.node.platform.pins[3], OUT_HIGH);
+    assert_eq!(web(&mut r, &mut s, 5, Op::Control, &control(id[0], PIN_LED, true, 500, "Dioda")).unwrap().0, 0);
+    assert_eq!(r.node.platform.pins[3], OUT_LOW);
+}
+
+#[test]
 fn a_pulse_ends_on_the_device() {
     let (mut r, _, mut s, gate, lamp) = gate_and_lamp();
     // Off at once, and for a module that switches with a low level that means high.
@@ -1321,6 +1338,76 @@ fn a_link_opens_one_control_and_nothing_else() {
     let stale = press(&r, lamp, 1);
     web(&mut r, &mut s, 6, Op::Set, &stale);
     assert_eq!(r.node.platform.pins[1], OUT_LOW);
+}
+
+/// The control in Apple Home, how many phones are in, the code and the link.
+fn in_apple(answer: &(u8, Vec<u8>)) -> (u8, u8, String, String) {
+    let mut r = Reader(&answer.1);
+    let all = (r.u8().unwrap(), r.u8().unwrap(), r.str().unwrap().into(), r.str().unwrap().into());
+    assert!(answer.0 == 0 && r.0.is_empty());
+    all
+}
+
+#[test]
+fn apple_home_gets_one_control_and_only_the_owner_says_which() {
+    use watra_hap::{Device, Pairing};
+    let (mut r, _, mut s, gate, lamp) = gate_and_lamp();
+    let off = (0, 0, String::new(), String::new());
+    assert!(in_apple(&web(&mut r, &mut s, 3, Op::Apple, &[]).unwrap()) == off && r.node.apple_service().is_none());
+    // A pin, somebody else, and too much.
+    for (i, bad) in [&[PIN_A][..], &[199], &[gate, 0]].into_iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 4 + i as u64, Op::Apple, bad).unwrap().0, Status::BadRequest as u8);
+    }
+    let mut guest = Phone::new(9);
+    web(&mut r, &mut s, 7, Op::Share, &share(&guest.keys.public, gate, "Mama")).unwrap();
+    let mut g = guest.connect(&mut r);
+    for (i, args) in [&[][..], &[gate], &[0]].into_iter().enumerate() {
+        assert_eq!(web(&mut r, &mut g, 1 + i as u64, Op::Apple, args).unwrap().0, Status::Unsupported as u8);
+    }
+    let (id, phones, code, link) = in_apple(&web(&mut r, &mut s, 8, Op::Apple, &[gate]).unwrap());
+    assert_eq!((id, phones, code.len(), &link[..7]), (gate, 0, 10, "X-HM://"));
+    // Another try is another code.
+    assert_ne!(in_apple(&web(&mut r, &mut s, 9, Op::Apple, &[gate]).unwrap()).2, code);
+    assert_eq!(r.node.apple_service().unwrap().0, "Brama");
+
+    // A pulse as short as ever. Neither "off" nor a second "on" changes it.
+    assert!(r.node.switch(true) && r.node.is_on() && r.node.switch(false) && r.node.switch(true));
+    assert_eq!(r.node.platform.pins[..2], [OUT_LOW, OUT_LOW]);
+    r.tick(500);
+    r.node.poll();
+    assert!(!r.node.is_on() && r.node.platform.pins[0] == OUT_HIGH);
+
+    // The first phone needs the code, and then it is gone from the flash too.
+    let phone = |admin| vec![Pairing { id: "phone".into(), key: [5; 32], admin }];
+    assert!(Device::save(&mut r.node, phone(true)));
+    let (config, wiped) = r.node.platform.saved.clone().unwrap();
+    assert!(wiped && config.apple.as_ref().is_some_and(|a| a.code.is_empty() && a.pairings == phone(true)));
+    let shown = in_apple(&web(&mut r, &mut s, 10, Op::Apple, &[]).unwrap());
+    assert_eq!(shown, (gate, 1, String::new(), String::new()));
+    let node = Node::new(Fake::default(), config);
+    assert!(node.apple.is_some() && node.pairings() == phone(true), "after a restart");
+    // Flash that does not work lets nobody in or out.
+    r.node.platform.worn = true;
+    assert!(!Device::save(&mut r.node, phone(false)) && r.node.pairings() == phone(true));
+    assert_eq!(web(&mut r, &mut s, 11, Op::Apple, &[0]).unwrap().0, Status::Failed as u8);
+    assert!(r.node.apple.is_some());
+    r.node.platform.worn = false;
+
+    // Another control is a new beginning, without the old phones.
+    assert_eq!(in_apple(&web(&mut r, &mut s, 12, Op::Apple, &[lamp]).unwrap()).1, 0);
+    assert!(r.node.switch(true) && r.node.platform.pins[..2] == [OUT_HIGH, OUT_HIGH] && r.node.switch(false));
+    assert_eq!(r.node.platform.pins[1], OUT_LOW);
+    // It ends with the last owner, with the control, and with a reset.
+    assert!(Device::save(&mut r.node, phone(true)) && Device::save(&mut r.node, vec![]));
+    r.node.poll();
+    assert!(in_apple(&web(&mut r, &mut s, 13, Op::Apple, &[]).unwrap()) == off && r.node.apple.is_none());
+    for (i, op, args) in [(20, Op::Control, vec![lamp]), (30, Op::Reset, vec![])] {
+        web(&mut r, &mut s, i, Op::Apple, &[if i == 20 { lamp } else { gate }]).unwrap();
+        assert!(r.node.apple.is_some());
+        assert_eq!(web(&mut r, &mut s, i + 1, op, &args).unwrap().0, 0);
+        r.node.poll();
+        assert!(r.node.apple_service().is_none() && r.node.apple.is_none());
+    }
 }
 
 #[test]

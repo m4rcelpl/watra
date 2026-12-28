@@ -9,7 +9,10 @@ use alloc::{string::String, vec, vec::Vec};
 use watra_proto::codec::{Reader, Writer};
 use watra_proto::crypto::{Key, Rejected, sha256};
 
-use crate::controls::{Control, Share};
+use crate::{
+    apple::Apple,
+    controls::{Control, Share},
+};
 
 const VERSION: u8 = 1;
 const MAGIC: [u8; 4] = *b"WTRA";
@@ -58,6 +61,8 @@ pub struct Config {
     /// Number of the control that was added last.
     pub last_control: u8,
     pub shares: Vec<Share>,
+    /// The control in Apple Home, and who may use it there.
+    pub apple: Option<Apple>,
 }
 
 /// As many as fit into one field of the settings.
@@ -80,6 +85,7 @@ impl Config {
             controls: Vec::new(),
             last_control: 0,
             shares: Vec::new(),
+            apple: None,
         }
     }
 
@@ -107,6 +113,10 @@ impl Config {
         self.controls.iter().for_each(|c| c.write(&mut w));
         w.u8(self.shares.len() as u8);
         self.shares.iter().for_each(|s| s.write(&mut w));
+        w.u8(self.apple.is_some() as u8);
+        if let Some(a) = &self.apple {
+            a.write(&mut w);
+        }
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -140,6 +150,8 @@ impl Config {
         let last_control = r.u8().unwrap_or(0);
         let controls = (0..r.u8().unwrap_or(0)).map(|_| Control::read(&mut r)).collect::<Result<_, _>>()?;
         let shares = (0..r.u8().unwrap_or(0)).map(|_| Share::read(&mut r)).collect::<Result<_, _>>()?;
+        // And those from before Apple Home here.
+        let apple = r.u8().is_ok_and(|v| v != 0).then(|| Apple::read(&mut r)).transpose()?;
         Ok(Self {
             secret,
             hub,
@@ -154,6 +166,7 @@ impl Config {
             controls,
             last_control,
             shares,
+            apple,
         })
     }
 }
@@ -260,6 +273,7 @@ fn checksum(seq: u32, body: &[u8]) -> [u8; 8] {
 mod tests {
     use super::*;
     use crate::controls::{CONTROLS, SHARES};
+    use watra_hap::{PAIRINGS, Pairing};
 
     #[derive(Clone)]
     pub struct Ram(pub Vec<Vec<u8>>);
@@ -298,6 +312,7 @@ mod tests {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
         for _ in [
+            "apple",
             "shares",
             "controls",
             "last_control",
@@ -325,7 +340,7 @@ mod tests {
     /// If this fails, firmware that is out there cannot read the settings any more. See the top.
     #[test]
     fn the_format_only_grows_at_the_end() {
-        let parts: [&[u8]; 19] = [
+        let parts: [&[u8]; 22] = [
             &[1],
             &[7; 32],
             &[&[32], &[8; 32][..]].concat(),
@@ -345,6 +360,9 @@ mod tests {
             &[1],
             &[10; 32],
             b"\xc9\x03Ala",
+            b"\x01\xc9\x0a482-19-375\x01\x02ab",
+            &[11; 32],
+            &[1],
         ];
         let c = Config {
             hub: Some([8; 32]),
@@ -359,6 +377,11 @@ mod tests {
             last_control: 201,
             controls: vec![Control { id: 201, pin: 104, inverted: true, pulse_ms: 500, name: "Gate".into() }],
             shares: vec![Share { key: [10; 32], control: 201, name: "Ala".into() }],
+            apple: Some(Apple {
+                control: 201,
+                code: "482-19-375".into(),
+                pairings: vec![Pairing { id: "ab".into(), key: [11; 32], admin: true }],
+            }),
             ..Config::new([7; 32])
         };
         let mut body = parts.concat();
@@ -448,6 +471,11 @@ mod tests {
                 .map(|id| Control { id, pin: id, inverted: true, pulse_ms: 500, name: text(crate::NAME) })
                 .collect(),
             shares: (0..SHARES as u8).map(|n| Share { key: [n; 32], control: 0, name: text(crate::NAME) }).collect(),
+            apple: Some(Apple {
+                control: 0,
+                code: text(10),
+                pairings: (0..PAIRINGS as u8).map(|n| Pairing { id: text(36), key: [n; 32], admin: true }).collect(),
+            }),
             ..Config::new([7; 32])
         };
         let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));

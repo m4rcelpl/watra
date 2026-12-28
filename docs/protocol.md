@@ -106,6 +106,10 @@ Link to adres `/przycisk#…`. Część po `#` nie wychodzi z przeglądarki. Zaw
 - Link do internetu powstaje tylko w panelu otwartym przez tę domenę. Wpisana z błędem należy do kogoś obcego, kto odczytałby klucz.
 - Zmiana PIN-u nie cofa linków. Panel to mówi i pokazuje ich listę.
 
+### Apple Home
+
+`Apple` (24) wybiera przycisk, który sterownik pokaże w aplikacji Dom: `[numer]` włącza, `[0]` wyłącza, brak treści tylko pyta. Odpowiedź to `[numer albo 0][ile telefonów i hubów][kod][treść kodu QR]`, a kod i treść są puste, gdy pierwszy telefon już się sparował. Każde włączenie daje nowy kod i usuwa poprzednie parowania. Prawo do tego ma tylko hub i telefon z PIN-em. Samo sterowanie idzie potem protokołem Apple, opisanym w [apple-home.md](apple-home.md).
+
 ## Zegar i wersja opisu
 
 Odpowiedź na handshake telefonu niesie 4 bajty z zegarem sterownika. Stan kończy się zegarem (u32, milisekundy) i numerem wersji opisu (u8). Kto widzi inny numer niż w ostatnim `Info`, pyta o `Info` jeszcze raz.
@@ -181,6 +185,8 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 | Zgubiony telefon | Zmiana PIN-u wylogowuje go od razu, a link cofa się osobno |
 | Ktoś z linkiem próbuje zrobić więcej | Klucz linku ma prawo do jednego przycisku |
 | Przytrzymane naciśnięcie | Termin według zegara sterownika |
+| Zgadywanie kodu Apple Home | Kod losuje sterownik, działa do pierwszego parowania i najwyżej 100 prób |
+| Ktoś z Apple Home próbuje zrobić więcej | Ta droga zna tylko jeden przycisk |
 | Złośliwa strona otwarta w tej samej przeglądarce | Hub: tylko `127.0.0.1`, kontrola `Host` i `Origin`, ciasteczko `HttpOnly` i `SameSite=Strict`, ścisłe CSP |
 
 ### Czego jeszcze nie chronimy

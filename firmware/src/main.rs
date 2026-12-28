@@ -179,6 +179,11 @@ fn main() -> ! {
         if now >= next_health {
             next_health = now + 100;
             node.platform.board.health = Some(node.health());
+            let service = node.apple_service().map(watra_panel::apple::service);
+            // After the last owner has left, the answer to them is still on its way.
+            if service.is_some() || node.apple.is_none() {
+                node.platform.wifi.offer(service);
+            }
         }
         let esp = &mut node.platform;
         esp.wifi.host(hosting, &name);
@@ -236,6 +241,10 @@ fn main() -> ! {
         for (stream, mut packet) in wifi.poll_tunnel(now, internet, &mut random) {
             let answer = node.receive_web(Place::Internet, &mut packet);
             node.platform.wifi.answer_tunnel(stream, answer);
+        }
+        let Node { platform, apple, .. } = &mut node;
+        if let Some(server) = apple {
+            platform.wifi.poll_apple(now, server);
         }
         node.poll();
 

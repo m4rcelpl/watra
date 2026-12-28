@@ -17,13 +17,15 @@ use watra_node::Health;
 use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, START, Status, UNKNOWN, Unit, gpio};
 
 pub const TEMPERATURE: u8 = 1;
-// 2 was the LED while it was a lamp. Now it shows how the device is doing.
+// 2 was the LED while it was a lamp. Now it shows how the device is doing, unless a control lights it.
 const BUTTON: u8 = 3;
 pub const RSSI: u8 = 4;
 const HEAP: u8 = 5;
 const UPTIME: u8 = 6;
 /// GPIO n is entity 100 + n.
 const GPIO: u8 = 100;
+/// Can only be on or off, like a relay, so that a control may have it.
+const LED: u8 = GPIO + 15;
 
 const fn entity(id: u8, kind: Kind, unit: Unit, flags: u8, name: &'static str) -> Entity<'static> {
     Entity { id, kind: kind as u8, unit: unit as u8, flags, name }
@@ -32,7 +34,7 @@ const fn pin(n: u8, flags: u8, name: &'static str) -> Entity<'static> {
     entity(GPIO + n, Kind::Gpio, Unit::None, flags, name)
 }
 
-/// Left out on purpose: 15 is the status LED of our board (many others have it on 8), 12 and 13 are
+/// Left out on purpose: 15 is the LED of our board (many others have it on 8), 12 and 13 are
 /// the USB cable, 16 and 17 the serial console, 24 to 30 the flash.
 pub static ENTITIES: &[Entity<'static>] = &[
     entity(TEMPERATURE, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
@@ -58,6 +60,7 @@ pub static ENTITIES: &[Entity<'static>] = &[
     pin(21, 0, "GPIO21"),
     pin(22, 0, "GPIO22"),
     pin(23, 0, "GPIO23"),
+    entity(LED, Kind::Gpio, Unit::None, 0, msg::LED),
 ];
 
 macro_rules! pins {
@@ -186,6 +189,8 @@ const YELLOW: u32 = 0x01ff_ff00;
 const RED: u32 = 0x01ff_0000;
 const BLUE: u32 = 0x0100_00ff;
 const WARNING: u32 = 0x60ff_0000;
+/// Easy to see in daylight, without blinding anybody.
+const LAMP: u32 = 0x40ff_ffff;
 /// Everything that it has, to find the right device in a box or in the sun.
 const IDENTIFY: u32 = 0xffff_ffff;
 const IDENTIFY_MS: u64 = 5_000;
@@ -198,6 +203,8 @@ pub struct Board {
     pub health: Option<Health>,
     shown: Option<u32>,
     identify_until: u64,
+    /// As a control has set it, see [`LED`].
+    lamp: i32,
     button: Input<'static>,
     pressed: Press,
     sensor: Option<TemperatureSensor<'static>>,
@@ -228,6 +235,7 @@ impl Board {
             health: None,
             shown: None,
             identify_until: 0,
+            lamp: gpio::pack(gpio::OFF, 0),
             button: Input::new(p.button, InputConfig::default().with_pull(Pull::Up)),
             pressed: Press::Ignored,
             sensor: TemperatureSensor::new(p.tsens, tsens::Config::default()).ok(),
@@ -266,6 +274,7 @@ impl Board {
             _ if warning => blink(WARNING, 125),
             _ if now < self.identify_until => IDENTIFY,
             None => 0,
+            _ if self.lamp == gpio::pack(gpio::OUTPUT, 1) => LAMP,
             Some(Health::Setup) => blink(BLUE, BLINK_MS),
             Some(Health::Busy) => blink(GREEN, BLINK_MS),
             Some(Health::Ok) => GREEN,
@@ -297,12 +306,20 @@ impl Board {
             BUTTON => self.button.is_low() as i32,
             HEAP => esp_alloc::HEAP.free() as i32,
             UPTIME => (self.now / 1000) as i32,
+            LED => self.lamp,
             _ => self.slot(id).map_or(UNKNOWN, |s| s.value()),
         }
     }
 
     pub fn write(&mut self, id: u8, value: i32) -> Status {
         let (mode, level) = msg::gpio::unpack(value);
+        if id == LED {
+            if !matches!(mode, gpio::OFF | gpio::OUTPUT) {
+                return Status::BadRequest;
+            }
+            self.lamp = gpio::pack(mode, (mode == gpio::OUTPUT && level != 0) as u16);
+            return Status::Ok;
+        }
         let analog = ENTITIES.iter().any(|e| e.id == id && e.flags & ANALOG != 0);
         let allowed = mode < gpio::ANALOG || (mode == gpio::ANALOG && analog && self.voltmeter.is_some());
         match self.slot(id) {

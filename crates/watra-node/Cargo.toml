@@ -6,6 +6,7 @@ publish.workspace = true
 description = "Device logic independent of the hardware: pairing, sessions, requests, settings"
 
 [dependencies]
+watra-hap = { path = "../watra-hap" }
 watra-proto = { path = "../watra-proto" }
 # Only checks the signature of a release.
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

@@ -289,6 +289,9 @@ fn makes_a_button_and_shares_it() {
     let first = |key: &str| known.get(key).list()[0].clone();
     assert_eq!((first("controls").get("name").str(), first("controls").get("pulse").int()), (Some("Brama"), Some(300)));
     assert_eq!((first("links").get("name").str(), first("links").get("control").int()), (Some("Mama"), Some(gate)));
+    let shown = r.hub.apple(&id, Some(gate)).unwrap();
+    assert!(shown.get("link").str().unwrap().starts_with("X-HM://") && shown == r.hub.apple(&id, None).unwrap());
+    assert_eq!((shown.get("control").int(), shown.get("code").str().unwrap().len()), (Some(gate), 10));
     r.hub.request(&id, Op::Control, vec![gate]).unwrap();
     r.until("gone", |r| value(r, gate).is_none());
     assert!(r.hub.controls(&id).unwrap().get("links").list().is_empty());
