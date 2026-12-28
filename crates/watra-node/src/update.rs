@@ -6,7 +6,7 @@
 use watra_proto::{
     codec::{Reader, Writer},
     crypto::{Hash, Rejected},
-    msg::update::{self, PIECE, Refusal},
+    msg::update::{self, PIECE, Refusal, Report},
 };
 
 use crate::{GOODBYE_MS, Node, Platform, release::Release};
@@ -32,10 +32,15 @@ impl<P: Platform> Node<P> {
     pub(crate) fn update(&mut self, args: &mut Reader, out: &mut Writer) {
         let result = if args.0.is_empty() { Ok(()) } else { self.step(args) };
         let now = self.platform.now_ms();
-        let left = self.prove_until.map_or(0, |at| at.saturating_sub(now).div_ceil(1000) as u16);
-        let (number, received) = self.transfer.as_ref().map_or((0, 0), |t| (t.release.number, t.received));
-        out.u8(result.err().map_or(0, |r| r as u8)).raw(&left.to_le_bytes());
-        out.u32(self.release()).u32(number).u32(received);
+        let (coming, received) = self.transfer.as_ref().map_or((0, 0), |t| (t.release.number, t.received));
+        let report = Report {
+            refusal: result.err().map_or(0, |r| r as u8),
+            left: self.prove_until.map_or(0, |at| at.saturating_sub(now).div_ceil(1000) as u16),
+            running: self.release(),
+            coming,
+            received,
+        };
+        report.write(out);
     }
 
     fn step(&mut self, args: &mut Reader) -> Result<(), Refusal> {

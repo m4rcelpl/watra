@@ -78,9 +78,15 @@ pub enum Op {
 }
 
 /// The arguments of [`Op::Update`] begin with one of these, or are empty to only ask. The answer is
-/// always `[0 or Refusal u8][seconds left to confirm u16][number that runs u32][number that is coming`
-/// `u32][bytes of it that are here u32]`. Whoever lost the connection reads there how to go on.
+/// always a [`update::Report`]. Whoever lost the connection reads there how to go on.
 pub mod update {
+    use crate::{
+        codec::{Reader, Writer},
+        crypto::Rejected,
+    };
+
+    /// Bytes of the signed beginning of a file, before the image.
+    pub const HEAD: usize = 128;
     /// `[beginning of the file]`, see `watra_node::release`. The same one again changes nothing.
     pub const BEGIN: u8 = 1;
     /// `[number u32][offset u32][piece]`, in order, each as long as [`PIECE`] except the last.
@@ -110,6 +116,39 @@ pub mod update {
         Damaged = 8,
         /// The flash does not work.
         Failed = 9,
+    }
+    /// The same for people who read JSON, from the first one on.
+    pub const NAMES: [&str; 9] =
+        ["not_signed", "other_model", "old_release", "too_big", "busy", "on_trial", "out_of_turn", "damaged", "failed"];
+
+    /// `[refusal u8][left u16][running u32][coming u32][received u32]`
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Report {
+        /// 0, or a [`Refusal`] of what was just asked for.
+        pub refusal: u8,
+        /// Seconds until the older firmware comes back. 0 when what runs is confirmed.
+        pub left: u16,
+        /// Number of the release that runs, 0 for firmware without one.
+        pub running: u32,
+        /// Number of the release that is coming, or 0, and how many bytes of its image are here.
+        pub coming: u32,
+        pub received: u32,
+    }
+
+    impl Report {
+        pub fn write(&self, w: &mut Writer) {
+            w.u8(self.refusal).raw(&self.left.to_le_bytes()).u32(self.running).u32(self.coming).u32(self.received);
+        }
+        pub fn read(data: &[u8]) -> Result<Self, Rejected> {
+            let mut r = Reader(data);
+            Ok(Self {
+                refusal: r.u8()?,
+                left: u16::from_le_bytes(r.array()?),
+                running: r.u32()?,
+                coming: r.u32()?,
+                received: r.u32()?,
+            })
+        }
     }
 }
 

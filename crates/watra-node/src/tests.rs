@@ -340,9 +340,12 @@ fn sleeps_after_a_report_and_later_after_a_command() {
     r.node = Node::new(Fake { now: Cell::new(0), ..Default::default() }, config);
     let mut s = r.connect(Link::Wifi, 3);
     assert_eq!(r.request(Link::Wifi, &mut s, 3, Op::Refresh, &[]), Status::Ok);
+    // The hub asks this every time too. More than the question is a command.
+    assert_eq!(r.request(Link::Wifi, &mut s, 4, Op::Update, &[]), Status::Ok);
+    assert_eq!(r.node.awake_until, r.node.platform.now_ms() + REPORT_MS);
     r.tick(REPORT_MS - 1);
     assert!(!says_goodbye(&mut r, Link::Wifi, &mut s));
-    assert_eq!(r.request(Link::Wifi, &mut s, 4, Op::Set, &switch(0)), Status::Ok);
+    assert_eq!(r.request(Link::Wifi, &mut s, 5, Op::Set, &switch(0)), Status::Ok);
     r.tick(SEARCH_MS);
     assert!(!says_goodbye(&mut r, Link::Wifi, &mut s));
 }

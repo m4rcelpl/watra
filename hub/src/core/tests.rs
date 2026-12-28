@@ -9,11 +9,8 @@ use std::{
     },
     thread,
 };
-use watra_node::Node;
-use watra_proto::{
-    Link,
-    msg::update::{self, Refusal},
-};
+use watra_node::{Node, Platform};
+use watra_proto::Link;
 use watra_sim::Sim;
 
 const PEER: BleId = [9; 16];
@@ -350,106 +347,132 @@ fn hands_the_token_of_a_tunnel_over() {
     assert!(r.node.lock().unwrap().platform.tunnel.0.is_none());
 }
 
-/// What a device says about updates: the refusal, the seconds left to confirm, the number that runs,
-/// the one that comes, and how much of it is here.
-type Report = (u8, u16, u32, u32, u32);
-
-fn ask(hub: &Hub, id: &str, args: &[u8]) -> Result<Report, String> {
-    let answer = hub.request(id, Op::Update, args.to_vec())?;
-    let mut r = Reader(&answer);
-    let mut read = || Ok((r.u8()?, u16::from_le_bytes(r.array()?), r.u32()?, r.u32()?, r.u32()?));
-    read().map_err(|_: Rejected| "an answer of another length".into())
-}
-
-fn step(step: u8, number: u32) -> Vec<u8> {
-    [&[step][..], &number.to_le_bytes()].concat()
-}
-
-/// Sends a whole file, and goes on where it was when the connection breaks. Returns the seconds that
-/// it took, and the longest time for one piece in milliseconds.
-fn send(hub: &Hub, id: &str, file: &[u8], limit: Duration) -> (f32, u128) {
-    let (head, image) = file.split_at(watra_node::release::HEAD);
-    let (start, mut slowest) = (Instant::now(), 0);
-    let mut args = [&[update::BEGIN], head].concat();
-    loop {
-        assert!(start.elapsed() < limit, "the update takes too long");
-        let sent = Instant::now();
-        let answer = ask(hub, id, &args);
-        if let Ok((0, _, _, number, received)) = answer {
-            slowest = slowest.max(sent.elapsed().as_millis());
-            let Some(piece) = image[received as usize..].chunks(update::PIECE).next() else {
-                assert_eq!(ask(hub, id, &step(update::INSTALL, number)).unwrap().0, 0);
-                return (start.elapsed().as_secs_f32(), slowest);
-            };
-            args = [&step(update::WRITE, number), &received.to_le_bytes()[..], piece].concat();
-            continue;
+/// Starts the simulated device again whenever it restarts. Its links go away meanwhile, as with a real
+/// one. With `no_wifi` new firmware does not find its network.
+fn restarts(r: &Rig, no_wifi: bool) {
+    let (hub, node, usb, port, stop) = (r.hub.clone(), r.node.clone(), r.usb.clone(), r.port.clone(), r.stop.clone());
+    thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(20));
+            let mut n = node.lock().unwrap();
+            if !n.platform.rebooted {
+                continue;
+            }
+            let old = std::mem::replace(&mut *n, Sim::node(""));
+            *n = old.platform.restart();
+            if no_wifi && n.platform.firmware() != "0.1.0" {
+                n.platform.net.state = NetState::Failed;
+            }
+            drop(n);
+            hub.port_closed(port.load(Ordering::Relaxed));
+            hub.ble_gone(PEER);
+            port.store(hub.port_opened("test", usb.clone()), Ordering::Relaxed);
         }
-        // The answer to Begin tells where to go on.
-        println!("again: {answer:?}");
-        args = [&[update::BEGIN], head].concat();
-        thread::sleep(Duration::from_millis(500));
+    });
+}
+
+/// A directory with releases for the simulated device.
+fn releases(name: &str, image: &[u8]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("watra-releases-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for number in [1, 2] {
+        std::fs::write(dir.join(format!("Symulator-{number}.watra")), watra_sim::release(number, image)).unwrap();
     }
+    // Not for this device, or not a release.
+    for other in ["ESP32-C6-9.watra", "Symulator-x.watra", "Symulator-7.bin", "key.pem"] {
+        std::fs::write(dir.join(other), "").unwrap();
+    }
+    dir
 }
 
-/// Waits until this firmware runs, and returns the seconds it has left to be confirmed.
-fn runs(hub: &Hub, id: &str, number: u32) -> u16 {
-    let start = Instant::now();
-    loop {
-        match ask(hub, id, &[]) {
-            Ok((0, left, running, ..)) if running == number => return left,
-            other => assert!(start.elapsed() < Duration::from_secs(60), "{other:?}"),
-        }
-        thread::sleep(Duration::from_millis(200));
+impl Rig {
+    /// Paired, in a network, and told about the releases.
+    fn updatable(name: &str, dir: &std::path::Path) -> (Self, String) {
+        let r = Rig::new(name);
+        r.pair();
+        let id = r.id();
+        assert_eq!(r.hub.try_wifi(&id, "Otwarta", ""), Ok(None));
+        let (hub, dir) = (Arc::downgrade(&r.hub), dir.to_path_buf());
+        thread::spawn(move || hub.upgrade().map(|h| crate::update::watch(&h, &dir)));
+        r.until("an offer", |r| r.update().get("offer").int() == Some(2));
+        (r, id)
+    }
+    fn update(&self) -> Json {
+        self.state().get("devices").list()[0].get("update").clone()
+    }
+    fn step(&self) -> String {
+        self.update().get("job").get("step").str().unwrap_or_default().into()
     }
 }
 
 #[test]
 fn updates_the_firmware_even_when_a_link_breaks() {
-    let r = Rig::new("update");
-    r.pair();
-    let id = r.id();
-    r.hub.ble_found(PEER, &format!("Watra-{id}"));
-    r.until("bluetooth", |r| r.link(2, "up"));
     // Every piece waits for its second try while the cable is cut, so it is a short one.
     let image: Vec<u8> = (0..16_400u32).map(|i| ((i * i) >> 7) as u8).collect();
-    let restart = |r: &Rig| {
-        r.until("restart", |r| r.node.lock().unwrap().platform.rebooted);
-        let mut node = r.node.lock().unwrap();
-        let old = std::mem::replace(&mut *node, Sim::node(""));
-        *node = old.platform.restart();
-        drop(node);
-        // Its links go away meanwhile.
-        r.hub.port_closed(r.port());
-        r.hub.ble_gone(PEER);
-        r.port.store(r.hub.port_opened("test", r.usb.clone()), Ordering::Relaxed);
-    };
-
-    let (hub, cut, device) = (r.hub.clone(), r.cut.clone(), id.clone());
-    thread::spawn(move || {
-        while ask(&hub, &device, &[]).is_ok_and(|a| a.4 < 8_000) {}
-        cut.store(true, Ordering::Relaxed);
-    });
-    send(&r.hub, &id, &watra_sim::release(1, &image), Duration::from_secs(60));
-    assert!(r.cut.load(Ordering::Relaxed));
-    assert_eq!(r.node.lock().unwrap().platform.image[..image.len()], image);
+    let dir = releases("good", &image);
+    let (r, id) = Rig::updatable("update", &dir);
+    r.hub.ble_found(PEER, &format!("Watra-{id}"));
+    r.until("bluetooth", |r| r.link(2, "up"));
+    restarts(&r, false);
+    crate::update::start(&r.hub, &dir, &id).unwrap();
+    assert_eq!(crate::update::start(&r.hub, &dir, &id), Err("updating".into()));
+    let part = |r: &Rig| r.hub.lock().devices[0].job.as_ref().unwrap().received;
+    r.until("some of it", |r| part(r) > 4000);
+    assert!(part(&r) < image.len() as u32);
+    r.cut.store(true, Ordering::Relaxed);
+    r.until("the restart", |r| r.step() == "check");
     r.cut.store(false, Ordering::Relaxed);
-    restart(&r);
+    r.until("the end", |r| r.step() == "done");
+    let update = r.update();
+    assert_eq!((update.get("running").int(), update.get("left").int()), (Some(2), Some(0)));
+    assert_eq!(update.get("offer"), &Json::Null);
+    let node = r.node.lock().unwrap();
+    assert_eq!((node.platform.firmware(), &node.platform.saved.as_ref().unwrap().hub.is_some()), ("2", &true));
+    drop(node);
+    assert_eq!(crate::update::start(&r.hub, &dir, &id), Err("no_release".into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
-    // Nobody confirms it, so a power cut brings the older one back.
-    assert!(runs(&r.hub, &id, 1) > 0);
+#[test]
+fn firmware_without_its_network_is_not_confirmed() {
+    let dir = releases("bad", &[7; 4096]);
+    let (r, id) = Rig::updatable("no-network", &dir);
+    restarts(&r, true);
+    crate::update::start(&r.hub, &dir, &id).unwrap();
+    r.until("the new firmware", |r| r.update().get("running").int() == Some(2));
+    thread::sleep(Duration::from_secs(3));
+    // It is on the cable and answers, but that is not enough.
+    assert!(r.step() == "check" && r.update().get("left").int::<u32>() > Some(500));
+    // The end of its 10 minutes.
     r.node.lock().unwrap().platform.rebooted = true;
-    restart(&r);
-    assert_eq!(runs(&r.hub, &id, 0), 0);
+    r.until("the end", |r| r.step() == "failed");
+    assert_eq!(r.update().get("job").get("error").str(), Some("went_back"));
+    assert_eq!(r.node.lock().unwrap().platform.firmware(), "0.1.0");
+    r.until("the old firmware", |r| r.update().get("offer").int() == Some(2));
 
-    send(&r.hub, &id, &watra_sim::release(1, &image), Duration::from_secs(60));
-    restart(&r);
-    assert!(runs(&r.hub, &id, 1) > 0);
-    assert_eq!(ask(&r.hub, &id, &step(update::CONFIRM, 1)).unwrap().1, 0);
-    r.node.lock().unwrap().platform.rebooted = true;
-    restart(&r);
-    assert_eq!(runs(&r.hub, &id, 1), 0);
-    let old = [&[update::BEGIN], &watra_sim::release(1, &image)[..watra_node::release::HEAD]].concat();
-    assert_eq!(ask(&r.hub, &id, &old).unwrap().0, Refusal::Old as u8);
+    // A person may decide otherwise.
+    crate::update::start(&r.hub, &dir, &id).unwrap();
+    r.until("the new firmware", |r| r.update().get("running").int() == Some(2));
+    crate::update::keep(&r.hub, &id).unwrap();
+    r.until("the end", |r| r.step() == "done");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn what_the_device_refuses_ends_the_update() {
+    let dir = releases("forged", &[7; 4096]);
+    let (r, id) = Rig::updatable("refused", &dir);
+    let file = dir.join("Symulator-2.watra");
+    let mut forged = std::fs::read(&file).unwrap();
+    forged[100] ^= 1;
+    for (bytes, error) in [(&forged[..], "not_signed"), (&forged[..50], "not_signed")] {
+        std::fs::write(&file, bytes).unwrap();
+        crate::update::start(&r.hub, &dir, &id).unwrap();
+        r.until("the end", |r| r.step() == "failed");
+        assert_eq!(r.update().get("job").get("error").str(), Some(error));
+    }
+    assert_eq!(crate::update::start(&r.hub, &dir, "00000000"), Err("unknown_device".into()));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// For tools/test-update.sh, which says what has to be there. Takes the place of the hub of this computer.
@@ -476,29 +499,43 @@ fn updates_a_real_board() {
             thread::sleep(Duration::from_millis(50));
         }
     });
-
     let ids: Vec<_> = hub.lock().devices.iter().map(|d| hex(&d.id)).collect();
+    // The hub asks by itself after it connects.
+    let runs = |id: &str| hub.lock().device(id).filter(|d| d.active().is_some())?.update.as_ref().map(|u| u.0);
     let start = Instant::now();
-    let (id, before) = loop {
-        if let Some(found) = ids.iter().find_map(|id| Some((id, ask(&hub, id, &[]).ok()?))) {
-            break found;
+    let id = loop {
+        if let Some(id) = ids.iter().find(|id| runs(id).is_some()) {
+            break id;
         }
         assert!(start.elapsed() < Duration::from_secs(60), "no device that takes updates");
         thread::sleep(Duration::from_millis(500));
     };
-    println!("{id} runs {}, {} s left to confirm", before.2, before.1);
+    let old = runs(id).unwrap().running;
     let file = std::fs::read(var("WATRA_FILE")).unwrap();
     let number = u32::from_le_bytes(file[24..28].try_into().unwrap());
-    let (seconds, slowest) = send(&hub, id, &file, Duration::from_secs(1200));
-    println!("sent {} bytes in {seconds:.0} s, the slowest piece took {slowest} ms", file.len());
-    println!("{number} runs, {} s left to confirm", runs(&hub, id, number));
-    let confirmed = var("WATRA_THEN") == "confirm";
-    if confirmed {
-        assert_eq!(ask(&hub, id, &step(update::CONFIRM, number)).unwrap().0, 0);
+    println!("{id} runs {old} and gets {number}");
+    let start = Instant::now();
+    let restart = |expected: u32| {
+        hub.request(id, Op::Reboot, vec![]).unwrap();
+        thread::sleep(Duration::from_secs(2));
+        let start = Instant::now();
+        while hub.request(id, Op::Identify, vec![]).is_err() || runs(id).is_none_or(|r| r.running != expected) {
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", runs(id));
+            thread::sleep(Duration::from_millis(500));
+        }
+        println!("after a restart: {expected}");
+    };
+    if var("WATRA_THEN") == "confirm" {
+        assert_eq!(crate::update::bring(&hub, id, number, &file), Ok(()));
+        println!("confirmed after {} s", start.elapsed().as_secs());
+        return restart(number);
     }
-    hub.request(id, Op::Reboot, vec![]).unwrap();
-    thread::sleep(Duration::from_secs(2));
-    let after = if confirmed { number } else { before.2 };
-    assert_eq!(runs(&hub, id, after), 0);
-    println!("after a restart: {after}");
+    crate::update::send(&hub, id, number, &file).unwrap();
+    println!("sent after {} s", start.elapsed().as_secs());
+    thread::sleep(Duration::from_secs(4));
+    while runs(id).is_none_or(|r| r.running != number) {
+        assert!(start.elapsed() < Duration::from_secs(600), "{:?}", runs(id));
+        thread::sleep(Duration::from_millis(500));
+    }
+    restart(old);
 }

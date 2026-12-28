@@ -24,6 +24,9 @@ export async function measurements(device, entity) {
   return r.ok ? r.json() : [];
 }
 
+/** Brings the newest release that the hub has. How it goes is part of the state. */
+export const update = (device) => request(`/api/devices/${device}/update`, {});
+
 let handlers = null;
 let events = null;
 

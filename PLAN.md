@@ -77,8 +77,8 @@ Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmw
 - [x] Ustawienia: nowa tożsamość tylko wtedy, gdy nic nie zapisano, żadnych zapisów w trakcie próby, format rośnie tylko na końcu. Na płytce sprawdzone, że wersja, która nie umie ich odczytać, niczego nie kasuje, a na próbie ustępuje starej
 - [x] Wydanie: `tools/release.sh` buduje firmware z numerem, uruchamia go na płytce i dopiero wtedy podpisuje. Klucz jest w `~/.watra-release`, hasło do niego w pęku kluczy macOS. Wydanie 1 zrobione na płytce
 - [x] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Na płytce: USB 50 s, Wi-Fi 60 s, Bluetooth 157 s, oba miejsca i powrót bez potwierdzenia: `tools/test-update.sh`
-- [ ] Hub: przycisk, postęp, wynik próby
-- [ ] Panel: wybór pliku w telefonie, wznawianie, ekran wersji na próbie
+- [x] Hub: przycisk, postęp, wynik próby. Potwierdza sam, gdy wróci wszystko, co działało przedtem. Sprawdzone testami na symulowanym sterowniku
+- [x] Panel: wybór pliku w telefonie, wznawianie, ekran wersji na próbie. Sprawdzone w Chrome na symulatorze
 
 ## Decyzje właściciela
 

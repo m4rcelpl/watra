@@ -548,7 +548,7 @@ impl<P: Platform> Node<P> {
                 return Status::Stale;
             }
             self.newest_request = id;
-            self.stay_awake(op);
+            self.stay_awake(op, args);
             self.execute(op, None, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
         });
         self.seal(link, &out);
@@ -561,8 +561,10 @@ impl<P: Platform> Node<P> {
     }
 
     /// Only a new request of the hub gets here, so nobody else can drain the battery this way.
-    fn stay_awake(&mut self, op: u8) {
-        let report = op == Op::Info as u8 || op == Op::Refresh as u8;
+    fn stay_awake(&mut self, op: u8, args: &[u8]) {
+        // What the hub asks for after every sleep, without anybody waiting for it.
+        let question = op == Op::Update as u8 && args.is_empty();
+        let report = op == Op::Info as u8 || op == Op::Refresh as u8 || question;
         let until = self.platform.now_ms() + if report { REPORT_MS } else { COMMAND_MS };
         self.awake_until = if self.contacted { self.awake_until.max(until) } else { until };
         self.contacted = true;

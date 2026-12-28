@@ -11,7 +11,7 @@ use p256::ecdsa::{Signature, VerifyingKey, signature::hazmat::PrehashVerifier};
 use watra_proto::{
     codec::{Reader, Writer},
     crypto::{Key, Rejected, sha256},
-    msg::update::Refusal,
+    msg::update::{HEAD, Refusal},
 };
 
 /// Belongs to the key that tools/release.sh signs with. Every device takes only what that key signed,
@@ -21,7 +21,7 @@ pub const KEY: &[u8; 65] = include_bytes!("release.pub");
 const MAGIC: [u8; 8] = *b"WATRAFW1";
 const MODEL: usize = 16;
 pub const SIGNED: usize = MAGIC.len() + MODEL + 4 + 4 + 32;
-pub const HEAD: usize = SIGNED + 64;
+const _: () = assert!(HEAD == SIGNED + 64);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Release {

@@ -25,7 +25,7 @@ use watra_proto::{
     Link, MAX_PACKET, UDP_PORT,
     codec::{Reader, Writer},
     crypto::{Rejected, device_id},
-    msg::{self, Kind, NetState, Op, Status, UNKNOWN},
+    msg::{self, Kind, NetState, Op, Status, UNKNOWN, update::Report},
     noise::{self, Initiator, Keypair},
     packet::{self, PairInfo},
     session::{Session, session_id},
@@ -168,6 +168,20 @@ struct Device {
     wakes: Option<u64>,
     /// Power saving that the user chose while the device could not hear it.
     power_save: Option<i32>,
+    /// What it said last about updates, and when. None for firmware that knows none.
+    update: Option<(Report, Instant)>,
+    /// The update that runs, or how the last one ended.
+    job: Option<Job>,
+}
+
+/// An update on its way to a device.
+struct Job {
+    number: u32,
+    size: usize,
+    received: u32,
+    /// The new firmware is there, and has to prove itself.
+    checks: bool,
+    result: Option<Result<(), String>>,
 }
 
 struct Inner {
@@ -183,6 +197,8 @@ struct Inner {
     ble_state: &'static str,
     ble_names: HashMap<BleId, [u8; 4]>,
     last_stamp: u64,
+    /// Models and numbers of the releases that are here.
+    releases: Vec<(String, u32)>,
     version: u64,
 }
 
@@ -262,6 +278,7 @@ impl Hub {
                 ble_state: "off",
                 ble_names: HashMap::new(),
                 last_stamp: 0,
+                releases: Vec::new(),
                 version: 1,
             }),
             changed: Condvar::new(),
@@ -570,6 +587,45 @@ impl Hub {
         })
     }
 
+    pub fn set_releases(&self, releases: Vec<(String, u32)>) {
+        if self.lock().releases != releases {
+            self.update(|i| i.releases = releases);
+        }
+    }
+
+    /// The model of a device, and the newest release that it does not have yet.
+    pub fn offer(&self, device: &str) -> Result<(String, u32), String> {
+        let inner = self.lock();
+        let d = inner.device(device).ok_or("unknown_device")?;
+        Ok((d.model.clone(), inner.newest(d).ok_or("no_release")?))
+    }
+
+    /// One at a time: when a release turns out to be bad, the other devices still have the old one.
+    pub fn start_job(&self, device: &str, number: u32, size: usize) -> Result<(), String> {
+        self.update(|i| {
+            if i.devices.iter().any(|d| d.job.as_ref().is_some_and(|j| j.result.is_none())) {
+                return Err("updating".into());
+            }
+            let d = i.device_mut(device).ok_or("unknown_device")?;
+            d.active().ok_or(if d.wakes.is_some() { "asleep" } else { "offline" })?;
+            d.job = Some(Job { number, size, received: 0, checks: false, result: None });
+            Ok(())
+        })
+    }
+
+    fn job(&self, device: &str, f: impl FnOnce(&mut Job)) {
+        self.update(|i| i.device_mut(device).and_then(|d| d.job.as_mut()).map(f));
+    }
+    pub fn job_moves(&self, device: &str, received: u32) {
+        self.job(device, |j| j.received = received);
+    }
+    pub fn job_checks(&self, device: &str) {
+        self.job(device, |j| j.checks = true);
+    }
+    pub fn end_job(&self, device: &str, result: Result<(), String>) {
+        self.job(device, |j| j.result = Some(result));
+    }
+
     /// Removes a device. It forgets this hub too, if it can be reached.
     pub fn forget(&self, device: &str) -> Result<bool, String> {
         let erased = self.request(device, Op::Unpair, Vec::new()).is_ok();
@@ -605,6 +661,12 @@ impl Inner {
     }
     fn device_mut(&mut self, id: &str) -> Option<&mut Device> {
         self.devices.iter_mut().find(|d| hex(&d.id) == id)
+    }
+
+    /// None while there is nothing to install, or something is still on trial.
+    fn newest(&self, d: &Device) -> Option<u32> {
+        let running = d.update.as_ref().filter(|u| u.0.left == 0)?.0.running;
+        self.releases.iter().filter(|r| r.0 == d.model).map(|r| r.1).max().filter(|n| *n > running)
     }
 
     fn save(&self) -> Result<(), String> {
@@ -731,7 +793,7 @@ impl Inner {
             "now": unix_ms(),
             "hub": map! { "version": env!("CARGO_PKG_VERSION"), "id": hex(&device_id(&self.keys.public)), "bluetooth": self.ble_state },
             "found": ports,
-            "devices": self.devices.iter().map(Device::snapshot).collect::<Vec<_>>(),
+            "devices": self.devices.iter().map(|d| d.snapshot(self.newest(d))).collect::<Vec<_>>(),
         }
     }
 }
@@ -788,6 +850,8 @@ impl Device {
             seen: None,
             wakes: None,
             power_save: None,
+            update: None,
+            job: None,
         }
     }
 
@@ -892,6 +956,7 @@ impl Device {
         }
         self.enqueue(Op::Info);
         self.enqueue(Op::Refresh);
+        self.enqueue(Op::Update);
         Ok(())
     }
 
@@ -974,6 +1039,10 @@ impl Device {
                 }
                 if f.request.op == Op::Set && f.request.args.first() == Some(&msg::POWER_SAVE) {
                     self.power_save = None;
+                }
+                if f.request.op == Op::Update {
+                    self.update =
+                        Report::read(r.0).ok().filter(|_| status == Status::Ok as u8).map(|u| (u, Instant::now()));
                 }
                 if let Some(reply) = f.request.reply {
                     let _ = reply.send(match status {
@@ -1085,7 +1154,7 @@ impl Device {
         }
     }
 
-    fn snapshot(&self) -> Json {
+    fn snapshot(&self, offer: Option<u32>) -> Json {
         let active = self.active();
         let links: Vec<Json> = Link::ALL
             .into_iter()
@@ -1119,6 +1188,22 @@ impl Device {
             "seen": self.seen,
             "wakes": self.wakes,
             "power_save": self.power_save,
+            "update": self.update.as_ref().map(|(r, at)| map! {
+                "running": r.running,
+                "left": u64::from(r.left).saturating_sub(at.elapsed().as_secs()),
+                "offer": offer,
+                "job": self.job.as_ref().map(|j| map! {
+                    "number": j.number,
+                    "part": j.received as f64 / j.size.max(1) as f64,
+                    "step": match &j.result {
+                        None if j.checks => "check",
+                        None => "send",
+                        Some(Ok(())) => "done",
+                        Some(Err(_)) => "failed",
+                    },
+                    "error": j.result.as_ref().and_then(|r| r.as_ref().err().map(String::as_str)),
+                }),
+            }),
             "links": links,
             "entities": entities,
             "net": self.net.as_ref().map(|n| map! {

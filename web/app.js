@@ -58,6 +58,18 @@ const ERROR = {
   flash_failed: "Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie.",
   wrong_token: "To nie jest token tunelu Cloudflare.",
   already_paired: "Sterownik jest już sparowany z innym hubem.",
+  not_signed: "To nie jest wydanie podpisane Twoim kluczem, albo plik jest uszkodzony.",
+  other_model: "To wydanie jest dla innego sterownika.",
+  old_release: "To wydanie nie jest nowsze od tego, które działa.",
+  too_big: "To wydanie nie mieści się w pamięci sterownika.",
+  busy: "Sterownik jest teraz zajęty. Spróbuj za chwilę.",
+  on_trial: "Poprzednia aktualizacja czeka jeszcze na potwierdzenie.",
+  out_of_turn: "Na sterowniku działa już inna wersja.",
+  damaged: "Wydanie dotarło uszkodzone. Działa poprzednia wersja, spróbuj ponownie.",
+  went_back: "Nowa wersja się nie sprawdziła, więc wróciła poprzednia.",
+  lost: "Sterownik przestał odpowiadać. Jeśli nowa wersja nie działa, w ciągu 10 minut wróci poprzednia.",
+  updating: "Trwa już inna aktualizacja. Zaczekaj, aż się skończy.",
+  no_release: "Nie ma nowszego wydania dla tego sterownika.",
 };
 const WIFI_FAILURE = {
   NoAccessPointFound: "nie znaleziono sieci",
@@ -925,6 +937,70 @@ function picture(modules) {
   return canvas;
 }
 
+/** New firmware. The device itself checks who signed it. */
+function updateCard(device) {
+  const path = `/api/devices/${device.id}`;
+  const note = h("p", { role: "status" });
+  const bar = h("progress", { max: 1, hidden: true, ariaLabel: "Postęp aktualizacji" });
+  const start = h("button.primary", { type: "button" }, connection.hub ? "Zaktualizuj" : "Wybierz plik wydania");
+  const file = h("input", { type: "file", hidden: true });
+  const keep = h("button.primary", { type: "button" }, "Zostaw nową wersję");
+  const back = h("button", { type: "button" }, "Wróć do poprzedniej");
+  const hint = h("p.muted.small", {}, "Podczas aktualizacji możesz dalej sterować. Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli nowa wersja się nie sprawdzi, sam wróci do poprzedniej.");
+  const part = setting("update", "Aktualizacja", note, bar, h("div.row", {}, start, keep, back), file, hint);
+  let now = device;
+  const run = (from) => act(start, async () => {
+    try {
+      await connection.update(device.id, from);
+    } catch (e) {
+      throw new Error(explain(e));
+    }
+  });
+  start.addEventListener("click", async () => {
+    if (!connection.hub) return file.click();
+    if (await confirm(`Zainstalować wydanie ${now.update.offer}?`, "Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli coś pójdzie źle, wróci do obecnej wersji.", "Zainstaluj")) run();
+  });
+  file.addEventListener("change", () => {
+    const [chosen] = file.files;
+    if (chosen) run(chosen);
+    // So that the same file can be chosen again.
+    file.value = "";
+  });
+  keep.addEventListener("click", () => act(keep, () => post(`${path}/update-keep`)));
+  back.addEventListener("click", () => act(back, () => post(`${path}/reboot`)));
+
+  function describe({ running, left, offer, job }) {
+    const what = running ? `wydanie ${running}` : "wersja bez numeru wydania";
+    if (job?.step === "send") {
+      const percent = Math.floor(job.part * 100);
+      return ["busy", `wysyłam, ${percent}%`, `Wysyłam wydanie ${job.number}: ${percent}%.${connection.hub ? "" : " Zostaw tę stronę otwartą."}`];
+    }
+    if (job?.step === "check") return ["busy", "sprawdzam nową wersję", `Wydanie ${job.number} uruchamia się na próbę. Zostanie, gdy wróci wszystko, co działało przedtem.`];
+    if (left) return ["busy", "nowa wersja na próbie", `Działa ${what}, na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`];
+    if (job?.step === "failed") return ["bad", "nie udała się", `Aktualizacja do wydania ${job.number} nie udała się. ${ERROR[job.error] ?? "Coś poszło nie tak."}`];
+    if (job?.step === "done") return ["good", what, `Gotowe, działa ${what}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`];
+    if (offer) return ["good", `gotowe wydanie ${offer}`, `Działa ${what}. Możesz zainstalować wydanie ${offer}.`];
+    return ["good", what, `Działa ${what}.${connection.hub ? " Nowszego nie ma na tym komputerze." : ""}`];
+  }
+  return {
+    root: part.root,
+    update(d) {
+      now = d;
+      const u = d.update;
+      const busy = u?.job?.step === "send" || u?.job?.step === "check";
+      const trial = Boolean(u?.left) && !busy;
+      const [kind, short, long] = u ? describe(u) : ["off", d.firmware ? "tylko kablem" : "nie wiadomo", "Ten firmware nie przyjmuje aktualizacji przez sieć. Wgraj nowszy raz, przez kabel USB."];
+      part.status(d.online || busy ? kind : "off", d.online || busy ? short : "nie wiadomo");
+      put(note, long);
+      bar.hidden = u?.job?.step !== "send";
+      if (!bar.hidden) bar.value = u.job.part;
+      start.hidden = !u || busy || trial || (connection.hub && !u.offer);
+      keep.hidden = back.hidden = !trial;
+      for (const b of [start, keep, back]) enable(b, d.online);
+    },
+  };
+}
+
 function factsCard(...actions) {
   const list = h("dl.facts");
   const rows = new Map();
@@ -1007,7 +1083,7 @@ class DevicePage {
     const actions = device.limited ? [] : [rename, reboot, reset, ...(connection.hub ? [forget] : [])];
     this.whole = [
       ...(device.limited ? [] : [tunnelCard(device), wifiCard(device), panelCard(device), bluetoothCard(device)]),
-      lightPart(device), factsCard(...actions),
+      lightPart(device), ...(device.limited ? [] : [updateCard(device)]), factsCard(...actions),
     ];
     const controls = of((e) => e.id >= CONTROLS, controlCard);
     const pins = of(kind(KIND.gpio), pinRow);
@@ -1219,7 +1295,8 @@ function renderHub({ hub, devices, found }) {
     put(b.children[0], title(d));
     put(b.children[1], (d.online || d.wakes) && t ? show(t) : "");
     const up = d.links.filter((l) => l.up).map((l) => LINK[l.name]);
-    put(b.children[2], up.length ? up.join(" + ") : d.wakes ? `śpi do około ${clock(d.wakes)}` : "niedostępny");
+    const update = d.update?.job?.step === "send" ? " · aktualizuję" : d.update?.offer ? " · nowe wydanie" : "";
+    put(b.children[2], up.length ? up.join(" + ") + update : d.wakes ? `śpi do około ${clock(d.wakes)}` : "niedostępny");
   });
 }
 
