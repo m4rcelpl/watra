@@ -69,7 +69,8 @@ fn run(o: Options) -> std::io::Result<()> {
     let socket = store.path("bluetooth.sock");
     let hub = Arc::new(core::Hub::new(store)?);
 
-    udp::start(&hub)?;
+    let h = hub.clone();
+    thread::spawn(move || udp::keep_running(&h));
     let h = hub.clone();
     thread::spawn(move || usb::run(h));
     if cfg!(target_os = "macos") {

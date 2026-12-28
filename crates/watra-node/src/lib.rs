@@ -13,6 +13,7 @@ pub mod controls;
 pub mod history;
 pub mod release;
 pub mod slots;
+pub mod starts;
 mod update;
 mod web;
 

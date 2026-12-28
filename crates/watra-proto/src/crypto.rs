@@ -58,6 +58,24 @@ pub fn hkdf2(chaining: &Key, ikm: &[u8]) -> (Key, Key) {
     (a, b)
 }
 
+/// Random keys from one secret seed. Knowing the present state or any of the keys does not reveal
+/// earlier ones.
+pub struct Random(Key);
+
+impl Random {
+    /// The seed must come from a true random source.
+    pub fn new(seed: &[u8]) -> Self {
+        Self(sha256(&[b"watra-random", seed]))
+    }
+
+    /// `more` may be worthless, but if it is random, the key is even when the seed has leaked.
+    pub fn key(&mut self, more: &[u8]) -> Key {
+        let (next, key) = hkdf2(&self.0, more);
+        self.0 = next;
+        key
+    }
+}
+
 /// Compares without an early exit, for secrets such as tokens.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -110,6 +128,26 @@ mod tests {
         assert_eq!(out[..8], [0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e]);
         let out = hmac(&[0xaa; 131], &[b"Test Using Larger Than Block-Size Key - Hash Key First"]);
         assert_eq!(out[..8], [0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f]);
+    }
+
+    #[test]
+    fn random_keys_depend_on_the_seed_and_on_everything_added() {
+        let keys = |seed: &[u8], more: [&[u8]; 3]| {
+            let mut r = Random::new(seed);
+            more.map(|m| r.key(m))
+        };
+        let same = keys(b"seed", [&[], &[], &[]]);
+        assert_eq!(same, keys(b"seed", [&[], &[], &[]]));
+        // Never the state itself, and never the same twice.
+        let mut r = Random::new(b"seed");
+        for (n, key) in same.iter().enumerate() {
+            assert_eq!(*key, r.key(&[]));
+            assert!(r.0 != *key && !same[..n].contains(key));
+        }
+        // One addition changes that key and all later ones.
+        let other = keys(b"seed", [&[], b"x", &[]]);
+        assert!(same[0] == other[0] && same[1] != other[1] && same[2] != other[2]);
+        assert!(keys(b"tree", [&[], &[], &[]]).iter().all(|k| !same.contains(k)));
     }
 
     #[test]

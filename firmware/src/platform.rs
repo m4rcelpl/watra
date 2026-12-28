@@ -2,19 +2,26 @@
 
 use crate::{board::Board, flash::Sectors, radio::Ble, radio::Wifi as WifiLink, slots, usb::Usb};
 use alloc::{format, vec::Vec};
-use esp_hal::{rng::Trng, rtc_cntl::sleep::LowPower, time::Instant};
+use esp_hal::{rng::Rng, rtc_cntl::sleep::LowPower, time::Instant};
 use watra_node::{
     AccessPoint, Net, Platform,
     config::{Config, Store, Tunnel, Wifi},
 };
 use watra_proto::{
     Link,
-    crypto::Key,
+    crypto::{Key, Random},
     msg::{Entity, Status},
 };
 
 pub fn now_ms() -> u64 {
     Instant::now().duration_since_epoch().as_millis()
+}
+
+/// The next key. What the hardware adds is random only while a radio runs, so the seed has to be enough.
+pub fn random_key(random: &mut Random) -> Key {
+    let mut more = [0; 32];
+    Rng::new().read(&mut more);
+    random.key(&more)
 }
 
 pub struct Esp {
@@ -23,7 +30,7 @@ pub struct Esp {
     pub ble: Ble,
     pub board: Board,
     pub store: Store<Sectors>,
-    pub trng: Trng,
+    pub random: Random,
     pub log: crate::log::Log,
     pub power: LowPower<'static>,
 }
@@ -48,9 +55,7 @@ impl Platform for Esp {
     }
 
     fn random(&mut self) -> Key {
-        let mut key = [0; 32];
-        self.trng.read(&mut key);
-        key
+        random_key(&mut self.random)
     }
 
     fn mac(&self) -> [u8; 6] {

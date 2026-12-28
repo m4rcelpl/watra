@@ -519,7 +519,7 @@ fn updates_a_real_board() {
     let h = hub.clone();
     match var("WATRA_LINK").as_str() {
         "usb" => drop(thread::spawn(move || crate::usb::run(h))),
-        "wifi" => crate::udp::start(&h).unwrap(),
+        "wifi" => drop(thread::spawn(move || crate::udp::keep_running(&h))),
         "ble" => {
             let socket = hub.lock().store.path("bluetooth.sock");
             thread::spawn(move || crate::ble::keep_running(h, socket, var("WATRA_BRIDGE").into()));
