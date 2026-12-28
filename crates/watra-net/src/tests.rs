@@ -798,8 +798,19 @@ fn takes_an_old_name_of_the_service_back() {
     s.offer(named("Test"));
     let out = told(&mut s, 66_002);
     assert!(out.len() == 1 && out[0][7] == 5);
+    // In other letters it is the same name, so it may not be taken back either.
+    s.offer(named("TEST"));
+    let out = told(&mut s, 66_003);
+    assert!(out.len() == 1 && out[0][7] == 5);
     // Off, and then on under another one.
     s.offer(None);
     s.offer(named("Dioda"));
-    assert!(told(&mut s, 66_003)[0] == bye("Test"));
+    assert!(told(&mut s, 66_004)[0] == bye("TEST"));
+    // Not a word in the network that the device makes itself.
+    s.link_down();
+    s.host_up(1);
+    s.offer(None);
+    assert!(told(&mut s, 67_004).is_empty());
+    s.offer(named("Test"));
+    assert!(told(&mut s, 68_004).is_empty());
 }

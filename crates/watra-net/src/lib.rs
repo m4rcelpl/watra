@@ -126,12 +126,11 @@ impl Stack {
             self.streams.clear();
         }
         self.streams.port = service.as_ref().map_or(0, |s| s.port);
-        let name = |s: &Option<Service>| s.as_ref().map(|s| s.name.clone());
-        if self.service.is_some() && name(&self.service) != name(&service) {
-            self.gone = self.service.take();
-        } else if name(&self.gone) == name(&service) {
-            self.gone = None;
-        }
+        // To the network, a name in other letters is the same one, and must not be taken back.
+        let new = |old: &Service| {
+            service.as_ref().is_none_or(|s| s.kind != old.kind || !s.name.eq_ignore_ascii_case(&old.name))
+        };
+        self.gone = self.service.take().filter(new).or(self.gone.take().filter(new));
         self.service = service;
         self.next_announcement = 0;
         self.repeat = true;
@@ -181,18 +180,20 @@ impl Stack {
         }
         self.tcp.poll(now_ms, tx);
         self.streams.poll(now_ms, tx);
+        // Nobody in the network that this device makes has to know about the service.
+        let home = self.host.is_none();
         if let Some(ip) = self.ip()
-            && (self.serving || self.service.is_some() || self.gone.is_some())
+            && (self.serving || home && (self.service.is_some() || self.gone.is_some()))
             && !self.name.is_empty()
             && now_ms >= self.next_announcement
         {
             let again = core::mem::take(&mut self.repeat);
             self.next_announcement = now_ms + if again { mdns::REPEAT_MS } else { mdns::ANNOUNCE_MS };
             let mut tell = |m: &[u8]| wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, m, tx);
-            if let Some(s) = &self.gone {
+            if let Some(s) = self.gone.as_ref().filter(|_| home) {
                 tell(&mdns::goodbye(s));
             }
-            if self.serving || self.service.is_some() {
+            if self.serving || home && self.service.is_some() {
                 tell(&mdns::records(&self.name, ip, self.service_for(ip), None));
             }
             if !again {
