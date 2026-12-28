@@ -1314,3 +1314,129 @@ fn the_most_controls_fit_into_one_answer() {
         assert_eq!(web(&mut r, &mut s, 1 + i as u64, op, &[]).unwrap().0, 0);
     }
 }
+
+#[test]
+fn only_the_owner_gives_home_assistant_a_key() {
+    let (mut r, mut p) = alone();
+    let on = [&[1], &[9; 32][..]].concat();
+    r.node.config.bluetooth = Some(login::verifier("garaz-77"));
+    let (mut guest, link) = (Phone::new(2), Phone::new(3));
+    guest.login(&mut r, Place::Bluetooth, "garaz-77").unwrap();
+    r.node.config.shares.push(controls::Share { key: link.keys.public, control: 200, name: "Mama".into() });
+    r.node.platform.saved = None;
+    for (mut who, place) in [(guest, Place::Bluetooth), (link, Place::Home)] {
+        let mut s = who.try_connect(&mut r, place).unwrap();
+        // Not even whether there is one.
+        for (id, args) in [(1, &on[..]), (2, &[0]), (3, &[])] {
+            let mut a = r.node.receive_web(place, &mut web_packet(&mut s, id, Op::HomeAssistant, args)).unwrap();
+            assert_eq!(s.open(&mut a).unwrap()[9..], [Status::Unsupported as u8]);
+        }
+    }
+    assert!(r.node.config.ha.is_none() && r.node.platform.saved.is_none());
+
+    // Without a session nothing gets in, and a recorded request works once.
+    assert!(r.node.receive_web(Place::Home, &mut [&[msg::REQ], &on[..]].concat()).is_none());
+    let mut s = p.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::HomeAssistant, &[]), Some((0, vec![0])));
+    let set = web_packet(&mut s, 2, Op::HomeAssistant, &on);
+    let mut a = r.node.receive_web(Place::Home, &mut set.clone()).unwrap();
+    assert_eq!(s.open(&mut a).unwrap()[9..], [0, 1], "no key in the answer");
+    assert!(r.node.platform.saved.take().is_some_and(|(c, wipe)| wipe && c.ha == Some([9; 32])));
+    assert_eq!(web(&mut r, &mut s, 3, Op::HomeAssistant, &[]), Some((0, vec![1])));
+    assert_eq!(web(&mut r, &mut s, 4, Op::HomeAssistant, &[0]), Some((0, vec![0])));
+    assert!(r.node.platform.saved.take().is_some_and(|(c, wipe)| wipe && c.ha.is_none()));
+    assert!(r.node.receive_web(Place::Home, &mut set.clone()).is_none());
+    assert!(r.node.config.ha.is_none());
+
+    // A new device lets a guest do only the setup.
+    let mut r = Rig::new();
+    let mut guest = Phone::new(1);
+    guest.login(&mut r, Place::Home, "").unwrap();
+    let mut s = guest.connect(&mut r);
+    assert_eq!(web(&mut r, &mut s, 1, Op::HomeAssistant, &on).unwrap().0, Status::Unsupported as u8);
+    assert!(r.node.config.ha.is_none());
+}
+
+#[test]
+fn home_assistant_session() {
+    use watra_proto::crypto::{open, seal};
+    let (mut r, _, _, gate, lamp) = gate_and_lamp();
+    let mut server = ha::Server::default();
+    let mut client = ha::Client::default();
+    assert!(!server.changed(&r.node) && !server.enabled());
+    // Same first flight as the independent Noise vector in watra-proto.
+    let psk = core::array::from_fn(|i| i as u8);
+    r.node.config.ha = Some(psk);
+    assert!(server.changed(&r.node));
+    let hello = server.poll(&mut r.node, &mut client, Some(vec![])).unwrap();
+    assert!(ha::record(&hello).unwrap().unwrap().starts_with(b"\x01watra-"));
+    let first = "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c7944d00c03baeaaafe2457b12e29cb504957";
+    let mut first: [u8; 48] = core::array::from_fn(|i| u8::from_str_radix(&first[2 * i..2 * i + 2], 16).unwrap());
+    let packet = [&[0], &first[..]].concat();
+    let (keys, answer) = noise::esphome_answer(&psk, [r.node.platform.rng + 1; 32], &mut first).unwrap();
+    let reply = server.poll(&mut r.node, &mut client, Some(packet)).unwrap();
+    assert_eq!(&reply[4..], answer);
+    let (mut sent, mut received) = (0, 0);
+    let mut request = |r: &mut Rig, id: u16, body: &[u8]| -> Result<Vec<u16>, Rejected> {
+        let mut data = [&id.to_be_bytes()[..], &(body.len() as u16).to_be_bytes(), body].concat();
+        let tag = seal(&keys.recv, sent, &[], &mut data);
+        sent += 1;
+        data.extend(tag);
+        let out = server.poll(&mut r.node, &mut client, Some(data))?;
+        let mut rest = &out[..];
+        let mut ids = Vec::new();
+        while !rest.is_empty() {
+            let mut packet = ha::record(rest)?.unwrap().to_vec();
+            rest = &rest[packet.len() + 3..];
+            let (body, tag) = packet.split_last_chunk_mut::<16>().unwrap();
+            open(&keys.send, received, &[], body, tag)?;
+            received += 1;
+            ids.push(u16::from_be_bytes([body[0], body[1]]));
+        }
+        Ok(ids)
+    };
+    assert_eq!(request(&mut r, 1, &[]).unwrap(), [2]);
+    assert_eq!(request(&mut r, 3, &[]).unwrap(), [4]);
+    assert_eq!(request(&mut r, 9, &[]).unwrap(), [10]);
+    assert_eq!(request(&mut r, 11, &[]).unwrap(), [16, 61, 17, 19]);
+    assert_eq!(request(&mut r, 20, &[]).unwrap(), [25, 26]);
+    assert_eq!(request(&mut r, 33, &[13, lamp, 0, 0, 0, 16, 1]).unwrap(), [26]);
+    assert_eq!(r.node.platform.pins[1], OUT_HIGH);
+    request(&mut r, 62, &[13, gate, 0, 0, 0]).unwrap();
+    assert_eq!(r.node.platform.pins[0], OUT_LOW);
+    r.node.platform.now.set(r.node.platform.now.get() + 3000);
+    r.node.poll();
+    assert_eq!(r.node.platform.pins[0], OUT_HIGH);
+    assert_eq!(request(&mut r, 7, &[]).unwrap(), [8, 7]);
+    request(&mut r, 8, &[]).unwrap();
+    r.node.platform.now.set(r.node.platform.now.get() + 6001);
+    assert!(request(&mut r, 62, &[13, gate, 0, 0, 0]).is_err());
+    assert_eq!(r.node.platform.pins[0], OUT_HIGH);
+    r.node.config.ha = Some([4; 32]);
+    assert!(server.changed(&r.node));
+    r.node.reset();
+    assert!(server.changed(&r.node) && !server.enabled());
+}
+
+#[test]
+fn a_wrong_key_for_home_assistant_changes_nothing() {
+    let mut r = Rig::paired();
+    let mut hub = r.connect(Link::Usb, 1);
+    let on = |key: &[u8]| [&[1], key].concat();
+    assert_eq!(r.request(Link::Usb, &mut hub, 1, Op::HomeAssistant, &on(&[9; 32])), Status::Ok);
+    r.node.platform.saved = None;
+    let bad = [on(&[0; 32]), on(&[]), on(&[8; 31]), on(&[8; 33]), vec![0, 0], vec![2], [&[2], &[8; 32][..]].concat()];
+    for (i, args) in bad.iter().enumerate() {
+        assert_eq!(r.request(Link::Usb, &mut hub, 2 + i as u64, Op::HomeAssistant, args), Status::BadRequest, "{i}");
+    }
+    assert!(r.node.platform.saved.is_none());
+    // What is not written down does not happen, so a key that looks revoked cannot come back.
+    r.node.platform.worn = true;
+    for (id, args) in [(20, on(&[8; 32])), (21, vec![0])] {
+        assert_eq!(r.request(Link::Usb, &mut hub, id, Op::HomeAssistant, &args), Status::Failed);
+    }
+    assert!(r.node.config.ha == Some([9; 32]));
+    r.node.platform.worn = false;
+    r.node.reset();
+    assert!(r.node.platform.saved.take().unwrap().0.ha.is_none());
+}

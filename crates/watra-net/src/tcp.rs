@@ -29,6 +29,11 @@ const HANDSHAKE_TRIES: u8 = 4;
 /// A quiet connection is closed after this long, and forgotten a little later.
 const IDLE_MS: u64 = 20_000;
 const FORGET_MS: u64 = 30_000;
+/// A stream is quiet most of the time and must not end because of that. Home Assistant asks for a
+/// sign of life every 20 s, so after this long it is really gone.
+const STREAM_FORGET_MS: u64 = 150_000;
+/// Every stream may hold a full window, and one Home Assistant needs only one.
+const STREAMS: usize = 4;
 
 const FIN: u8 = 1;
 const SYN: u8 = 2;
@@ -159,6 +164,8 @@ pub struct Connection {
     path: Path,
     /// We opened it, and we decide when it ends.
     outgoing: bool,
+    /// Stays open while it is quiet.
+    stream: bool,
     /// Both sides know that the other one can hear them.
     open: bool,
 
@@ -387,10 +394,10 @@ impl Connection {
     /// Sends what is due, at most one segment. Returns false when the connection is over.
     fn poll(&mut self, now: u64, tx: &mut impl Transmit) -> bool {
         let quiet = now.saturating_sub(self.active_at);
-        if quiet >= FORGET_MS {
+        if quiet >= if self.stream { STREAM_FORGET_MS } else { FORGET_MS } {
             return false;
         }
-        if self.open && !self.outgoing && quiet >= IDLE_MS && self.queued == 0 {
+        if self.open && !self.outgoing && !self.stream && quiet >= IDLE_MS && self.queued == 0 {
             self.closing = true;
         }
         if self.timer.is_some_and(|at| now >= at) {
@@ -473,22 +480,37 @@ impl Connection {
         true
     }
 
+    fn abort(&self, tx: &mut impl Transmit) -> bool {
+        self.path.send(self.next, self.rcv_next, RST | ACK, 0, core::iter::empty(), tx)
+    }
+
     /// May be dropped to make room: it has nothing to do.
     fn is_spare(&self) -> bool {
-        !self.outgoing && (!self.open || (self.queued == 0 && self.input.is_empty()))
+        // A quiet stream is still in use, until we close it.
+        let done = self.queued == 0 && if self.stream { self.closing } else { self.input.is_empty() };
+        !self.outgoing && (!self.open || done)
     }
 }
 
 pub struct Tcp {
     port: u16,
+    /// Whether connections stay open while they are quiet.
+    streams: bool,
     connections: Vec<Connection>,
+    /// Ended by us, and the other side does not know yet.
+    aborted: Vec<Connection>,
     last_id: u32,
     seed: u32,
 }
 
 impl Tcp {
     pub(crate) fn new(port: u16) -> Self {
-        Self { port, connections: Vec::new(), last_id: 0, seed: 0 }
+        Self { port, streams: false, connections: Vec::new(), aborted: Vec::new(), last_id: 0, seed: 0 }
+    }
+
+    /// For connections that last for days.
+    pub(crate) fn streams(port: u16) -> Self {
+        Self { streams: true, ..Self::new(port) }
     }
 
     /// `seed` makes the first sequence numbers hard to guess.
@@ -499,6 +521,12 @@ impl Tcp {
 
     pub(crate) fn clear(&mut self) {
         self.connections.clear();
+        self.aborted.clear();
+    }
+
+    /// Ends all connections at once. The next poll tells the other side.
+    pub(crate) fn abort(&mut self) {
+        self.aborted.append(&mut self.connections);
     }
 
     /// Those that others opened to us.
@@ -527,7 +555,7 @@ impl Tcp {
             path.reset(&s, tx);
             return;
         }
-        if self.connections.len() >= CONNECTIONS {
+        if self.connections.len() >= if self.streams { STREAMS } else { CONNECTIONS } {
             let spare = self.connections.iter().enumerate().filter(|(_, c)| c.is_spare());
             // Without a spare one stay silent, the peer asks again in a second.
             let Some((oldest, _)) = spare.min_by_key(|(_, c)| c.active_at) else { return };
@@ -551,6 +579,7 @@ impl Tcp {
             id: self.last_id,
             path,
             outgoing,
+            stream: self.streams,
             open: false,
             input: Vec::new(),
             rcv_next: if outgoing { 0 } else { s.seq.wrapping_add(1) },
@@ -585,11 +614,13 @@ impl Tcp {
     pub(crate) fn drop(&mut self, id: u32, tx: &mut impl Transmit) {
         if let Some(at) = self.connections.iter().position(|c| c.id == id) {
             let c = self.connections.remove(at);
-            c.path.send(c.next, c.rcv_next, RST | ACK, 0, core::iter::empty(), tx);
+            c.abort(tx);
         }
     }
 
     pub(crate) fn poll(&mut self, now: u64, tx: &mut impl Transmit) {
+        // Without room in the driver, the next round tries again.
+        self.aborted.retain(|c| !c.abort(tx));
         self.connections.retain_mut(|c| c.poll(now, tx));
     }
 }

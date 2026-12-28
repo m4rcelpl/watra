@@ -450,6 +450,21 @@ impl Hub {
         self.request(device, Op::Tunnel, args).map(|_| ())
     }
 
+    /// Sets the key of Home Assistant, with an empty one turns it off, and with None only asks. Returns
+    /// whether it is on. The key goes to the device and is not kept here.
+    pub fn home_assistant(&self, device: &str, key: Option<&str>) -> Result<bool, String> {
+        let args = match key {
+            None => Vec::new(),
+            Some("") => vec![0],
+            Some(key) => {
+                let key = unbase64(key).filter(|k| k.len() == 32).ok_or("bad_request")?;
+                [&[1], &key[..]].concat()
+            }
+        };
+        let data = self.request(device, Op::HomeAssistant, args)?;
+        Reader(&data).u8().map(|on| on != 0).map_err(|_| "failed".into())
+    }
+
     /// The buttons of a device and the links to them.
     pub fn controls(&self, device: &str) -> Result<Json, String> {
         let data = self.request(device, Op::Controls, Vec::new())?;

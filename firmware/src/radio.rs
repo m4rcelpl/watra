@@ -124,6 +124,10 @@ impl Wifi {
         self.home.port.mac_address()
     }
 
+    pub fn home_stack(&mut self) -> &mut Stack {
+        &mut self.home.stack
+    }
+
     /// The device is found under this name in `.local`.
     pub fn set_name(&mut self, name: String) {
         self.home.stack.name = name;

@@ -67,7 +67,7 @@ impl Control {
     }
 
     /// The value for the pin that switches the relay on or off.
-    fn level(&self, on: bool) -> i32 {
+    pub(crate) fn level(&self, on: bool) -> i32 {
         gpio::pack(gpio::OUTPUT, (on != self.inverted) as u16)
     }
 }
