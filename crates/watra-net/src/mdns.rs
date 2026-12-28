@@ -13,6 +13,8 @@ pub const MAC: Mac = [0x01, 0, 0x5e, 0, 0, 0xfb];
 /// Every third question gets lost while Bluetooth uses the radio, but what we send arrives. So
 /// the name is also announced without a question, and may be remembered for long.
 pub const ANNOUNCE_MS: u64 = 60_000;
+/// News are said twice, in case one gets lost.
+pub const REPEAT_MS: u64 = 1_000;
 const REMEMBER_S: u16 = 3600;
 /// The service can be turned off, so it is forgotten sooner. Several announcements may get lost.
 const REMEMBER_SERVICE_S: u16 = 300;
@@ -62,6 +64,23 @@ pub fn answer(
     None
 }
 
+/// The kind of the service, and its own full name.
+fn names(s: &Service) -> (Vec<u8>, Vec<u8>) {
+    let label = |text: &str| [&[text.len() as u8], text.as_bytes()].concat();
+    let kind = [&label(s.kind)[..], b"\x04_tcp\x05local\0"].concat();
+    let own = [label(&s.name), kind.clone()].concat();
+    (kind, own)
+}
+
+/// Says that the service is gone. Without it, phones show its old name for minutes, and may not
+/// show the new one at all.
+pub fn goodbye(s: &Service) -> Vec<u8> {
+    let (kind, own) = names(s);
+    // One answer, valid for zero seconds.
+    let head = [0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    [&head[..], &kind, &[0, PTR as u8, 0, 1, 0, 0, 0, 0, 0, own.len() as u8], &own].concat()
+}
+
 /// The message that says who we are and what we offer. `simple` repeats the number and kind of a
 /// question.
 pub fn records(name: &str, ip: Ip, service: Option<&Service>, simple: Option<(u16, u16)>) -> Vec<u8> {
@@ -85,8 +104,7 @@ pub fn records(name: &str, ip: Ip, service: Option<&Service>, simple: Option<(u1
     add(&full, A, class, seconds, &ip);
     add(&full, NSEC, class, seconds, &bitmap);
     if let Some(s) = service {
-        let kind = [&label(s.kind)[..], b"\x04_tcp\x05local\0"].concat();
-        let own = [label(&s.name), kind.clone()].concat();
+        let (kind, own) = names(s);
         // Other devices have this record too, so it must not replace theirs.
         add(&kind, PTR, 1, REMEMBER_SERVICE_S, &own);
         add(&own, SRV, class, REMEMBER_SERVICE_S, &[words(&[0, 0, s.port]), full].concat());

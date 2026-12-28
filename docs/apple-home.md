@@ -16,7 +16,7 @@ Domowników dodaje się i usuwa już tylko w aplikacji Dom. Usunięcie akcesoriu
 
 - Przełącznik zostaje przełącznikiem. Przycisk z impulsem włącza się i sam wraca do wyłączonego, a wyłączenie w trakcie niczego nie skraca, tak jak w panelu.
 - Zmiana z panelu albo z linku pojawia się na iPhonie sama. Widać ją na kafelku. Przycisk otwarty na cały ekran odświeża się dopiero po powrocie do kafelków, tak działa aplikacja Dom.
-- Zamiana na inny przycisk, usunięcie przycisku i wyłączenie odcinają wszystkie telefony od razu. Sterownik ma jednak nadal ten sam numer akcesorium, więc stare trzeba najpierw usunąć w aplikacji Dom.
+- Zamiana na inny przycisk, usunięcie przycisku i wyłączenie odcinają wszystkie telefony od razu. Sterownik ma jednak nadal ten sam numer akcesorium, więc stare trzeba najpierw usunąć w aplikacji Dom. Poprzednią nazwę sterownik od razu odwołuje w sieci, żeby telefon nie proponował jej przy dodawaniu.
 - Poza domem działa to tylko przez hub domowy Apple (HomePod albo Apple TV).
 
 ## Bezpieczeństwo

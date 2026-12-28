@@ -756,5 +756,50 @@ fn tells_neighbours_about_its_service() {
     s.offer(Some(paired));
     assert!(has(&run(|mut tx| s.poll(10, &mut tx))[0], b"\x04sf=0"));
     s.offer(None);
-    assert!(ask(&mut s, kind, 12, SERVER, 5353).is_empty() && run(|mut tx| s.poll(11, &mut tx)).is_empty());
+    assert!(ask(&mut s, kind, 12, SERVER, 5353).is_empty());
+}
+
+#[test]
+fn takes_an_old_name_of_the_service_back() {
+    let mut s = bound();
+    s.name = "watra-0a".into();
+    let named = |name: &str| Some(Service { name: name.into(), ..switch() });
+    let kind = b"\x04_hap\x04_tcp\x05local\0";
+    // Valid for zero seconds, and nothing else in the message.
+    let bye = |name: &str| {
+        let own = [&[name.len() as u8], name.as_bytes(), kind].concat();
+        let head = [0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        [&head[..], kind, &[0, 12, 0, 1, 0, 0, 0, 0, 0, own.len() as u8], &own].concat()
+    };
+    let told = |s: &mut Stack, now: u64| {
+        // Without the renewals of the address.
+        let sent = run(|mut tx| s.poll(now, &mut tx));
+        let ours = sent.iter().filter(|f| f[HEADERS - 6..][..2] == mdns::PORT.to_be_bytes());
+        ours.map(|f| f[HEADERS..].to_vec()).collect::<Vec<_>>()
+    };
+    s.offer(named("Test"));
+    assert_eq!((told(&mut s, 10).len(), told(&mut s, 1_010).len()), (1, 1));
+    // Another name, and the old one goes first. Said twice, and never again.
+    s.offer(named("Dioda"));
+    for now in [2_000, 3_000] {
+        let out = told(&mut s, now);
+        assert!(out.len() == 2 && out[0] == bye("Test") && out[1][7] == 5, "{now}");
+        assert!(told(&mut s, now + 999).is_empty());
+    }
+    assert_eq!(told(&mut s, 63_000).len(), 1);
+    // Turned off while the panel is closed too: only the goodbye.
+    s.offer(None);
+    assert_eq!((told(&mut s, 64_000), told(&mut s, 65_000)), (vec![bye("Dioda")], vec![bye("Dioda")]));
+    assert!(told(&mut s, 66_000).is_empty());
+    // Off and on again under the same name: nobody may hear that it is gone after it is back.
+    s.offer(named("Test"));
+    told(&mut s, 66_001);
+    s.offer(None);
+    s.offer(named("Test"));
+    let out = told(&mut s, 66_002);
+    assert!(out.len() == 1 && out[0][7] == 5);
+    // Off, and then on under another one.
+    s.offer(None);
+    s.offer(named("Dioda"));
+    assert!(told(&mut s, 66_003)[0] == bye("Test"));
 }

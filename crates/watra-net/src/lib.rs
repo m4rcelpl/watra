@@ -65,12 +65,16 @@ pub struct Stack {
     serving: bool,
     pub tcp: Tcp,
     service: Option<Service>,
+    /// What was offered before under another name, until everybody was told.
+    gone: Option<Service>,
     /// Connections to the service. Their numbers have nothing to do with those in `tcp`.
     pub streams: Tcp,
     pub dial: dial::Dial,
     /// Without `.local`.
     pub name: String,
     next_announcement: u64,
+    /// Whether the next announcement repeats the last news.
+    repeat: bool,
 }
 
 /// Sends one Ethernet frame. Returns false when the driver has no room for it.
@@ -95,10 +99,12 @@ impl Stack {
             serving: false,
             tcp: Tcp::new(tcp_port),
             service: None,
+            gone: None,
             streams: Tcp::streams(),
             dial: Default::default(),
             name: String::new(),
             next_announcement: 0,
+            repeat: false,
         }
     }
 
@@ -120,8 +126,15 @@ impl Stack {
             self.streams.clear();
         }
         self.streams.port = service.as_ref().map_or(0, |s| s.port);
+        let name = |s: &Option<Service>| s.as_ref().map(|s| s.name.clone());
+        if self.service.is_some() && name(&self.service) != name(&service) {
+            self.gone = self.service.take();
+        } else if name(&self.gone) == name(&service) {
+            self.gone = None;
+        }
         self.service = service;
         self.next_announcement = 0;
+        self.repeat = true;
     }
 
     /// The service, if somebody at this address may see it.
@@ -169,19 +182,22 @@ impl Stack {
         self.tcp.poll(now_ms, tx);
         self.streams.poll(now_ms, tx);
         if let Some(ip) = self.ip()
-            && (self.serving || self.service.is_some())
+            && (self.serving || self.service.is_some() || self.gone.is_some())
             && !self.name.is_empty()
             && now_ms >= self.next_announcement
         {
-            self.next_announcement = now_ms + mdns::ANNOUNCE_MS;
-            wire::udp(
-                self.mac,
-                ip,
-                mdns::PORT,
-                mdns::GROUP,
-                &mdns::records(&self.name, ip, self.service_for(ip), None),
-                tx,
-            );
+            let again = core::mem::take(&mut self.repeat);
+            self.next_announcement = now_ms + if again { mdns::REPEAT_MS } else { mdns::ANNOUNCE_MS };
+            let mut tell = |m: &[u8]| wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, m, tx);
+            if let Some(s) = &self.gone {
+                tell(&mdns::goodbye(s));
+            }
+            if self.serving || self.service.is_some() {
+                tell(&mdns::records(&self.name, ip, self.service_for(ip), None));
+            }
+            if !again {
+                self.gone = None;
+            }
         }
     }
 
