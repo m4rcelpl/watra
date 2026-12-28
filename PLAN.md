@@ -76,7 +76,7 @@ Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmw
 - [x] Powrót do starej wersji. Sprawdzony na płytce w trzech przypadkach (awaria, zawieszenie, brak potwierdzenia): `tools/test-rollback.sh`
 - [x] Ustawienia: nowa tożsamość tylko wtedy, gdy nic nie zapisano, żadnych zapisów w trakcie próby, format rośnie tylko na końcu. Na płytce sprawdzone, że wersja, która nie umie ich odczytać, niczego nie kasuje, a na próbie ustępuje starej
 - [x] Wydanie: `tools/release.sh` buduje firmware z numerem, uruchamia go na płytce i dopiero wtedy podpisuje. Klucz jest w `~/.watra-release`, hasło do niego w pęku kluczy macOS. Wydanie 1 zrobione na płytce
-- [ ] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Pierwsze słowo obrazu zapisujemy po sprawdzeniu całości, a kasowanie czeka na koniec impulsu
+- [ ] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Kod i testy są, brakuje próby na płytce: `tools/test-update.sh`
 - [ ] Hub: przycisk, postęp, wynik próby
 - [ ] Panel: wybór pliku w telefonie, wznawianie, ekran wersji na próbie
 

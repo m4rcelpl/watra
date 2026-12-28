@@ -10,7 +10,7 @@ use watra_node::config::{self, SECTOR};
 
 const START: u32 = 0x9000;
 
-pub struct Sectors(Flash<'static, Blocking>);
+pub struct Sectors(pub Flash<'static, Blocking>);
 
 impl Sectors {
     pub fn new(flash: FLASH<'static>) -> Self {

@@ -10,7 +10,10 @@ use std::{
     thread,
 };
 use watra_node::Node;
-use watra_proto::Link;
+use watra_proto::{
+    Link,
+    msg::update::{self, Refusal},
+};
 use watra_sim::Sim;
 
 const PEER: BleId = [9; 16];
@@ -345,4 +348,156 @@ fn hands_the_token_of_a_tunnel_over() {
     assert!(!state.contains(&secret) && !state.contains("00ff"), "the hub shows no secrets");
     r.hub.tunnel(&r.id(), "", "").unwrap();
     assert!(r.node.lock().unwrap().platform.tunnel.0.is_none());
+}
+
+/// What a device says about updates: the refusal, the seconds left to confirm, the number that runs,
+/// the one that comes, and how much of it is here.
+type Report = (u8, u16, u32, u32, u32);
+
+fn ask(hub: &Hub, id: &str, args: &[u8]) -> Result<Report, String> {
+    let answer = hub.request(id, Op::Update, args.to_vec())?;
+    let mut r = Reader(&answer);
+    let mut read = || Ok((r.u8()?, u16::from_le_bytes(r.array()?), r.u32()?, r.u32()?, r.u32()?));
+    read().map_err(|_: Rejected| "an answer of another length".into())
+}
+
+fn step(step: u8, number: u32) -> Vec<u8> {
+    [&[step][..], &number.to_le_bytes()].concat()
+}
+
+/// Sends a whole file, and goes on where it was when the connection breaks. Returns the seconds that
+/// it took, and the longest time for one piece in milliseconds.
+fn send(hub: &Hub, id: &str, file: &[u8], limit: Duration) -> (f32, u128) {
+    let (head, image) = file.split_at(watra_node::release::HEAD);
+    let (start, mut slowest) = (Instant::now(), 0);
+    let mut args = [&[update::BEGIN], head].concat();
+    loop {
+        assert!(start.elapsed() < limit, "the update takes too long");
+        let sent = Instant::now();
+        let answer = ask(hub, id, &args);
+        if let Ok((0, _, _, number, received)) = answer {
+            slowest = slowest.max(sent.elapsed().as_millis());
+            let Some(piece) = image[received as usize..].chunks(update::PIECE).next() else {
+                assert_eq!(ask(hub, id, &step(update::INSTALL, number)).unwrap().0, 0);
+                return (start.elapsed().as_secs_f32(), slowest);
+            };
+            args = [&step(update::WRITE, number), &received.to_le_bytes()[..], piece].concat();
+            continue;
+        }
+        // The answer to Begin tells where to go on.
+        println!("again: {answer:?}");
+        args = [&[update::BEGIN], head].concat();
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Waits until this firmware runs, and returns the seconds it has left to be confirmed.
+fn runs(hub: &Hub, id: &str, number: u32) -> u16 {
+    let start = Instant::now();
+    loop {
+        match ask(hub, id, &[]) {
+            Ok((0, left, running, ..)) if running == number => return left,
+            other => assert!(start.elapsed() < Duration::from_secs(60), "{other:?}"),
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn updates_the_firmware_even_when_a_link_breaks() {
+    let r = Rig::new("update");
+    r.pair();
+    let id = r.id();
+    r.hub.ble_found(PEER, &format!("Watra-{id}"));
+    r.until("bluetooth", |r| r.link(2, "up"));
+    // Every piece waits for its second try while the cable is cut, so it is a short one.
+    let image: Vec<u8> = (0..16_400u32).map(|i| ((i * i) >> 7) as u8).collect();
+    let restart = |r: &Rig| {
+        r.until("restart", |r| r.node.lock().unwrap().platform.rebooted);
+        let mut node = r.node.lock().unwrap();
+        let old = std::mem::replace(&mut *node, Sim::node(""));
+        *node = old.platform.restart();
+        drop(node);
+        // Its links go away meanwhile.
+        r.hub.port_closed(r.port());
+        r.hub.ble_gone(PEER);
+        r.port.store(r.hub.port_opened("test", r.usb.clone()), Ordering::Relaxed);
+    };
+
+    let (hub, cut, device) = (r.hub.clone(), r.cut.clone(), id.clone());
+    thread::spawn(move || {
+        while ask(&hub, &device, &[]).is_ok_and(|a| a.4 < 8_000) {}
+        cut.store(true, Ordering::Relaxed);
+    });
+    send(&r.hub, &id, &watra_sim::release(1, &image), Duration::from_secs(60));
+    assert!(r.cut.load(Ordering::Relaxed));
+    assert_eq!(r.node.lock().unwrap().platform.image[..image.len()], image);
+    r.cut.store(false, Ordering::Relaxed);
+    restart(&r);
+
+    // Nobody confirms it, so a power cut brings the older one back.
+    assert!(runs(&r.hub, &id, 1) > 0);
+    r.node.lock().unwrap().platform.rebooted = true;
+    restart(&r);
+    assert_eq!(runs(&r.hub, &id, 0), 0);
+
+    send(&r.hub, &id, &watra_sim::release(1, &image), Duration::from_secs(60));
+    restart(&r);
+    assert!(runs(&r.hub, &id, 1) > 0);
+    assert_eq!(ask(&r.hub, &id, &step(update::CONFIRM, 1)).unwrap().1, 0);
+    r.node.lock().unwrap().platform.rebooted = true;
+    restart(&r);
+    assert_eq!(runs(&r.hub, &id, 1), 0);
+    let old = [&[update::BEGIN], &watra_sim::release(1, &image)[..watra_node::release::HEAD]].concat();
+    assert_eq!(ask(&r.hub, &id, &old).unwrap().0, Refusal::Old as u8);
+}
+
+/// For tools/test-update.sh, which says what has to be there. Takes the place of the hub of this computer.
+#[test]
+#[ignore = "needs a board"]
+fn updates_a_real_board() {
+    let var = |name| std::env::var(name).unwrap_or_default();
+    let home = std::path::PathBuf::from(var("HOME"));
+    let hub = Arc::new(Hub::new(Store::open(&home.join(".watra")).unwrap()).unwrap());
+    let h = hub.clone();
+    match var("WATRA_LINK").as_str() {
+        "usb" => drop(thread::spawn(move || crate::usb::run(h))),
+        "wifi" => crate::udp::start(&h).unwrap(),
+        "ble" => {
+            let socket = hub.lock().store.path("bluetooth.sock");
+            thread::spawn(move || crate::ble::keep_running(h, socket, var("WATRA_BRIDGE").into()));
+        }
+        other => panic!("no such link: {other}"),
+    }
+    let h = hub.clone();
+    thread::spawn(move || {
+        loop {
+            h.tick();
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    let file = std::fs::read(var("WATRA_FILE")).unwrap();
+    let number = u32::from_le_bytes(file[24..28].try_into().unwrap());
+    let start = Instant::now();
+    let (id, before) = loop {
+        let devices: Vec<_> = hub.lock().devices.iter().map(|d| hex(&d.id)).collect();
+        if let Some(found) = devices.iter().find_map(|id| ask(&hub, id, &[]).ok().map(|a| (id.clone(), a))) {
+            break found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "no device that takes updates");
+        thread::sleep(Duration::from_millis(500));
+    };
+    println!("{id} runs {}, {} s left to confirm", before.2, before.1);
+    let (seconds, slowest) = send(&hub, &id, &file, Duration::from_secs(1200));
+    println!("sent {} bytes in {seconds:.0} s, the slowest piece took {slowest} ms", file.len());
+    println!("{number} runs, {} s left to confirm", runs(&hub, &id, number));
+    if var("WATRA_THEN") == "confirm" {
+        assert_eq!(ask(&hub, &id, &step(update::CONFIRM, number)).unwrap().0, 0);
+    }
+    hub.request(&id, Op::Reboot, vec![]).unwrap();
+    thread::sleep(Duration::from_secs(2));
+    let after = if var("WATRA_THEN") == "confirm" { number } else { before.2 };
+    assert_eq!(runs(&hub, &id, after), 0);
+    println!("after a restart: {after}");
 }

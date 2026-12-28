@@ -11,6 +11,7 @@ use p256::ecdsa::{Signature, VerifyingKey, signature::hazmat::PrehashVerifier};
 use watra_proto::{
     codec::{Reader, Writer},
     crypto::{Key, Rejected, sha256},
+    msg::update::Refusal,
 };
 
 /// Belongs to the key that tools/release.sh signs with. Every device takes only what that key signed,
@@ -21,15 +22,6 @@ const MAGIC: [u8; 8] = *b"WATRAFW1";
 const MODEL: usize = 16;
 pub const SIGNED: usize = MAGIC.len() + MODEL + 4 + 4 + 32;
 pub const HEAD: usize = SIGNED + 64;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Refusal {
-    /// Damaged, or not from the owner of the key.
-    NotSigned,
-    OtherModel,
-    /// Not newer than what runs. Old firmware may have holes that are known by now.
-    Old,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Release {
@@ -80,7 +72,7 @@ impl Release {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alloc::vec::Vec;
     use p256::ecdsa::{SigningKey, signature::hazmat::PrehashSigner};
@@ -93,7 +85,7 @@ mod tests {
         (key, public)
     }
 
-    fn sign(key: &SigningKey, signed: &[u8]) -> [u8; HEAD] {
+    pub fn sign(key: &SigningKey, signed: &[u8]) -> [u8; HEAD] {
         let signature: Signature = key.sign_prehash(&sha256(&[signed])).unwrap();
         [signed, &signature.to_bytes()].concat().try_into().unwrap()
     }

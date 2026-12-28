@@ -57,12 +57,50 @@ pub fn confirm(flash: &mut impl Flash, running: usize) -> bool {
     flash.write(at, STATE, VALID) && flash.read(at).is_some_and(|e| e[STATE] == VALID)
 }
 
+/// Makes sure that the running image is the selected one. Call before the other place changes: after a
+/// damaged image an entry may still point there, and whatever comes next would start without a trial.
+pub fn hold(flash: &mut impl Flash, running: usize) -> bool {
+    match newest(flash) {
+        Some((_, e)) if slot(e[NUMBER]) == running => e[STATE] == VALID,
+        other => {
+            let (at, number) = other.map_or((1, 0), |(at, e)| (at, e[NUMBER]));
+            put(flash, at ^ 1, number, running, VALID)
+        }
+    }
+}
+
+/// Selects the image in the other place, on trial. The entry of the running one stays, as the way back.
+pub fn select(flash: &mut impl Flash, running: usize) -> bool {
+    match newest(flash) {
+        Some((at, e)) if slot(e[NUMBER]) == running && e[STATE] == VALID => {
+            put(flash, at ^ 1, e[NUMBER], running ^ 1, EMPTY)
+        }
+        _ => false,
+    }
+}
+
+/// Writes an entry that is newer than `number`.
+fn put(flash: &mut impl Flash, at: usize, number: u32, to: usize, state: u32) -> bool {
+    // Two in a row belong to different places. The last number of all means that the entry is empty.
+    let mut next = [1, 2].into_iter().filter_map(|n| number.checked_add(n));
+    let Some(number) = next.find(|n| slot(*n) == to && *n != EMPTY) else { return false };
+    let mut entry = [EMPTY; 8];
+    (entry[NUMBER], entry[STATE], entry[CRC]) = (number, state, crc(number));
+    // The CRC comes last, because nobody follows an entry without it.
+    flash.erase(at)
+        && [STATE, NUMBER, CRC].into_iter().all(|w| entry[w] == EMPTY || flash.write(at, w, entry[w]))
+        && flash.read(at) == Some(entry)
+}
+
+fn slot(number: u32) -> usize {
+    number.wrapping_sub(1) as usize % 2
+}
+
 /// The entry of the running image, if that is still on trial. After a damaged image the boot loader
 /// starts the other one and leaves the entry alone, and then it says nothing about us.
 fn on_trial(flash: &mut impl Flash, running: usize) -> Option<(usize, Entry)> {
     let (at, entry) = newest(flash)?;
-    let slot = entry[NUMBER].wrapping_sub(1) as usize % 2;
-    (slot == running && entry[STATE] != VALID).then_some((at, entry))
+    (slot(entry[NUMBER]) == running && entry[STATE] != VALID).then_some((at, entry))
 }
 
 /// The entry that the boot loader follows, by its own rules.
@@ -123,7 +161,7 @@ mod tests {
         /// The slot that starts.
         fn boot(&mut self) -> usize {
             self.power = usize::MAX;
-            let slot = newest(self).map_or(0, |(_, e)| (e[NUMBER] as usize - 1) % 2);
+            let slot = newest(self).map_or(0, |(_, e)| slot(e[NUMBER]));
             if self.intact[slot] { slot } else { slot ^ 1 }
         }
     }
@@ -186,6 +224,58 @@ mod tests {
         assert_eq!((c.boot(), start(&mut c, 0)), (0, Start::Proven));
         assert!(confirm(&mut c, 0));
         assert_eq!(c.entries, before);
+    }
+
+    /// Writes a new image to the other place, as an update does.
+    fn update(c: &mut Chip, running: usize) -> bool {
+        if !hold(c, running) {
+            return false;
+        }
+        c.intact[running ^ 1] = true;
+        select(c, running)
+    }
+
+    #[test]
+    fn an_update_starts_on_trial_and_leaves_a_way_back() {
+        for running in [0, 1] {
+            let mut proven = Chip::updated(running);
+            assert!(start(&mut proven, running) == Start::Trial && confirm(&mut proven, running));
+            // Only one place was ever used, or the entry points to an image that is damaged.
+            let mut empty = proven.clone();
+            empty.entries = [[EMPTY; 8]; 2];
+            let mut damaged = Chip::updated(running ^ 1);
+            confirm(&mut damaged, running ^ 1);
+            for mut before in [proven, empty, damaged] {
+                before.intact[running ^ 1] = false;
+                assert_eq!((before.boot(), start(&mut before, running)), (running, Start::Proven));
+                // With a power cut after every single change.
+                for power in 0..12 {
+                    let mut c = before.clone();
+                    c.power = power;
+                    let done = update(&mut c, running);
+                    let new = c.boot();
+                    assert!(new != running || !done, "{power}");
+                    if new != running {
+                        assert_eq!(start(&mut c, new), Start::Trial, "{power}");
+                        assert_eq!((c.boot(), start(&mut c, new)), (new, Start::Back));
+                    }
+                    assert_eq!((c.boot(), start(&mut c, running)), (running, Start::Proven));
+                    // And it still can be updated.
+                    assert!(update(&mut c, running) && c.boot() == running ^ 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_on_trial_keeps_its_way_back() {
+        let mut c = Chip::updated(1);
+        start(&mut c, 1);
+        let before = c.entries;
+        assert!(!hold(&mut c, 1) && !select(&mut c, 1));
+        assert_eq!(c.entries, before);
+        c.entries = [entry(u32::MAX - 1, VALID), [EMPTY; 8]];
+        assert!(!select(&mut c, slot(u32::MAX - 1)));
     }
 
     #[test]

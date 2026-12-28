@@ -73,6 +73,44 @@ pub enum Op {
     /// Answers with `[count u8]([entity][pin][inverted][pulse u16][name])*`, and then with
     /// `[count u8]([device_id of the key 4][entity][name])*`.
     Controls = 22,
+    /// New firmware, see [`update`].
+    Update = 23,
+}
+
+/// The arguments of [`Op::Update`] begin with one of these, or are empty to only ask. The answer is
+/// always `[0 or Refusal u8][seconds left to confirm u16][number that runs u32][number that is coming`
+/// `u32][bytes of it that are here u32]`. Whoever lost the connection reads there how to go on.
+pub mod update {
+    /// `[beginning of the file]`, see `watra_node::release`. The same one again changes nothing.
+    pub const BEGIN: u8 = 1;
+    /// `[number u32][offset u32][piece]`, in order, each as long as [`PIECE`] except the last.
+    pub const WRITE: u8 = 2;
+    /// `[number u32]`: checks the whole, and restarts into it.
+    pub const INSTALL: u8 = 3;
+    /// `[number u32]`: the firmware that runs is good. Without this the older one comes back.
+    pub const CONFIRM: u8 = 4;
+    pub const PIECE: usize = 1024;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u8)]
+    pub enum Refusal {
+        /// Damaged, or not from the owner of the key.
+        NotSigned = 1,
+        OtherModel = 2,
+        /// Not newer than what runs. Old firmware may have holes that are known by now.
+        Old = 3,
+        TooBig = 4,
+        /// A relay is on for a moment, or the device restarts. Ask again soon.
+        Busy = 5,
+        /// What runs is not confirmed yet, and the only other place holds the way back.
+        OnTrial = 6,
+        /// No such step, or not the turn of this one.
+        Unexpected = 7,
+        /// What came is not what was signed. It has to come again from the beginning.
+        Damaged = 8,
+        /// The flash does not work.
+        Failed = 9,
+    }
 }
 
 /// Whether this may protect a device: not short, and not the first thing that everybody tries.
@@ -88,7 +126,7 @@ impl Op {
         use Op::*;
         [
             Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
-            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls,
+            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls, Update,
         ]
         .into_iter()
         .find(|op| *op as u8 == v)
