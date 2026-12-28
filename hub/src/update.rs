@@ -147,10 +147,21 @@ pub fn send(hub: &Hub, id: &str, number: u32, file: &[u8]) -> Result<(), String>
         let pause = match ask(hub, id, &args) {
             // Also when the answer to the last step was lost.
             Ok(r) if accepted && r.running == number => return Ok(()),
-            Ok(r) if r.refusal == 0 && args[0] == update::INSTALL => return Ok(()),
-            // Everything was there and now it is not, so it was installed. If the old firmware is back
-            // already, the new one failed, and nobody asked for a second try.
-            Ok(r) if r.refusal == 0 && most as usize == image.len() && r.received < most => return Ok(()),
+            Ok(r) if r.refusal == 0 && args.first() == Some(&update::INSTALL) => return Ok(()),
+            // After a break the device has something else, or nothing.
+            Ok(r) if args.is_empty() && r.coming != number => {
+                // Somebody else has started with another release. The last one counts.
+                if r.coming != 0 {
+                    return Err("updating".into());
+                }
+                // Everything was there, so it was installed. If the old firmware is back already, the
+                // new one failed, and nobody asked for a second try.
+                if most as usize == image.len() {
+                    return Ok(());
+                }
+                args = begin.clone();
+                continue;
+            }
             Ok(r) if r.refusal == 0 => {
                 accepted = true;
                 if r.received > most {
@@ -164,19 +175,15 @@ pub fn send(hub: &Hub, id: &str, number: u32, file: &[u8]) -> Result<(), String>
                 continue;
             }
             Ok(r) if r.refusal == Refusal::Busy as u8 => 500,
-            // Somebody else has started with another release. The last one counts.
-            Ok(r) if r.refusal == Refusal::Unexpected as u8 && r.coming != 0 && r.coming != number => {
-                return Err("updating".into());
-            }
             Ok(r) if r.refusal == Refusal::Unexpected as u8 && args != begin => {
-                args = begin.clone();
+                args.clear();
                 500
             }
             Ok(r) => return refused(&r),
             Err(e) if matches!(e.as_str(), "unsupported" | "bad_request" | "unknown_device") => return Err(e),
-            // The connection is gone. The answer to the beginning tells where to go on.
+            // The connection is gone. The device tells where to go on.
             Err(_) => {
-                args = begin.clone();
+                args = if accepted { Vec::new() } else { begin.clone() };
                 1000
             }
         };

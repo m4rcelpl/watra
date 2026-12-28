@@ -195,10 +195,17 @@ async function send(number, bytes) {
     try {
       const r = await take(...args);
       accepted = true;
-      if (r.running === number || args[0][0] === STEP.install) return;
-      // Everything was there and now it is not, so it was installed. If the old firmware is back
-      // already, the new one failed, and nobody asked for a second try.
-      if (job.part === 1 && r.received < image.length) return;
+      if (r.running === number || args[0]?.[0] === STEP.install) return;
+      // After a break the device has something else, or nothing.
+      if (!args.length && r.coming !== number) {
+        // Somebody else has started with another release. The last one counts.
+        if (r.coming) throw fail("updating", { report: r });
+        // Everything was there, so it was installed. If the old firmware is back already, the new one
+        // failed, and nobody asked for a second try.
+        if (job.part === 1) return;
+        args = begin;
+        continue;
+      }
       const part = r.received / image.length;
       if (part > job.part) [job.part, moved] = [part, Date.now()];
       args = r.received < image.length
@@ -208,11 +215,9 @@ async function send(number, bytes) {
     } catch (e) {
       // The answer to the last step got lost, and the new firmware runs already.
       if (accepted && e.report?.running === number) return;
-      // Somebody else has started with another release. The last one counts.
-      if (e.code === "out_of_turn" && e.report.coming && e.report.coming !== number) throw fail("updating");
       if (e.report && e.code !== "busy" && !(e.code === "out_of_turn" && args !== begin)) throw e;
       if (e.code === "unsupported" || e.code === "bad_request") throw e;
-      if (e.code !== "busy") args = begin;
+      if (e.code !== "busy") args = accepted ? [] : begin;
     }
     await sleep(500);
   }
