@@ -22,6 +22,7 @@ const CONTROLS = 200;
 const ENTITY = {
   chip_temperature: "Temperatura układu",
   rgb: "Dioda RGB",
+  led: "Dioda na płytce",
   boot_button: "Przycisk BOOT",
   wifi_rssi: "Sygnał Wi-Fi",
   heap_free: "Wolna pamięć",
@@ -379,23 +380,28 @@ const PULSES = [[500, "Impuls pół sekundy, jak dzwonek: brama, domofon"], [100
 function controlForm(device, old, done) {
   const name = field("Nazwa", "name", { required: true, maxLength: 24, placeholder: "Brama", value: old?.name ?? "" });
   const free = device.entities.filter((e) => e.kind === KIND.gpio && !(e.flags & (FLAG.start | FLAG.used)));
-  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, "Wybierz pin"), ...free.map((e) => h("option", { value: e.id }, e.name)));
+  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, "Wybierz pin"), ...free.map((e) => h("option", { value: e.id }, ENTITY[e.name] ?? e.name)));
   const choices = old && !PULSES.some(([ms]) => ms === old.pulse) ? [[old.pulse, `Impuls ${number(old.pulse / 1000, 1)} s`], ...PULSES] : PULSES;
   const pulse = h("select", { name: "pulse" }, ...choices.map(([ms, text]) => h("option", { value: ms, selected: ms === (old?.pulse ?? 500) }, text)));
   const inverted = h("select", { name: "inverted" },
     h("option", { value: 1, selected: old?.inverted ?? true }, "Stan niski (większość gotowych modułów)"),
     h("option", { value: 0, selected: !(old?.inverted ?? true) }, "Stan wysoki"));
   const save = h("button.primary", {}, old ? "Zapisz zmiany" : "Dodaj przycisk");
-  const form = h("form.lines", {}, name,
-    ...(old ? [] : [h("label", {}, "Pin, do którego podłączony jest przekaźnik", pin)]),
-    h("label", {}, "Działanie", pulse),
+  // The light on the board has no relay that could be the other way round.
+  const isLed = () => device.entities.find((e) => e.id === (old?.pin ?? Number(pin.value)))?.name === "led";
+  const relay = h("div.lines", { hidden: isLed() },
     h("label", {}, "Przekaźnik załącza", inverted),
-    h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."),
+    h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."));
+  pin.addEventListener("change", () => (relay.hidden = isLed()));
+  const form = h("form.lines", {}, name,
+    ...(old ? [] : [h("label", {}, "Pin, do którego podłączony jest przekaźnik, albo dioda", pin)]),
+    h("label", {}, "Działanie", pulse),
+    relay,
     h("div.row", {}, save));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     act(save, async () => {
-      const value = { id: old?.id ?? 0, pin: old?.pin ?? Number(pin.value), name: form.elements.name.value.trim(), pulse: Number(pulse.value), inverted: inverted.value === "1" };
+      const value = { id: old?.id ?? 0, pin: old?.pin ?? Number(pin.value), name: form.elements.name.value.trim(), pulse: Number(pulse.value), inverted: !isLed() && inverted.value === "1" };
       if (!value.name) throw new Error("Podaj nazwę.");
       // The device counts bytes, and Polish letters take two.
       if (new TextEncoder().encode(value.name).length > 24) throw new Error("Ta nazwa jest za długa.");
@@ -537,7 +543,8 @@ function applePart(device, own, controls) {
     } else if (a.code) {
       const code = h("div.code");
       parts.push(h("p", {}, "Na iPhonie w tej samej sieci Wi-Fi otwórz ", h("b", {}, "Dom → + → Dodaj akcesorium"), " i zeskanuj kod. Możesz też wybrać ", h("b", {}, "Więcej opcji"), ", a potem ", h("b", {}, own.name), " i wpisać:"),
-        h("p", {}, h("b", {}, a.code)), code,
+        // The way the iPhone writes it.
+        h("p", {}, h("b", {}, a.code.replace(/-/g, "").replace(/^.{4}/, "$&-"))), code,
         h("p.muted.small", {}, `iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz „Dodaj mimo to”. ${again}`),
         h("div.row", {}, button("button", "Anuluj dodawanie", null, 0)));
       try {
@@ -1152,7 +1159,8 @@ class DevicePage {
       lightPart(device), ...(device.limited ? [] : [updateCard(device)]), factsCard(...actions),
     ];
     const controls = of((e) => e.id >= CONTROLS, controlCard);
-    const pins = of(kind(KIND.gpio), pinRow);
+    // The light on the board is no pin that somebody could measure or wire up.
+    const pins = of((e) => e.kind === KIND.gpio && e.name !== "led", pinRow);
     this.panels = {
       use: [
         h("div.controls", {}, ...controls),

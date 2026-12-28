@@ -63,8 +63,11 @@ Po restarcie wszystkie przekaźniki są wyłączone. Sam moduł przekaźnika mo�
 | Miga na niebiesko | Czeka na pierwszą konfigurację |
 | Szybko miga na czerwono | Trzymasz BOOT, zaraz skasuje ustawienia |
 | Mocne białe przez 5 s | Ktoś nacisnął **Zaświeć diodę** w ustawieniach panelu |
+| Białe | Włączył ją Twój przycisk |
 
-Poza dwoma ostatnimi świeci najsłabiej, jak potrafi. W trybie oszczędzania energii jest we śnie zgaszona.
+Diodę możesz wybrać zamiast pinu, gdy dodajesz przycisk, na przykład żeby wypróbować Apple Home bez przekaźnika. Włączona świeci na biało, wyłączona wraca do pokazywania stanu.
+
+Poza trzema ostatnimi świeci najsłabiej, jak potrafi. W trybie oszczędzania energii jest we śnie zgaszona.
 
 ## Bluetooth z telefonu
 

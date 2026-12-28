@@ -8,12 +8,14 @@ Sterownik sam pokazuje jeden wybrany przycisk w aplikacji Dom. Zna do tego proto
 2. Na iPhonie w tej samej sieci Wi-Fi: **Dom → + → Dodaj akcesorium** i zeskanuj kod QR. Można też wybrać **Więcej opcji**, nazwę przycisku i wpisać kod.
 3. iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz **Dodaj mimo to**.
 
+Bez przekaźnika można to wypróbować na diodzie: przy dodawaniu przycisku wybierz **Dioda na płytce**.
+
 Domowników dodaje się i usuwa już tylko w aplikacji Dom. Usunięcie akcesorium w tej aplikacji wyłącza Apple Home także w sterowniku.
 
 ## Co widać w aplikacji Dom
 
 - Przełącznik zostaje przełącznikiem. Przycisk z impulsem włącza się i sam wraca do wyłączonego, a wyłączenie w trakcie niczego nie skraca, tak jak w panelu.
-- Zmiana z panelu albo z linku pojawia się na iPhonie sama.
+- Zmiana z panelu albo z linku pojawia się na iPhonie sama. Widać ją na kafelku. Przycisk otwarty na cały ekran odświeża się dopiero po powrocie do kafelków, tak działa aplikacja Dom.
 - Zamiana na inny przycisk, usunięcie przycisku i wyłączenie odcinają wszystkie telefony od razu. Sterownik ma jednak nadal ten sam numer akcesorium, więc stare trzeba najpierw usunąć w aplikacji Dom.
 - Poza domem działa to tylko przez hub domowy Apple (HomePod albo Apple TV).
 
