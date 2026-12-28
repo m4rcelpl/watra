@@ -477,27 +477,28 @@ fn updates_a_real_board() {
         }
     });
 
-    let file = std::fs::read(var("WATRA_FILE")).unwrap();
-    let number = u32::from_le_bytes(file[24..28].try_into().unwrap());
+    let ids: Vec<_> = hub.lock().devices.iter().map(|d| hex(&d.id)).collect();
     let start = Instant::now();
     let (id, before) = loop {
-        let devices: Vec<_> = hub.lock().devices.iter().map(|d| hex(&d.id)).collect();
-        if let Some(found) = devices.iter().find_map(|id| ask(&hub, id, &[]).ok().map(|a| (id.clone(), a))) {
+        if let Some(found) = ids.iter().find_map(|id| Some((id, ask(&hub, id, &[]).ok()?))) {
             break found;
         }
         assert!(start.elapsed() < Duration::from_secs(60), "no device that takes updates");
         thread::sleep(Duration::from_millis(500));
     };
     println!("{id} runs {}, {} s left to confirm", before.2, before.1);
-    let (seconds, slowest) = send(&hub, &id, &file, Duration::from_secs(1200));
+    let file = std::fs::read(var("WATRA_FILE")).unwrap();
+    let number = u32::from_le_bytes(file[24..28].try_into().unwrap());
+    let (seconds, slowest) = send(&hub, id, &file, Duration::from_secs(1200));
     println!("sent {} bytes in {seconds:.0} s, the slowest piece took {slowest} ms", file.len());
-    println!("{number} runs, {} s left to confirm", runs(&hub, &id, number));
-    if var("WATRA_THEN") == "confirm" {
-        assert_eq!(ask(&hub, &id, &step(update::CONFIRM, number)).unwrap().0, 0);
+    println!("{number} runs, {} s left to confirm", runs(&hub, id, number));
+    let confirmed = var("WATRA_THEN") == "confirm";
+    if confirmed {
+        assert_eq!(ask(&hub, id, &step(update::CONFIRM, number)).unwrap().0, 0);
     }
-    hub.request(&id, Op::Reboot, vec![]).unwrap();
+    hub.request(id, Op::Reboot, vec![]).unwrap();
     thread::sleep(Duration::from_secs(2));
-    let after = if var("WATRA_THEN") == "confirm" { number } else { before.2 };
-    assert_eq!(runs(&hub, &id, after), 0);
+    let after = if confirmed { number } else { before.2 };
+    assert_eq!(runs(&hub, id, after), 0);
     println!("after a restart: {after}");
 }
