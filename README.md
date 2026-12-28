@@ -103,6 +103,10 @@ Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).
 Copyright 2026 Babui Marcel Garbarczyk. Kod jest dostępny na licencji [PolyForm Noncommercial 1.0.0](LICENSE.md). Rozstrzyga jej tekst, a w skrócie:
 
 - **Wolno** czytać kod, używać Watry u siebie, zmieniać ją i przekazywać dalej, jeśli cel jest niekomercyjny. Dotyczy to też szkół, organizacji charytatywnych i instytucji publicznych.
-- **Nie wolno** używać jej komercyjnie, sprzedawać ani budować na niej własnego biznesu.
+- **Użycie komercyjne** poza zakresem licencji wymaga odrębnej zgody. Zobacz [zasady licencjonowania komercyjnego](COMMERCIAL.md).
+
+Tekst i ilustracje w README, PLAN i dokumentach Markdown w katalogu docs udostępniamy na [CC BY-NC-SA 4.0](DOCUMENTATION-LICENSE.md). Przykłady kodu, polecenia i fragmenty konfiguracji Watry pozostają na licencji kodu.
+
+Zobacz też [zasady używania nazwy i logo](TRADEMARKS.md) oraz [jak zgłosić zmiany](CONTRIBUTING.md). [Umowa dla współtwórców](CLA.md) pozwala autorowi projektu udzielać również komercyjnych licencji na zgłoszony wkład.
 
 Watra to niezależny projekt. Nie jest powiązana z Apple, Cloudflare ani Espressif, a Apple jej nie certyfikowało. Cudze biblioteki, ich licencje i znaki towarowe opisuje [THIRD_PARTY.md](THIRD_PARTY.md) (po angielsku).
