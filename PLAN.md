@@ -74,7 +74,7 @@ Aktualizuje hub albo telefon z PIN-em, zawsze po kliknięciu, tą samą zaszyfro
 Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmware (`watra-node/src/slots.rs`). Nowa wersja ma jeden start i 10 minut na potwierdzenie. Awaria przed pierwszą linią `main` wymaga kabla, dlatego wydanie podpisujemy dopiero po uruchomieniu na płytce.
 
 - [x] Powrót do starej wersji. Sprawdzony na płytce w trzech przypadkach (awaria, zawieszenie, brak potwierdzenia): `tools/test-rollback.sh`
-- [ ] Ustawienia: odróżnić puste od nieczytelnych. Dziś firmware, który ich nie rozumie, tworzy nową tożsamość, a to zniszczyłoby cofniętą wersję. W trakcie próby niczego nie zapisujemy
+- [x] Ustawienia: nowa tożsamość tylko wtedy, gdy nic nie zapisano, żadnych zapisów w trakcie próby, format rośnie tylko na końcu. Na płytce sprawdzone, że wersja, która nie umie ich odczytać, niczego nie kasuje, a na próbie ustępuje starej
 - [ ] Wydanie: `tools/release.sh`, podpis P-256, numer wydania, odmowa starszych
 - [ ] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Pierwsze słowo obrazu zapisujemy po sprawdzeniu całości, a kasowanie czeka na koniec impulsu
 - [ ] Hub: przycisk, postęp, wynik próby

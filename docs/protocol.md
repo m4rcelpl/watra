@@ -122,6 +122,15 @@ Nowy sterownik, czyli bez huba, PIN-u i telefonów, tworzy otwartą sieć `Watra
 
 Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Od tej chwili do restartu sterownik niczego już nie przyjmuje ani nie zapisuje. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
 
+## Ustawienia a zmiana firmware'u
+
+Po nieudanej aktualizacji wraca starsza wersja i musi zastać swoje ustawienia.
+
+- **Format tylko rośnie na końcu.** Starsza wersja pomija pola, których nie zna, a nowsza przyjmuje dla brakujących wartość domyślną. Pilnuje tego test ze stałymi bajtami.
+- **Wersja na próbie nie zmienia ustawień.** Każda zmiana, także parowanie i reset, kończy się odmową. Telefon może się zalogować PIN-em, ale po restarcie musi zrobić to ponownie.
+- **Nieczytelne ustawienia to nie to samo co brak ustawień.** Nową tożsamość dostaje tylko płytka, na której nic nie zapisano albo został sam przerwany zapis. Wersja na próbie, która nie umie odczytać ustawień, od razu ustępuje starszej. Każda inna niczego nie kasuje, z nikim nie rozmawia i świeci na czerwono. Wtedy trzeba wgrać poprzedni firmware albo skasować wszystko, przytrzymując BOOT przez 10 s.
+- Liczy się tylko najnowsza kopia. Gdy jest nieczytelna, starsza nie wraca, bo mogłaby przywrócić cofnięte prawa.
+
 ## Encje
 
 Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin, przełącznik, przycisk), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.

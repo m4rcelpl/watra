@@ -181,6 +181,8 @@ pub struct Node<P> {
     setup_until: u64,
     leave_at: Option<u64>,
     reboot_at: Option<u64>,
+    /// Nobody has confirmed this firmware yet, so it saves nothing.
+    on_trial: bool,
     /// Everything was reset. Only the last answer may still get out, and nothing is saved again.
     erased: bool,
     /// With power saving on, sleep starts here.
@@ -216,6 +218,7 @@ impl<P: Platform> Node<P> {
             setup_until: 0,
             leave_at: None,
             reboot_at: None,
+            on_trial: false,
             erased: false,
             contacted: false,
             sleep_at: None,
@@ -225,8 +228,10 @@ impl<P: Platform> Node<P> {
     }
 
     /// This firmware is new and nobody has confirmed it yet, see [`slots`]. The restart brings the
-    /// older one back. Until then the device does not sleep, because that ends with a restart too.
+    /// older one back. Until then the device does not sleep, because that ends with a restart too, and
+    /// it changes no settings, because the older one has to find them as they were.
     pub fn on_trial(&mut self) {
+        self.on_trial = true;
         self.reboot_at = Some(self.platform.now_ms() + PROVE_MS);
     }
 
@@ -336,7 +341,7 @@ impl<P: Platform> Node<P> {
     /// looks revoked would come back, or a relay would start the wrong way round. With `wipe` the old
     /// secrets are gone from the flash too.
     fn adopt(&mut self, config: Config, wipe: bool) -> Status {
-        if !self.platform.save(&config, wipe) {
+        if !self.save(&config, wipe) {
             return Status::Failed;
         }
         if config.controls != self.config.controls || config.name != self.config.name {
@@ -346,13 +351,18 @@ impl<P: Platform> Node<P> {
         Status::Ok
     }
 
+    /// The only way into the flash.
+    fn save(&mut self, config: &Config, wipe: bool) -> bool {
+        !self.on_trial && self.platform.save(config, wipe)
+    }
+
     /// Erases every setting and takes a new identity, so old sessions and keys are worthless.
     pub fn reset(&mut self) -> Status {
         if self.erased {
             return Status::Ok;
         }
         let config = Config::new(self.platform.random());
-        if !self.platform.save(&config, true) {
+        if !self.save(&config, true) {
             return Status::Failed;
         }
         self.erased = true;
@@ -609,6 +619,8 @@ impl<P: Platform> Node<P> {
                 self.scan = None;
                 self.platform.wifi_scan();
             }
+            // It could not be kept, and the try alone may cut off whoever is about to confirm.
+            Op::WifiSet | Op::Setup if self.on_trial => return Ok(Status::Failed),
             Op::WifiSet => {
                 let (ssid, password) = (args.str()?, args.str()?);
                 self.try_wifi(ssid, password, phone, None)?;

@@ -722,6 +722,36 @@ fn what_cannot_be_saved_does_not_happen() {
     assert!(r.node.is_paired() && !r.node.erased);
 }
 
+/// The older firmware has to find its settings as they were.
+#[test]
+fn unproven_firmware_changes_no_settings() {
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
+    let before = r.node.config.clone();
+    r.node.platform.saved = None;
+    r.node.on_trial();
+    let changes = [
+        (Op::Pin, texts(&["nowy-pin"])),
+        (Op::Bluetooth, texts(&["garaz-77"])),
+        (Op::Rename, texts(&["Brama"])),
+        (Op::Tunnel, vec![]),
+        (Op::WifiSet, texts(&["nowa", "haslo123"])),
+        (Op::Control, [&[0, PIN_A, 0, 0, 0], &texts(&["Brama"])[..]].concat()),
+        (Op::Reset, vec![]),
+    ];
+    for (i, (op, args)) in changes.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 1 + i as u64, *op, args).unwrap().0, Status::Failed as u8, "{i}");
+    }
+    r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &[9; 32][..]].concat());
+    r.node.receive(Link::Usb, &mut [&[packet::FACTORY_RESET], packet::RESET_MAGIC].concat());
+    assert!(before == r.node.config && r.node.trial.is_none() && !r.node.erased);
+    // Whoever knows the PIN still gets in, perhaps to confirm.
+    let mut other = Phone::new(3);
+    other.login(&mut r, Place::Home, PIN).unwrap();
+    other.connect(&mut r);
+    assert!(r.node.platform.saved.is_none());
+}
+
 #[test]
 fn guessing_the_pin_takes_ages() {
     let (mut r, mut owner) = alone();

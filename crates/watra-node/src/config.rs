@@ -1,4 +1,9 @@
-//! Device settings and how they survive a power cut.
+//! Device settings and how they survive a power cut and a change of the firmware.
+//!
+//! After an update that fails, older firmware reads what newer firmware saved. So a new field goes to
+//! the very end, and everything before it stays as it is, the header too. Old firmware ignores what
+//! it does not know, new firmware takes a missing field for its default. [`VERSION`] only grows for a
+//! change that older firmware must not read.
 
 use alloc::{string::String, vec, vec::Vec};
 use watra_proto::codec::{Reader, Writer};
@@ -153,9 +158,14 @@ impl Config {
     }
 }
 
+/// There are settings, but this firmware cannot read them. Other firmware may, so they have to stay.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// Two flash sectors, 0 and 1.
 pub trait Flash {
-    fn read(&mut self, sector: usize, buf: &mut [u8]);
+    /// Returns false when it did not work.
+    fn read(&mut self, sector: usize, buf: &mut [u8]) -> bool;
     fn erase(&mut self, sector: usize);
     /// `data` starts at the beginning of the sector and its length is a multiple of 4.
     fn write(&mut self, sector: usize, data: &[u8]);
@@ -170,32 +180,38 @@ pub struct Store<F> {
 }
 
 impl<F: Flash> Store<F> {
-    pub fn open(flash: F) -> (Self, Option<Config>) {
+    /// None means that nothing was ever saved here. The newest copy counts even if it is unreadable:
+    /// in an older one, somebody may still have rights that were taken away since.
+    pub fn open(flash: F) -> (Self, Result<Option<Config>, Unreadable>) {
         let mut s = Self { flash, seq: 0, current: 1 };
-        let mut best = None;
+        let mut newest = Ok(None);
         for sector in 0..2 {
-            if let Some((seq, config)) = s.load(sector)
-                && (best.is_none() || seq > s.seq)
-            {
-                (s.seq, s.current) = (seq, sector);
-                best = Some(config);
+            match s.load(sector) {
+                Ok(Some((seq, config))) if newest == Ok(None) || seq > s.seq => {
+                    (s.seq, s.current) = (seq, sector);
+                    newest = config.map(Some).ok_or(Unreadable);
+                }
+                Ok(_) => (),
+                Err(Unreadable) => return (s, Err(Unreadable)),
             }
         }
-        (s, best)
+        (s, newest)
     }
 
-    fn load(&mut self, sector: usize) -> Option<(u32, Config)> {
+    /// The number of the copy in this sector and what it says, if this firmware understands it. None if
+    /// there is no complete one, as after a power cut. No firmware could read that.
+    fn load(&mut self, sector: usize) -> Result<Option<(u32, Option<Config>)>, Unreadable> {
         let mut buf = vec![0; SECTOR];
-        self.flash.read(sector, &mut buf);
-        let mut r = Reader(&buf);
-        if r.array().ok()? != MAGIC {
-            return None;
+        if !self.flash.read(sector, &mut buf) {
+            return Err(Unreadable);
         }
-        let seq = r.u32().ok()?;
-        let len = u16::from_le_bytes(r.array().ok()?) as usize;
-        let sum: [u8; 8] = r.array().ok()?;
-        let body = r.take(len).ok()?;
-        (sum == checksum(seq, body)).then(|| Config::decode(body).ok().map(|c| (seq, c)))?
+        Ok(complete(&buf).ok().map(|(seq, body)| (seq, Config::decode(body).ok())))
+    }
+
+    /// Erases everything. The older copy goes first, so that a power cut does not bring it back.
+    pub fn clear(&mut self) {
+        self.flash.erase(self.current ^ 1);
+        self.flash.erase(self.current);
     }
 
     /// `wipe` also erases the old copy, so that secrets do not stay in flash. Returns false when the
@@ -213,7 +229,7 @@ impl<F: Flash> Store<F> {
         buf[18..18 + body.len()].copy_from_slice(&body);
         self.flash.erase(self.current);
         self.flash.write(self.current, &buf);
-        let saved = self.load(self.current).is_some_and(|(seq, c)| seq == self.seq && c == *config);
+        let saved = matches!(self.load(self.current), Ok(Some((seq, Some(c)))) if seq == self.seq && c == *config);
         if !saved {
             // Perhaps only the reading went wrong. Then the next start would take what we say failed.
             self.flash.erase(self.current);
@@ -223,6 +239,16 @@ impl<F: Flash> Store<F> {
         }
         saved
     }
+}
+
+/// The number and the settings in a sector, if they were written to the end.
+fn complete(sector: &[u8]) -> Result<(u32, &[u8]), Rejected> {
+    let mut r = Reader(sector);
+    let (magic, seq) = (r.array()?, r.u32()?);
+    let len = u16::from_le_bytes(r.array()?);
+    let sum: [u8; 8] = r.array()?;
+    let body = r.take(len.into())?;
+    if magic == MAGIC && sum == checksum(seq, body) { Ok((seq, body)) } else { Err(Rejected) }
 }
 
 fn checksum(seq: u32, body: &[u8]) -> [u8; 8] {
@@ -238,8 +264,9 @@ mod tests {
     #[derive(Clone)]
     pub struct Ram(pub Vec<Vec<u8>>);
     impl Flash for Ram {
-        fn read(&mut self, s: usize, buf: &mut [u8]) {
+        fn read(&mut self, s: usize, buf: &mut [u8]) -> bool {
             buf.copy_from_slice(&self.0[s][..buf.len()]);
+            true
         }
         fn erase(&mut self, s: usize) {
             self.0[s].fill(0xff);
@@ -253,11 +280,8 @@ mod tests {
     /// Writes nothing any more when the second part is true, and reads nothing with the third.
     struct Worn(Ram, bool, bool);
     impl Flash for Worn {
-        fn read(&mut self, s: usize, buf: &mut [u8]) {
-            self.0.read(s, buf);
-            if self.2 {
-                buf.fill(0);
-            }
+        fn read(&mut self, s: usize, buf: &mut [u8]) -> bool {
+            self.0.read(s, buf) && !self.2
         }
         fn erase(&mut self, s: usize) {
             self.0.erase(s);
@@ -298,6 +322,116 @@ mod tests {
         assert!(c.pin == Some([3; 32]) && c.phones.is_empty() && c.bluetooth_phones.is_empty());
     }
 
+    /// If this fails, firmware that is out there cannot read the settings any more. See the top.
+    #[test]
+    fn the_format_only_grows_at_the_end() {
+        let parts: [&[u8]; 19] = [
+            &[1],
+            &[7; 32],
+            &[&[32], &[8; 32][..]].concat(),
+            b"\x05Salon",
+            b"\x01\x04home\x08password",
+            &[1],
+            &[0],
+            b"\x01\x03a.b\x01c\x02\x09\x09",
+            &[2; 16],
+            &[&[32], &[3; 32][..]].concat(),
+            &[&[32], &[4; 32][..]].concat(),
+            &[&[64], &[5; 64][..]].concat(),
+            &[&[32], &[6; 32][..]].concat(),
+            &[201],
+            &[1, 201, 104, 1, 0xf4, 1],
+            b"\x04Gate",
+            &[1],
+            &[10; 32],
+            b"\xc9\x03Ala",
+        ];
+        let c = Config {
+            hub: Some([8; 32]),
+            name: "Salon".into(),
+            wifi: Some(Wifi { ssid: "home".into(), password: "password".into() }),
+            power_save: true,
+            tunnel: Some(Tunnel { domain: "a.b".into(), account: "c".into(), secret: vec![9; 2], id: [2; 16] }),
+            pin: Some([3; 32]),
+            bluetooth: Some([4; 32]),
+            phones: vec![[5; 32]; 2],
+            bluetooth_phones: vec![[6; 32]],
+            last_control: 201,
+            controls: vec![Control { id: 201, pin: 104, inverted: true, pulse_ms: 500, name: "Gate".into() }],
+            shares: vec![Share { key: [10; 32], control: 201, name: "Ala".into() }],
+            ..Config::new([7; 32])
+        };
+        let mut body = parts.concat();
+        assert!(c.encode().unwrap().starts_with(&body));
+        assert!(Config::decode(&body).unwrap() == c);
+        // What newer firmware adds.
+        body.extend([1, 2, 3]);
+        assert!(Config::decode(&body).unwrap() == c);
+    }
+
+    /// A complete copy that only other firmware understands.
+    fn foreign(seq: u32) -> Vec<u8> {
+        let body = [VERSION + 1; 40];
+        let mut sector = [&MAGIC[..], &seq.to_le_bytes(), &[40, 0], &checksum(seq, &body), &body].concat();
+        sector.resize(SECTOR, 0xff);
+        sector
+    }
+
+    #[test]
+    fn tells_unreadable_settings_from_none() {
+        let blank = vec![0xff; SECTOR];
+        let open = |a: &[u8], b: &[u8]| Store::open(Ram(vec![a.to_vec(), b.to_vec()])).1;
+        // A new board, one with the leftovers of another system, and one unplugged during the first save.
+        assert!(open(&blank, &blank) == Ok(None));
+        assert!(open(&[0x5a; SECTOR], &[0; SECTOR]) == Ok(None));
+        let mut torn = foreign(1);
+        torn[30..].fill(0xff);
+        assert!(open(&torn, &blank) == Ok(None));
+
+        assert!(open(&foreign(1), &blank) == Err(Unreadable));
+        assert!(open(&torn, &foreign(1)) == Err(Unreadable));
+        let c = Config::new([7; 32]);
+        let (mut store, _) = Store::open(Ram(vec![blank.clone(); 2]));
+        assert!(store.save(&c, false) && store.save(&c, false));
+        let [_, ours] = &store.flash.0[..] else { panic!() };
+        // Only the newest copy counts, in both sectors.
+        for (seq, expected) in [(1, Ok(Some(c))), (3, Err(Unreadable))] {
+            assert!(open(&foreign(seq), ours) == expected && open(ours, &foreign(seq)) == expected);
+        }
+
+        // Flash that does not answer says nothing about what is in it.
+        assert!(Store::open(Worn(Ram(vec![blank.clone(); 2]), false, true)).1 == Err(Unreadable));
+    }
+
+    #[test]
+    fn clearing_never_brings_the_older_copy_back() {
+        /// Loses power after the first erase.
+        struct Cut(Ram, bool);
+        impl Flash for Cut {
+            fn read(&mut self, s: usize, buf: &mut [u8]) -> bool {
+                self.0.read(s, buf)
+            }
+            fn erase(&mut self, s: usize) {
+                if !core::mem::replace(&mut self.1, true) {
+                    self.0.erase(s);
+                }
+            }
+            fn write(&mut self, _: usize, _: &[u8]) {}
+        }
+        let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));
+        assert!(store.save(&Config::new([7; 32]), false));
+        for newest in 0..2 {
+            let mut sectors = vec![store.flash.0[0].clone(); 2];
+            sectors[newest] = foreign(9);
+            let (mut cut, _) = Store::open(Cut(Ram(sectors.clone()), false));
+            cut.clear();
+            assert!(Store::open(cut.flash.0).1 == Err(Unreadable));
+            let (mut whole, _) = Store::open(Ram(sectors));
+            whole.clear();
+            assert!(Store::open(whole.flash).1 == Ok(None));
+        }
+    }
+
     #[test]
     fn the_longest_settings_fit() {
         let text = |n| "x".repeat(n);
@@ -318,7 +452,7 @@ mod tests {
         };
         let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));
         assert!(store.save(&c, false));
-        assert!(Store::open(store.flash).1.unwrap() == c);
+        assert!(Store::open(store.flash).1 == Ok(Some(c.clone())));
     }
 
     #[test]
@@ -333,13 +467,13 @@ mod tests {
         (store.flash.1, store.flash.2) = (false, true);
         assert!(!store.save(&c, false));
         store.flash.2 = false;
-        assert!(Store::open(store.flash).1.unwrap() == Config::new([7; 32]));
+        assert!(Store::open(store.flash).1 == Ok(Some(Config::new([7; 32]))));
     }
 
     #[test]
     fn survives_power_loss_and_wipes() {
         let (mut store, none) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));
-        assert!(none.is_none());
+        assert!(none == Ok(None));
         let mut c = Config::new([7; 32]);
         store.save(&c, false);
         c.hub = Some([8; 32]);
@@ -351,16 +485,16 @@ mod tests {
         c.bluetooth = Some([4; 32]);
         c.tunnel = Some(Tunnel { domain: "a.b".into(), account: "c".into(), secret: vec![1; 32], id: [2; 16] });
         store.save(&c, false);
-        assert!(Store::open(store.flash.clone()).1.unwrap() == c);
+        assert!(Store::open(store.flash.clone()).1 == Ok(Some(c.clone())));
 
         // Power lost in the middle of the next write: the previous copy is used.
         let mut cut = store.flash.clone();
         cut.erase(store.current ^ 1);
         cut.0[store.current ^ 1][..8].copy_from_slice(b"WTRA\x09\0\0\0");
-        assert!(Store::open(cut).1.unwrap() == c);
+        assert!(Store::open(cut).1 == Ok(Some(c.clone())));
 
         store.save(&Config::new([9; 32]), true);
         assert!(store.flash.0.iter().all(|s| !s.windows(32).any(|w| w == [7; 32])));
-        assert!(Store::open(store.flash).1.unwrap().hub.is_none());
+        assert!(Store::open(store.flash).1 == Ok(Some(Config::new([9; 32]))));
     }
 }
