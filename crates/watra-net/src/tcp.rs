@@ -408,7 +408,7 @@ impl Connection {
         if self.open && !self.outgoing && !self.stream && quiet >= IDLE_MS && self.queued == 0 {
             self.closing = true;
         }
-        if self.stream && self.open && quiet >= ASK_MS && now >= self.ask_at {
+        if self.stream && self.open && !self.closing && quiet >= ASK_MS && now >= self.ask_at {
             self.ask_at = now + ASK_AGAIN_MS;
             // A number from before has to be answered, RFC 9293 3.8.4.
             let window = WINDOW - self.input.len();

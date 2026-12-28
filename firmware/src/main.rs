@@ -180,7 +180,10 @@ fn main() -> ! {
             next_health = now + 100;
             node.platform.board.health = Some(node.health());
             let service = node.apple_service().map(watra_panel::apple::service);
-            node.platform.wifi.offer(service);
+            // After the last owner has left, the answer to them is still on its way.
+            if service.is_some() || node.apple.is_none() {
+                node.platform.wifi.offer(service);
+            }
         }
         let esp = &mut node.platform;
         esp.wifi.host(hosting, &name);

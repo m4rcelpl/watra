@@ -18,7 +18,7 @@ pub fn poll(tcp: &mut Tcp, server: &mut Server, now: u64) {
     for c in tcp.connections().filter(|c| c.is_open() && !c.is_closing()) {
         let id = c.id();
         // Without room for it, the output below is none.
-        if server.is_new(id) {
+        if !server.knows(id) {
             server.open(id, now);
         }
         if c.waiting() < UNREAD {

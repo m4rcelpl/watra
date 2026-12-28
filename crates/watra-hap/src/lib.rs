@@ -45,6 +45,9 @@ const TRIES: u8 = 100;
 const SETUP_MS: u64 = 120_000;
 /// How long somebody may stay connected without saying who they are.
 const STRANGER_MS: u64 = 30_000;
+/// Between two phones that say who they are. The computation holds up everything else for a moment, and
+/// nobody has proven anything before it.
+const VERIFY_MS: u64 = 100;
 /// Bits of a power for one round. One takes about 2 ms on the microcontroller, and the relays must not wait.
 const BITS: usize = 2;
 /// Switch. Only decides which picture the phone shows during the pairing.
@@ -115,11 +118,11 @@ pub struct Server {
     code: String,
     identity: Identity,
     clients: Vec<Client>,
-    /// Number of the newest connection.
-    last: u32,
     /// The connection that pairs, since when, and how far it is.
     setup: Option<(u32, u64, Box<Setup>)>,
     failures: u8,
+    /// When the next phone may say who it is.
+    verify_at: u64,
 }
 
 /// Whether this looks like `123-45-678`, and is none of the codes that Apple forbids.
@@ -151,15 +154,15 @@ impl Server {
             code: code.into(),
             identity: Identity::new(secret),
             clients: Vec::new(),
-            last: 0,
             setup: None,
             failures: 0,
+            verify_at: 0,
         }
     }
 
-    /// Whether nobody is connected.
+    /// Whether no phone that has proven itself still waits for something, not even for the last answer.
     pub fn is_idle(&self) -> bool {
-        self.clients.is_empty()
+        self.clients.iter().all(|c| c.secure.is_none())
     }
 
     /// The name of the device for Apple Home.
@@ -198,12 +201,12 @@ impl Server {
         ]
     }
 
-    /// Whether [`Server::open`] has not seen this connection yet. The numbers only grow.
-    pub fn is_new(&self, id: u32) -> bool {
-        id > self.last
+    /// Whether this connection was opened here, even when it is closed by now.
+    pub fn knows(&self, id: u32) -> bool {
+        self.clients.iter().any(|c| c.id == id)
     }
 
-    /// Forgets the connections that are over.
+    /// Forgets the connections that do not exist any more.
     pub fn retain(&mut self, mut is_there: impl FnMut(u32) -> bool) {
         self.clients.retain(|c| is_there(c.id));
         self.setup.take_if(|s| !is_there(s.0));
@@ -211,13 +214,12 @@ impl Server {
 
     /// A new connection. Returns false when there is no room, and then it has to be closed.
     pub fn open(&mut self, id: u32, now: u64) -> bool {
-        self.last = id;
-        if self.clients.len() == CLIENTS {
+        if self.clients.iter().filter(|c| !c.closed).count() == CLIENTS {
             // Somebody in the network must not lock out the owner with empty connections.
             let pairs = |c: &Client| self.setup.as_ref().is_some_and(|s| s.0 == c.id);
-            let strangers = self.clients.iter().enumerate().filter(|(_, c)| c.secure.is_none() && !pairs(c));
-            let Some((oldest, _)) = strangers.min_by_key(|(_, c)| c.since) else { return false };
-            self.clients.remove(oldest);
+            let strangers = self.clients.iter().filter(|c| !c.closed && c.secure.is_none() && !pairs(c));
+            let Some(oldest) = strangers.min_by_key(|c| c.since).map(|c| c.id) else { return false };
+            self.close(oldest);
         }
         self.clients.push(Client {
             id,
@@ -234,9 +236,12 @@ impl Server {
         true
     }
 
-    /// The other side is gone.
+    /// Nothing more comes from this connection, and nothing more goes there.
     pub fn close(&mut self, id: u32) {
-        self.clients.retain(|c| c.id != id);
+        if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
+            c.closed = true;
+            (c.raw, c.input, c.out) = Default::default();
+        }
         self.setup.take_if(|s| s.0 == id);
     }
 
@@ -259,6 +264,7 @@ impl Server {
     /// Does what is due, and never takes long. Call often.
     pub fn poll(&mut self, now: u64, device: &mut impl Device) {
         self.continue_setup(now);
+        let (before, mut verified) = (self.verify_at, None);
         for at in 0..self.clients.len() {
             let c = &mut self.clients[at];
             let waits = self.setup.as_ref().is_some_and(|s| s.0 == c.id);
@@ -268,6 +274,13 @@ impl Server {
             if !c.closed && self.request(at, now, device).is_err() {
                 self.clients[at].closed = true;
             }
+            if verified.is_none() && self.verify_at != before {
+                verified = Some(at);
+            }
+        }
+        // To the end of the line, so that nobody who asks all the time keeps the others waiting.
+        if let Some(at) = verified {
+            self.clients[at..].rotate_left(1);
         }
         for c in self.clients.iter_mut().filter(|c| c.secure.is_some() && !c.closed && c.events.wanted) {
             let on = device.is_on();
@@ -314,6 +327,14 @@ impl Server {
             *c.readable() = input;
             return Ok(());
         };
+        let begins = |body| Tlv::parse(body).is_ok_and(|t| t.byte(tlv::STATE) == Ok(1));
+        if c.secure.is_none() && r.path == "/pair-verify" && begins(r.body) {
+            if now < self.verify_at {
+                *c.readable() = input;
+                return Ok(());
+            }
+            self.verify_at = now + VERIFY_MS;
+        }
         *c.readable() = input[r.len..].to_vec();
         if c.secure.is_some() {
             let response = self.trusted(at, now, &r, device);

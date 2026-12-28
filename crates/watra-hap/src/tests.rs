@@ -164,6 +164,7 @@ impl World {
     /// Opens a connection and proves who the phone is.
     fn connect(&mut self, id: u32, phone: &Phone) -> Result<Channel, u8> {
         assert!(self.s.open(id, self.now));
+        self.now += VERIFY_MS;
         let secret = [50 + id as u8; 32];
         let ours = public_key(&secret);
         let answer = self.tlv(id, "/pair-verify", &[(tlv::STATE, &[1]), (tlv::PUBLIC_KEY, &ours)]);
@@ -333,6 +334,7 @@ fn only_a_known_phone_with_its_key_gets_in() {
     assert_eq!(w.connect(3, &Phone::new("owner", 41)).map(|_| ()), refused, "the name alone is worth nothing");
     // A key that gives everybody the same secret.
     w.s.open(4, 0);
+    w.now += VERIFY_MS;
     let items = [(tlv::STATE, &[1][..]), (tlv::PUBLIC_KEY, &[0; 32])];
     assert_eq!(w.error(4, "/pair-verify", &items), Error::Authentication as u8);
     // The end without the beginning.
@@ -525,7 +527,7 @@ fn strangers_cannot_keep_everybody_else_out() {
     for id in 10..100 {
         w.now += 1;
         assert!(w.s.open(id, w.now));
-        assert!(w.s.clients.len() <= CLIENTS);
+        assert!(w.s.clients.iter().filter(|c| !c.closed).count() <= CLIENTS);
     }
     assert!(w.switch(1, &mut c, "true").starts_with("HTTP/1.1 204"), "a phone stays");
     w.now += STRANGER_MS;
@@ -535,6 +537,25 @@ fn strangers_cannot_keep_everybody_else_out() {
     w.s.close(99);
     w.s.open(100, w.now);
     assert_eq!(w.plain(100, &[b'x'; MAX_REQUEST]), None);
+}
+
+/// The computation for it holds up the relays, and nobody has proven anything before it.
+#[test]
+fn phones_say_who_they_are_one_after_another() {
+    let (mut w, _) = paired();
+    let hello = post("/pair-verify", &tlv::encode(&[(tlv::STATE, &[1]), (tlv::PUBLIC_KEY, &[9; 32])]));
+    // The number of a connection says nothing about when it opens.
+    for id in [4, 3, 2] {
+        assert!(!w.s.knows(id) && w.s.open(id, w.now));
+        w.s.receive(id, &[&hello[..], &hello].concat());
+    }
+    let mut order = Vec::new();
+    for _ in 0..VERIFY_MS * 7 {
+        w.now += 1;
+        w.s.poll(w.now, &mut w.lamp);
+        order.extend((2..=4).filter(|id| !w.s.output(*id).unwrap().is_empty()));
+    }
+    assert_eq!(order, [4, 3, 2, 4, 3, 2]);
 }
 
 #[test]

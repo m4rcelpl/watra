@@ -75,7 +75,8 @@ impl<P: Platform> Node<P> {
 
     /// The name and the text for the announcement in the network, while there is something to announce.
     pub fn apple_service(&self) -> Option<(String, Vec<String>)> {
-        self.apple.as_ref().map(|server| (self.name(), server.text(self)))
+        let server = self.apple.as_ref().filter(|_| self.config.apple.is_some())?;
+        Some((self.name(), server.text(self)))
     }
 
     pub(crate) fn poll_apple(&mut self, now: u64) {
@@ -84,7 +85,7 @@ impl<P: Platform> Node<P> {
             return;
         };
         server.poll(now, self);
-        // The last owner may have left. That turns it off, but only after the answer.
+        // The last owner may have left. That turns it off, but only once the answer has arrived.
         if self.config.apple.is_some() || !server.is_idle() {
             self.apple = Some(server);
         }

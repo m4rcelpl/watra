@@ -508,17 +508,20 @@ function applePart(device, own, controls) {
     b.addEventListener("click", () => act(b, async () => {
       // Another part of this page, or a phone that has just paired, may have changed it.
       const now = await ask();
-      if (now.control !== known.control || now.code !== known.code) return show(now);
+      if (!same(now, known)) return show(now);
       if (!question || (await confirm(...question, text))) await show(await post(`${path}/apple-set`, { control }));
     }));
     return b;
   };
-  const watch = () => setTimeout(async () => {
-    if (!root.isConnected || !known.code) return;
-    // While a button waits, or without an answer, it stays as it is.
-    const now = !root.querySelector("button:disabled") && (await ask().catch(() => null));
-    if (now) show(now);
-    else watch();
+  const same = (a, b) => a.control === b.control && a.code === b.code;
+  const watch = (a) => setTimeout(async () => {
+    if (!root.isConnected || known !== a) return;
+    // Without an answer it stays as it is.
+    const now = await ask().catch(() => a);
+    // A button may have changed it meanwhile, or is about to.
+    if (known !== a) return;
+    if (same(now, a) || root.querySelector("button:disabled")) watch(a);
+    else show(now);
   }, 4000);
   async function show(a) {
     known = a;
@@ -544,7 +547,7 @@ function applePart(device, own, controls) {
         // The code to type is still there.
       }
       // Until the phone is in.
-      watch();
+      watch(a);
     } else {
       parts.push(h("p", {}, "Ten przycisk jest w Apple Home. Domowników dodajesz i usuwasz w aplikacji Dom."),
         h("div.row", {}, button("button.danger", "Usuń z Apple Home", [`Usunąć „${own.name}” z Apple Home?`, "Przestanie tam działać od razu, u wszystkich. W aplikacji Dom usuń też akcesorium."], 0)));
