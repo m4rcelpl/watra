@@ -395,9 +395,11 @@ impl Server {
             3 | 5 => {
                 let ours = self.setup.as_mut().filter(|s| s.0 == id);
                 let refused = Some(failure(state + 1, Error::Authentication));
-                let Some((_, _, setup)) = ours else { return refused };
+                let Some((_, since, setup)) = ours else { return refused };
                 if state == 3 {
                     if setup.proof(request).is_ok() {
+                        // Whoever took long to type the code still gets the answer.
+                        *since = now;
                         return None;
                     }
                     self.setup = None;

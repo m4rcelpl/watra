@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 use watra_hap::{PORT, SERVICE, Server};
 use watra_net::{Service, tcp::Tcp};
 
-/// Whoever does not read the answers gets no more of them.
+/// Whoever does not read the answers is not heard any more, and later thrown out.
 const UNREAD: usize = 4096;
 
 /// What the device tells the network, from its name there and the text.
@@ -26,7 +26,7 @@ pub fn poll(tcp: &mut Tcp, server: &mut Server, now: u64) {
             c.consume(c.input().len());
         }
         match server.output(id) {
-            Some(out) if !c.peer_done() => c.send(out),
+            Some(out) if !c.peer_done() && c.waiting() < 2 * UNREAD => c.send(out),
             _ => {
                 server.close(id);
                 c.close();

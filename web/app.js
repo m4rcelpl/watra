@@ -501,29 +501,36 @@ function managePart(device, entity) {
 function applePart(device, own, controls) {
   const path = `/api/devices/${device.id}`;
   const root = h("div.lines", { hidden: true });
-  const set = (button, control) => act(button, async () => show(await post(`${path}/apple-set`, { control })));
+  const ask = () => post(`${path}/apple`);
+  let known;
   const button = (kind, text, question, control) => {
     const b = h(kind, { type: "button" }, text);
-    b.addEventListener("click", async () => {
-      if (!question || (await confirm(...question, text))) set(b, control);
-    });
+    b.addEventListener("click", () => act(b, async () => {
+      // Another part of this page, or a phone that has just paired, may have changed it.
+      const now = await ask();
+      if (now.control !== known.control || now.code !== known.code) return show(now);
+      if (!question || (await confirm(...question, text))) await show(await post(`${path}/apple-set`, { control }));
+    }));
     return b;
   };
-  async function load() {
-    // Older firmware does not know it, and then there is nothing to see.
-    show(await post(`${path}/apple`).catch(() => null));
-  }
+  const watch = () => setTimeout(async () => {
+    if (!root.isConnected || !known.code) return;
+    // While a button waits, or without an answer, it stays as it is.
+    const now = !root.querySelector("button:disabled") && (await ask().catch(() => null));
+    if (now) show(now);
+    else watch();
+  }, 4000);
   async function show(a) {
-    root.hidden = !a;
-    if (!a) return;
+    known = a;
+    root.hidden = false;
     const parts = [h("h3", {}, "Apple Home")];
     const again = "W aplikacji Dom usuń najpierw stare akcesorium, jeśli jeszcze tam jest.";
     if (a.control !== own.id) {
-      const other = controls.find((c) => c.id === a.control);
+      const other = a.control && (controls.find((c) => c.id === a.control)?.name ?? "inny przycisk");
       parts.push(h("p.muted.small", {}, "Przycisk pojawi się w aplikacji Dom na iPhonie i zadziała przez Siri. Kto jest w Twoim domu w Apple Home, użyje go bez PIN-u."),
-        ...(other ? [h("p.note", {}, `W Apple Home jest teraz „${other.name}”. Sterownik może tam pokazać jeden przycisk naraz.`)] : []),
+        ...(other ? [h("p.note", {}, `W Apple Home jest teraz „${other}”. Sterownik może tam pokazać jeden przycisk naraz.`)] : []),
         h("div.row", {}, button("button", other ? "Pokaż ten zamiast tamtego" : "Dodaj do Apple Home",
-          other && [`Zamienić „${other.name}” na „${own.name}”?`, `„${other.name}” przestanie działać w Apple Home. ${again}`], own.id)));
+          other && [`Zamienić „${other}” na „${own.name}”?`, `„${other}” przestanie działać w Apple Home. ${again}`], own.id)));
     } else if (a.code) {
       const code = h("div.code");
       parts.push(h("p", {}, "Na iPhonie w tej samej sieci Wi-Fi otwórz ", h("b", {}, "Dom → + → Dodaj akcesorium"), " i zeskanuj kod. Możesz też wybrać ", h("b", {}, "Więcej opcji"), ", a potem ", h("b", {}, own.name), " i wpisać:"),
@@ -537,14 +544,15 @@ function applePart(device, own, controls) {
         // The code to type is still there.
       }
       // Until the phone is in.
-      setTimeout(() => root.isConnected && !root.querySelector("button:disabled") && load(), 4000);
+      watch();
     } else {
       parts.push(h("p", {}, "Ten przycisk jest w Apple Home. Domowników dodajesz i usuwasz w aplikacji Dom."),
         h("div.row", {}, button("button.danger", "Usuń z Apple Home", [`Usunąć „${own.name}” z Apple Home?`, "Przestanie tam działać od razu, u wszystkich. W aplikacji Dom usuń też akcesorium."], 0)));
     }
     root.replaceChildren(...parts);
   }
-  load();
+  // Older firmware does not know it, and then there is nothing to see.
+  ask().then(show, () => {});
   return root;
 }
 
