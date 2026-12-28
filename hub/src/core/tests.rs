@@ -346,3 +346,20 @@ fn hands_the_token_of_a_tunnel_over() {
     r.hub.tunnel(&r.id(), "", "").unwrap();
     assert!(r.node.lock().unwrap().platform.tunnel.0.is_none());
 }
+
+#[test]
+fn hands_the_key_of_home_assistant_over() {
+    let r = Rig::new("ha");
+    r.pair();
+    let (id, key) = (r.id(), base64(&[0xfb; 32]));
+    assert_eq!(r.hub.home_assistant(&id, None), Ok(false));
+    for bad in ["nonsense!", "AAAA", &base64(&[1; 33])] {
+        assert_eq!(r.hub.home_assistant(&id, Some(bad)), Err("bad_request".into()));
+    }
+    assert_eq!(r.hub.home_assistant(&id, None), Ok(false));
+    assert_eq!(r.hub.home_assistant(&id, Some(&key)), Ok(true));
+    assert_eq!(r.hub.home_assistant(&id, None), Ok(true));
+    assert!(!r.state().to_string().contains(key.trim_end_matches('=')), "the hub shows no secrets");
+    assert_eq!(r.hub.home_assistant(&id, Some("")), Ok(false));
+    assert_eq!(r.hub.home_assistant(&id, None), Ok(false));
+}

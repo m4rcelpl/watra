@@ -365,6 +365,11 @@ impl Server {
                 self.hub.tunnel(id, domain.ok_or_else(bad)?, token.ok_or_else(bad)?)?;
                 return Ok(done);
             }
+            "ha" => return Ok(map! { "on": self.hub.home_assistant(id, None)? }),
+            "ha-set" => {
+                let key = body.get("key").str().ok_or_else(bad)?;
+                return Ok(map! { "on": self.hub.home_assistant(id, Some(key))? });
+            }
             "forget" => return Ok(map! { "ok": true, "erased": self.hub.forget(id)? }),
             _ => return Err("not_found".into()),
         };

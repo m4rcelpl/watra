@@ -294,9 +294,12 @@ const ARGS = {
   control: (b) => join([b.id, b.pin, b.inverted ? 1 : 0, b.pulse & 255, b.pulse >> 8], fields(b.name)),
   "control-remove": (b) => [b.id],
   unshare: (b) => unhex(b.id),
+  "ha-set": (b) => (b.key ? join([1], unbase64(b.key)) : [0]),
 };
 /** Those that have another name here than in the protocol. */
-const SAME = { "control-remove": "control", unshare: "share" };
+const SAME = { "control-remove": "control", unshare: "share", "ha-set": "ha" };
+/** Those that only ask, so they can be repeated and change nothing. */
+const READS = ["controls", "ha"];
 
 function readControls(r) {
   const controls = Array.from({ length: r.u8() }, () => (
@@ -339,12 +342,13 @@ export async function request(path, body) {
       if (what === "share") return await share(body);
       const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
       if (what === "controls") return readControls(answer);
+      if (what === "ha" || what === "ha-set") return { on: answer.u8() !== 0 };
     } catch (e) {
-      throw e.sent && what !== "controls" ? fail("unsure") : e;
+      throw e.sent && !READS.includes(what) ? fail("unsure") : e;
     }
     rounds = 0;
   });
-  if (what !== "controls") again();
+  if (!READS.includes(what)) again();
   return result;
 }
 

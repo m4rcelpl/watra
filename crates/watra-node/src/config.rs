@@ -53,6 +53,8 @@ pub struct Config {
     /// Number of the control that was added last.
     pub last_control: u8,
     pub shares: Vec<Share>,
+    /// Shared with Home Assistant, which speaks to us like to an ESPHome device. Without it that is off.
+    pub ha: Option<Key>,
 }
 
 /// As many as fit into one field of the settings.
@@ -75,6 +77,7 @@ impl Config {
             controls: Vec::new(),
             last_control: 0,
             shares: Vec::new(),
+            ha: None,
         }
     }
 
@@ -102,6 +105,7 @@ impl Config {
         self.controls.iter().for_each(|c| c.write(&mut w));
         w.u8(self.shares.len() as u8);
         self.shares.iter().for_each(|s| s.write(&mut w));
+        w.bytes(self.ha.as_ref().map_or(&[], |k| &k[..]));
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -135,6 +139,11 @@ impl Config {
         let last_control = r.u8().unwrap_or(0);
         let controls = (0..r.u8().unwrap_or(0)).map(|_| Control::read(&mut r)).collect::<Result<_, _>>()?;
         let shares = (0..r.u8().unwrap_or(0)).map(|_| Share::read(&mut r)).collect::<Result<_, _>>()?;
+        // And those from before Home Assistant here.
+        let ha = match r.bytes() {
+            Err(_) | Ok([]) => None,
+            Ok(k) => Some(k.try_into().map_err(|_| Rejected)?),
+        };
         Ok(Self {
             secret,
             hub,
@@ -149,6 +158,7 @@ impl Config {
             controls,
             last_control,
             shares,
+            ha,
         })
     }
 }
@@ -274,6 +284,7 @@ mod tests {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
         for _ in [
+            "ha",
             "shares",
             "controls",
             "last_control",
@@ -299,6 +310,20 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_key_of_home_assistant_is_refused() {
+        let good = Config { ha: Some([9; 32]), ..Config::new([7; 32]) }.encode().unwrap();
+        assert!(Config::decode(&good).unwrap().ha == Some([9; 32]));
+        // Of a wrong length: not the same as a device without one.
+        for len in [31, 33] {
+            let mut body = good.clone();
+            let at = body.len() - 33;
+            body[at] = len;
+            body.resize(at + 1 + len as usize, 9);
+            assert!(Config::decode(&body).is_err());
+        }
+    }
+
+    #[test]
     fn the_longest_settings_fit() {
         let text = |n| "x".repeat(n);
         let c = Config {
@@ -314,6 +339,7 @@ mod tests {
                 .map(|id| Control { id, pin: id, inverted: true, pulse_ms: 500, name: text(crate::NAME) })
                 .collect(),
             shares: (0..SHARES as u8).map(|n| Share { key: [n; 32], control: 0, name: text(crate::NAME) }).collect(),
+            ha: Some([9; 32]),
             ..Config::new([7; 32])
         };
         let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));

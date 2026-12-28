@@ -90,6 +90,43 @@ impl Symmetric {
     }
 }
 
+/// ESPHome uses Noise_NNpsk0_25519_ChaChaPoly_SHA256 with empty payloads.
+/// Both ephemeral keys also enter MixKey in every Noise PSK pattern.
+fn psk_start(psk: &Key, initiator: &Key) -> Symmetric {
+    use crate::crypto::hmac;
+    let h = sha256(&[b"Noise_NNpsk0_25519_ChaChaPoly_SHA256"]);
+    let mut s = Symmetric { ck: h, h, k: [0; 32], n: 0 };
+    s.mix_hash(b"NoiseAPIInit\0\0");
+    // MixKeyAndHash takes three HKDF outputs instead of two.
+    let temp = hmac(&s.ck, &[psk]);
+    s.ck = hmac(&temp, &[&[1]]);
+    let hash = hmac(&temp, &[&s.ck, &[2]]);
+    s.mix_hash(&hash);
+    s.k = hmac(&temp, &[&hash, &[3]]);
+    s.mix_hash(initiator);
+    s.mix_key(initiator);
+    s
+}
+
+/// The caller must supply a fresh random secret even for a repeated first message.
+pub fn esphome_answer(
+    psk: &Key,
+    ephemeral: Key,
+    first: &mut [u8; OVERHEAD],
+) -> Result<(Keys, [u8; OVERHEAD]), Rejected> {
+    let (remote, tag) = first.split_first_chunk_mut::<32>().ok_or(Rejected)?;
+    let mut s = psk_start(psk, remote);
+    s.read(tag)?;
+    let e = Keypair::from_secret(ephemeral);
+    s.mix_hash(&e.public);
+    s.mix_key(&e.public);
+    s.mix_key(&dh(&ephemeral, remote)?);
+    let mut answer = [0; OVERHEAD];
+    s.write(&e.public, &[], &mut answer);
+    let (recv, send) = s.split();
+    Ok((Keys { send, recv, hash: s.h }, answer))
+}
+
 /// The hub's side, waiting for the answer to its first message.
 pub struct Initiator {
     sym: Symmetric,
@@ -228,6 +265,51 @@ mod tests {
             buf.extend(tag);
             assert_eq!(buf, hex(sealed));
         }
+    }
+
+    /// Made with Python's `noiseprotocol` 0.3.1, the library ESPHome's own client uses, so a mistake
+    /// shared by both of our sides cannot hide here. The two zero bytes are the length of the empty hello.
+    #[test]
+    fn esphome_vector() {
+        let psk = key("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        let ephemeral = key("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b");
+        let mut first: [u8; OVERHEAD] =
+            hex("ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c7944d00c03baeaaafe2457b12e29cb504957")
+                .try_into()
+                .unwrap();
+        let (keys, answer) = esphome_answer(&psk, ephemeral, &mut first).unwrap();
+        assert_eq!(
+            answer[..],
+            hex("95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f14480884398e1c3da85bd4a0a26c1c8a509f354a8")
+        );
+        assert_eq!(keys.hash, key("d391a76e7a35b1daa3157463d5353891a7e6bb17b13c631596971821ac552173"));
+        for (k, plain, sealed) in [
+            (&keys.recv, b"client", "31ef41ed17f72445fa0f86ce3e360b468379bdcd088d"),
+            (&keys.send, b"device", "b235a2441b43c8b18be554d9143381afca528b6d4be1"),
+        ] {
+            let mut buf = plain.to_vec();
+            let tag = seal(k, 0, &[], &mut buf);
+            buf.extend(tag);
+            assert_eq!(buf, hex(sealed));
+        }
+    }
+
+    #[test]
+    fn esphome_requires_psk_and_fresh_exchange() {
+        let client = Keypair::from_secret([3; 32]);
+        let mut s = psk_start(&[8; 32], &client.public);
+        let mut first = [0; OVERHEAD];
+        s.write(&client.public, &[], &mut first);
+        assert!(esphome_answer(&[9; 32], [4; 32], &mut first.clone()).is_err());
+        let (keys, mut answer) = esphome_answer(&[8; 32], [4; 32], &mut first.clone()).unwrap();
+        let (other, _) = esphome_answer(&[8; 32], [5; 32], &mut first).unwrap();
+        assert_ne!(keys.recv, other.recv);
+        let (remote, tag) = answer.split_first_chunk_mut::<32>().unwrap();
+        s.mix_hash(remote);
+        s.mix_key(remote);
+        s.mix_key(&dh(&client.secret, remote).unwrap());
+        s.read(tag).unwrap();
+        assert_eq!(s.split(), (keys.recv, keys.send));
     }
 
     #[test]

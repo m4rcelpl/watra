@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod board;
 mod flash;
+mod ha;
 mod log;
 mod platform;
 mod radio;
@@ -139,6 +140,7 @@ fn main() -> ! {
     let thread = esp_rtos::CurrentThreadHandle::get();
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
     let mut next_health = 0;
+    let mut ha = ha::HomeAssistant::default();
     loop {
         node.platform.log.rtc.rwdt.feed();
         let now = platform::now_ms();
@@ -208,6 +210,7 @@ fn main() -> ! {
             node.platform.wifi.answer_tunnel(stream, answer);
         }
         node.poll();
+        ha.poll(&mut node, now);
 
         thread.delay(Duration::from_millis(1));
     }

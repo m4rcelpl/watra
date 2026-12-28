@@ -1,8 +1,8 @@
 //! The smallest IPv4 host that Watra needs.
 //!
 //! It answers ARP and ping, gets an address with DHCP or makes a network of its own, and exchanges UDP datagrams on one
-//! port. Optionally it accepts TCP connections on one more port and answers to a name in
-//! `.local`. Answers go back to the address (MAC, IP and port) that the question came from. For
+//! port. Optionally it accepts TCP connections on one more port, and on another one from Home
+//! Assistant, and answers to a name in `.local`. Answers go back to the address (MAC, IP and port) that the question came from. For
 //! the only connection that it opens itself it looks for the addresses anew every time, so there
 //! is no ARP cache to poison and no routing table. No IP fragments, no IPv6.
 #![no_std]
@@ -31,6 +31,8 @@ pub type Ip = [u8; 4];
 /// The Wi-Fi driver takes no longer frame, with the Ethernet header, and panics on one. That
 /// is less than the usual 1514 bytes.
 pub const MAX_FRAME: usize = 1492;
+/// Where Home Assistant expects the native API of ESPHome.
+pub const HA_PORT: u16 = 6053;
 /// Ethernet, IPv4 and UDP headers.
 pub const HEADERS: usize = 14 + 20 + 8;
 pub const MAX_DATAGRAM: usize = MAX_FRAME - HEADERS;
@@ -49,9 +51,14 @@ pub struct Stack {
     dhcp: dhcp::Client,
     /// Set while the device makes the network itself.
     host: Option<host::Host>,
-    /// While this is off, TCP and the name do not exist for the network.
+    /// While this is off, `tcp` does not exist for the network.
     serving: bool,
     pub tcp: Tcp,
+    /// While this is off, `ha` does not exist for the network.
+    ha_on: bool,
+    /// Streams of Home Assistant, see [`Stack::set_ha`]. The numbers of its connections have
+    /// nothing to do with those in `tcp`.
+    pub ha: Tcp,
     pub dial: dial::Dial,
     /// Without `.local`.
     pub name: String,
@@ -79,6 +86,8 @@ impl Stack {
             host: None,
             serving: false,
             tcp: Tcp::new(tcp_port),
+            ha_on: false,
+            ha: Tcp::streams(HA_PORT),
             dial: Default::default(),
             name: String::new(),
             next_announcement: 0,
@@ -93,10 +102,35 @@ impl Stack {
         }
     }
 
+    /// Accepts Home Assistant on [`HA_PORT`] and announces it, only in the network that gave us an
+    /// address: not from behind a router, and not in the network that this device makes itself.
+    pub fn set_ha(&mut self, on: bool) {
+        if self.ha_on != on {
+            self.ha_on = on;
+            self.next_announcement = 0;
+            self.ha.abort();
+        }
+    }
+
+    /// Whether Home Assistant at this address may see us.
+    fn ha_for(&self, ip: Ip) -> bool {
+        self.ha_on && self.host.is_none() && self.dhcp.lease().is_some_and(|l| l.is_near(ip))
+    }
+
+    /// Conversations from another address of ours cannot go on.
+    fn forget_if_moved(&mut self, before: Option<Ip>) {
+        if before != self.ip() {
+            self.tcp.clear();
+            self.ha.clear();
+            self.next_announcement = 0;
+        }
+    }
+
     /// Call when the Wi-Fi link comes up. `seed` makes the DHCP transaction hard to guess.
     pub fn link_up(&mut self, now_ms: u64, seed: u32) {
         self.dhcp.start(now_ms, seed);
         self.tcp.start(seed.rotate_left(16));
+        self.ha.start(seed.rotate_left(8));
         self.next_announcement = 0;
     }
 
@@ -104,6 +138,7 @@ impl Stack {
     pub fn host_up(&mut self, seed: u32) {
         self.host = Some(Default::default());
         self.tcp.start(seed);
+        self.ha.clear();
         self.next_announcement = 0;
     }
 
@@ -111,6 +146,7 @@ impl Stack {
         self.host = None;
         self.dhcp.stop();
         self.tcp.clear();
+        self.ha.clear();
     }
 
     pub fn ip(&self) -> Option<Ip> {
@@ -121,20 +157,20 @@ impl Stack {
     pub fn poll(&mut self, now_ms: u64, tx: &mut impl Transmit) {
         let before = self.ip();
         self.dhcp.poll(now_ms, tx);
-        if before != self.ip() {
-            self.tcp.clear();
-        }
+        self.forget_if_moved(before);
         if let Some(lease) = self.dhcp.lease() {
             self.dial.poll(now_ms, self.mac, &lease, &mut self.tcp, tx);
         }
         self.tcp.poll(now_ms, tx);
+        self.ha.poll(now_ms, tx);
         if let Some(ip) = self.ip()
-            && self.serving
+            && (self.serving || self.ha_for(ip))
             && !self.name.is_empty()
             && now_ms >= self.next_announcement
         {
             self.next_announcement = now_ms + mdns::ANNOUNCE_MS;
-            wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, &mdns::records(&self.name, ip, None), tx);
+            let ha = self.ha_for(ip).then_some(self.mac);
+            wire::udp(self.mac, ip, mdns::PORT, mdns::GROUP, &mdns::records(&self.name, ip, ha, None), tx);
         }
     }
 
@@ -148,7 +184,7 @@ impl Stack {
         let (head, body) = frame.split_at_checked(14)?;
         let src: Mac = head[6..12].try_into().ok()?;
         let to_us = head[..6] == self.mac;
-        let to_group = self.serving && head[..6] == mdns::MAC;
+        let to_group = (self.serving || self.ha_on) && head[..6] == mdns::MAC;
         if !(to_us || to_group || head[..6] == [0xff; 6]) || src == self.mac {
             return None;
         }
@@ -203,11 +239,17 @@ impl Stack {
                 self.ping(src_mac, src, dst, body, tx);
                 None
             }
-            TCP if to_us && self.serving && Some(dst) == self.ip() => {
+            TCP if to_us && Some(dst) == self.ip() => {
+                let ha = be16(body, 2)? == HA_PORT && self.ha_on;
+                // From outside of the network there is no answer at all.
+                if !(if ha { self.ha_for(src) } else { self.serving }) {
+                    return None;
+                }
                 if checksum(pseudo_sum(src, dst, TCP, body.len()), body) == 0 {
                     let peer = Endpoint { mac: src_mac, ip: src, port: be16(body, 0)? };
                     let path = tcp::Path { mac: self.mac, ip: dst, port: be16(body, 2)?, peer };
-                    self.tcp.receive(now_ms, path, body, tx);
+                    let tcp = if ha { &mut self.ha } else { &mut self.tcp };
+                    tcp.receive(now_ms, path, body, tx);
                 }
                 None
             }
@@ -222,7 +264,9 @@ impl Stack {
                 }
                 let (sport, dport, data) = (be16(udp, 0)?, be16(udp, 2)?, &udp[8..]);
                 if (sport, dport) == (67, 68) {
+                    let before = self.ip();
                     self.dhcp.receive(now_ms, data, tx);
+                    self.forget_if_moved(before);
                     return None;
                 }
                 if let Some(host) = &mut self.host {
@@ -241,8 +285,9 @@ impl Stack {
                     return None;
                 }
                 let from = Endpoint { mac: src_mac, ip: src, port: sport };
-                if dport == mdns::PORT && self.serving {
-                    let (to, answer) = mdns::answer(data, from, &self.name, self.ip()?)?;
+                let ha = self.ha_for(src).then_some(self.mac);
+                if dport == mdns::PORT && (self.serving || ha.is_some()) {
+                    let (to, answer) = mdns::answer(data, from, &self.name, self.ip()?, ha)?;
                     wire::udp(self.mac, self.ip()?, mdns::PORT, to, &answer, tx);
                     return None;
                 }

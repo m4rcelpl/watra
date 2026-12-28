@@ -489,6 +489,24 @@ function managePart(device, entity) {
  *  the link. Over Bluetooth the page itself comes from the phone. */
 const fromInternet = () => !connection.hub && !connection.overBluetooth() && location.protocol === "https:";
 
+/** Copies what is in a read-only input. */
+function copyButton(input, label) {
+  const copy = h("button", { type: "button" }, label);
+  copy.addEventListener("click", () => act(copy, async () => {
+    try {
+      // Only a page with HTTPS has it.
+      await navigator.clipboard.writeText(input.value);
+    } catch {
+      input.select();
+      // Safari on a phone selects nothing without it.
+      input.setSelectionRange(0, input.value.length);
+      if (!document.execCommand("copy")) throw new Error("Zaznacz tekst i skopiuj go ręcznie.");
+    }
+    copy.textContent = "Skopiowano";
+  }));
+  return copy;
+}
+
 /** Shows a new link. Nobody can show it again: the device knows only half of its key. */
 async function showLink(id, control, who, key) {
   const d = latest.devices.find((x) => x.id === id);
@@ -496,19 +514,7 @@ async function showLink(id, control, who, key) {
   const secret = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
   const url = `${fromInternet() ? location.origin : `http://watra-${id}.local`}/przycisk#${secret}`;
   const text = h("input", { readOnly: true, value: url, ariaLabel: "Link" });
-  const copy = h("button", { type: "button" }, "Kopiuj link");
-  copy.addEventListener("click", () => act(copy, async () => {
-    try {
-      // Only a page with HTTPS has it.
-      await navigator.clipboard.writeText(url);
-    } catch {
-      text.select();
-      // Safari on a phone selects nothing without it.
-      text.setSelectionRange(0, url.length);
-      if (!document.execCommand("copy")) throw new Error("Zaznacz link i skopiuj go ręcznie.");
-    }
-    copy.textContent = "Skopiowano";
-  }));
+  const copy = copyButton(text, "Kopiuj link");
   const send = h("button.primary", { type: "button", hidden: !navigator.share }, "Wyślij…");
   send.addEventListener("click", () => navigator.share({ title: control.name, url }).catch(() => {}));
   const close = h("button", { type: "button" }, "Gotowe");
@@ -877,6 +883,83 @@ function tunnelCard(device) {
   return { root: part.root, update: draw };
 }
 
+/** Home Assistant, which sees the device as one with ESPHome. The key is made here and shown once:
+ *  the device never gives it back. */
+function homeAssistantCard(device) {
+  const path = `/api/devices/${device.id}`;
+  const note = h("p", { role: "status" });
+  const make = h("button.primary", { type: "button", hidden: true });
+  const off = h("button.danger", { type: "button", hidden: true }, "Wyłącz");
+  const retry = h("button", { type: "button", hidden: true }, "Spróbuj ponownie");
+  const part = setting("ha", "Home Assistant", note, h("div.row", {}, make, off, retry),
+    h("p.muted.small", {}, "Zmiana PIN-u nie zmienia tego klucza. Kto go ma, steruje urządzeniem z sieci domowej."));
+  let on = null;
+  let asking = false;
+  function draw(now) {
+    on = now;
+    part.status(on ? "good" : "off", on ? "włączony" : "wyłączony");
+    put(note, on ? "Dostęp jest włączony. Klucza nie da się już odczytać. Jeśli go nie masz, utwórz nowy."
+      : "Home Assistant może sterować tym urządzeniem przez integrację ESPHome, w sieci domowej. Potrzebuje do tego klucza.");
+    put(make, on ? "Utwórz nowy klucz" : "Włącz i utwórz klucz");
+    [make.hidden, off.hidden, retry.hidden] = [false, !on, true];
+  }
+  async function load() {
+    if (asking) return;
+    asking = true;
+    put(note, "Sprawdzam…");
+    try {
+      draw((await post(`${path}/ha`)).on);
+    } catch (e) {
+      put(note, e.message);
+      retry.hidden = false;
+    } finally {
+      asking = false;
+    }
+  }
+  /** After an error nobody knows which key the device has, so ask at least whether there is one. */
+  const change = (button, key) => act(button, async () => {
+    try {
+      draw((await post(`${path}/ha-set`, { key })).on);
+    } catch (e) {
+      load();
+      throw e;
+    }
+    if (key) showHomeAssistantKey(device.id, key);
+  });
+  make.addEventListener("click", async () => {
+    if (on && !(await confirm("Utworzyć nowy klucz?", "Home Assistant straci dostęp, dopóki nie wpiszesz w nim nowego klucza.", "Utwórz"))) return;
+    change(make, btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))));
+  });
+  off.addEventListener("click", async () => {
+    if (await confirm("Wyłączyć dostęp dla Home Assistanta?", "Sterownik zapomni klucz. Przy ponownym włączeniu dostaniesz nowy.", "Wyłącz")) change(off, "");
+  });
+  retry.addEventListener("click", load);
+  const ask = () => part.root.open && on === null && load();
+  part.root.addEventListener("toggle", ask);
+  return {
+    root: part.root,
+    update(d) {
+      for (const b of [make, off, retry]) enable(b, d.online);
+    },
+  };
+}
+
+function showHomeAssistantKey(id, key) {
+  const d = latest.devices.find((x) => x.id === id);
+  const text = h("input", { readOnly: true, value: key, ariaLabel: "Klucz szyfrowania" });
+  const close = h("button.primary", { type: "button" }, "Gotowe");
+  const address = d?.net?.state === 2 ? d.net.ip : `watra-${id}.local`;
+  const dialog = h("dialog.share", { ariaLabel: "Klucz dla Home Assistanta" },
+    h("h2", {}, "Klucz dla Home Assistanta"),
+    h("p", {}, "Zobaczysz go tylko teraz. W Home Assistancie dodaj integrację ESPHome, podaj adres ", h("code", {}, address), " i wklej ten klucz szyfrowania."),
+    text, h("div.row", {}, copyButton(text, "Kopiuj klucz"), close),
+    h("p.muted.small", {}, "Nikomu go nie wysyłaj. Dostęp wyłączysz w Ustawieniach w każdej chwili."));
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 /** Finds the board among others, and explains its light. */
 function lightPart(device) {
   const show = h("button", { type: "button" }, "Zaświeć diodę");
@@ -1006,7 +1089,7 @@ class DevicePage {
     // Who came with the password of Bluetooth may use the device, but not change it.
     const actions = device.limited ? [] : [rename, reboot, reset, ...(connection.hub ? [forget] : [])];
     this.whole = [
-      ...(device.limited ? [] : [tunnelCard(device), wifiCard(device), panelCard(device), bluetoothCard(device)]),
+      ...(device.limited ? [] : [tunnelCard(device), wifiCard(device), panelCard(device), bluetoothCard(device), homeAssistantCard(device)]),
       lightPart(device), factsCard(...actions),
     ];
     const controls = of((e) => e.id >= CONTROLS, controlCard);

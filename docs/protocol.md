@@ -106,6 +106,27 @@ Link to adres `/przycisk#…`. Część po `#` nie wychodzi z przeglądarki. Zaw
 - Link do internetu powstaje tylko w panelu otwartym przez tę domenę. Wpisana z błędem należy do kogoś obcego, kto odczytałby klucz.
 - Zmiana PIN-u nie cofa linków. Panel to mówi i pokazuje ich listę.
 
+## Klucz dla Home Assistanta
+
+Home Assistant łączy się jak z urządzeniem ESPHome, kluczem o 32 bajtach. Bez klucza ten dostęp jest wyłączony i tak jest na początku.
+
+`HomeAssistant` (23) działa tylko w zaszyfrowanej sesji huba lub właściciela z PIN-em. `[1][klucz, 32 bajty]` ustawia klucz, `[0]` go kasuje i wyłącza dostęp, a żądanie bez treści tylko pyta. Odpowiedź to zawsze jeden bajt: czy dostęp jest włączony.
+
+- Klucz losuje przeglądarka i pokazuje raz. Sterownik nigdy go nie odsyła, a hub go nie zapisuje.
+- Nowy klucz i wyłączenie usuwają stary z flasha. Gdy zapis się nie uda, nic się nie zmienia.
+- Klucz z samych zer jest odrzucany, bo ESPHome uznaje go za brak szyfrowania.
+- Zmiana PIN-u i odłączenie huba nie zmieniają klucza. Kasują go ustawienia fabryczne.
+
+### Połączenie z Home Assistantem
+
+W panelu wybierz **Ustawienia → Home Assistant → Włącz i utwórz klucz**. W Home Assistancie dodaj wykryte urządzenie ESPHome lub wpisz jego adres IP i port TCP 6053, a następnie wklej klucz z panelu. Hub Watry nie jest potrzebny. Gdy sterownik śpi, połączenie nie działa.
+
+Sterownik ogłasza `_esphomelib._tcp.local` wyłącznie w sieci domowej. Przyjmuje połączenia z tej samej podsieci IPv4, nie z sieci konfiguracyjnej ani z tunelu. Oznacza to również, że Home Assistant w innym VLAN-ie nie połączy się przez router. Nazwa techniczna i MAC są publiczne. Na próbę połączenia bez szyfrowania odpowiada tylko wymaganym formatem, na błędny klucz odmową logowania. Nie ma trybu jawnego. PSK, jak hasło Wi-Fi, musi być dostępny w pamięci flash: ktoś z fizycznym dostępem do płytki może go odczytać.
+
+Po `Noise_NNpsk0_25519_ChaChaPoly_SHA256` klient może odczytywać czujniki, obsługiwać przełączniki i naciskać przyciski utworzone przez właściciela. Nie dostaje dostępu do surowych pinów, trybu oszczędzania, ustawień ani linków. Zmiana listy encji, nazwy lub klucza zrywa połączenie. Zagubiony klucz wymaga wygenerowania nowego.
+
+ESPHome nie przesyła terminu ważności polecenia. Sterownik liczy więc 6 sekund od odpowiedzi na handshake, a potem od **wysłania** ostatniego potwierdzonego pingu. Odpowiedź i polecenie przechodzą tym samym szyfrowanym strumieniem w ustalonej kolejności. To ogranicza opóźnienie w sieci, nie czas oczekiwania automatyzacji w samym Home Assistancie.
+
 ## Zegar i wersja opisu
 
 Odpowiedź na handshake telefonu niesie 4 bajty z zegarem sterownika. Stan kończy się zegarem (u32, milisekundy) i numerem wersji opisu (u8). Kto widzi inny numer niż w ostatnim `Info`, pyta o `Info` jeszcze raz.

@@ -26,6 +26,13 @@ pub struct Lease {
     pub expires_at: u64,
 }
 
+impl Lease {
+    /// Whether the address is in the same network, so no router is needed on the way.
+    pub(crate) fn is_near(&self, ip: Ip) -> bool {
+        (0..4).all(|i| (ip[i] ^ self.ip[i]) & self.mask[i] == 0)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
     Stopped,

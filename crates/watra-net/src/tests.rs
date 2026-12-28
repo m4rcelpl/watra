@@ -622,3 +622,186 @@ fn garbage_for_the_setup_network_never_panics() {
         assert_eq!(answered.len(), usize::from(i < 100), "{i}");
     }
 }
+
+fn ha(s: &mut Stack, now: u64, f: &[u8]) -> Vec<Vec<u8>> {
+    run(|mut tx| assert!(s.receive(now, f, &mut tx).is_none()))
+}
+
+/// Opens a stream like Home Assistant, whose next number is 2. Returns the next one of ours.
+fn ha_connect(s: &mut Stack, now: u64, port: u16) -> u32 {
+    assert!(ha(s, now, &segment(port, HA_PORT, 1, 0, SYN, &[])).is_empty());
+    let answer = run(|mut tx| s.poll(now, &mut tx));
+    let reply = answer.iter().find(|f| f[23] == TCP && f[36..38] == port.to_be_bytes()).unwrap();
+    let (seq, ack, flags, _) = parts(reply);
+    assert_eq!((ack, flags), (2, SYN | ACK));
+    ha(s, now, &segment(port, HA_PORT, 2, seq.wrapping_add(1), ACK, &[]));
+    assert!(s.ha.connections().any(|c| c.is_open()));
+    seq.wrapping_add(1)
+}
+
+#[test]
+fn ha_is_closed_until_it_is_allowed() {
+    let syn = segment(1, HA_PORT, 1, 0, SYN, &[]);
+    let mut s = bound();
+    assert!(ha(&mut s, 5, &syn).is_empty());
+    s.serve(true);
+    assert_eq!(parts(&ha(&mut s, 5, &syn)[0]).2, 4 | ACK, "like any other closed port");
+    assert!(s.ha.connections().next().is_none() && s.tcp.connections().next().is_none());
+
+    // It does not open the panel, and works without it.
+    s.serve(false);
+    s.set_ha(true);
+    ha_connect(&mut s, 6, 1);
+    assert!(ha(&mut s, 6, &segment(1, 80, 1, 0, SYN, &[])).is_empty());
+    assert!(s.tcp.connections().next().is_none());
+}
+
+#[test]
+fn ha_is_only_for_the_local_network() {
+    let mut s = bound();
+    s.set_ha(true);
+    s.serve(true);
+    let mut far = segment(1, HA_PORT, 1, 0, SYN, &[]);
+    wire::headers(&mut far, PEER, US, FAR, IP, TCP, 20);
+    far[50..52].fill(0);
+    let sum = checksum(pseudo_sum(FAR, IP, TCP, 20), &far[34..]);
+    far[50..52].copy_from_slice(&sum.to_be_bytes());
+    assert!(ha(&mut s, 5, &far).is_empty());
+    assert!(s.ha.connections().next().is_none());
+
+    let mut own = Stack::new(US, 1, 80);
+    own.name = "watra-0a".into();
+    own.set_ha(true);
+    own.host_up(1);
+    let mut near = segment(1, HA_PORT, 1, 0, SYN, &[]);
+    wire::headers(&mut near, PEER, US, [192, 168, 4, 2], host::IP, TCP, 20);
+    near[50..52].fill(0);
+    let sum = checksum(pseudo_sum([192, 168, 4, 2], host::IP, TCP, 20), &near[34..]);
+    near[50..52].copy_from_slice(&sum.to_be_bytes());
+    assert!(ha(&mut own, 5, &near).is_empty() && own.ha.connections().next().is_none());
+    assert!(run(|mut tx| own.poll(6, &mut tx)).is_empty(), "not announced either");
+}
+
+#[test]
+fn ha_streams_stay_open_while_quiet_and_in_a_flood() {
+    let mut s = bound();
+    s.set_ha(true);
+    let ours = ha_connect(&mut s, 5, 1);
+    let id = s.ha.connections().next().unwrap().id();
+    for port in 2..100 {
+        ha(&mut s, 6, &segment(port, HA_PORT, 1, 0, SYN, &[]));
+        assert!(s.ha.connections().count() <= 4);
+    }
+    // Quiet for longer than a browser may be. The lease of the test ends at 100 s.
+    let quiet = run(|mut tx| (7..45_000).for_each(|now| s.poll(now, &mut tx)));
+    assert!(quiet.iter().filter(|f| f[23] == TCP).all(|f| parts(f).2 == SYN | ACK));
+    assert_eq!(s.ha.connections().count(), 1, "those that never opened are gone");
+    ha(&mut s, 45_000, &segment(1, HA_PORT, 2, ours, ACK, b"ping"));
+    let c = s.ha.connection(id).unwrap();
+    assert_eq!(c.input(), b"ping");
+    c.consume(4);
+    c.send(&b"pong"[..]);
+    assert_eq!(parts(&run(|mut tx| s.poll(45_001, &mut tx))[0]).3, b"pong");
+    ha(&mut s, 45_002, &segment(1, HA_PORT, 6, ours.wrapping_add(4), ACK, &[]));
+    // Even after a long silence the other side hears that we close.
+    run(|mut tx| (45_003..80_000).for_each(|now| s.ha.poll(now, &mut tx)));
+    s.ha.connection(id).unwrap().close();
+    assert_eq!(parts(&run(|mut tx| s.ha.poll(80_000, &mut tx))[0]).2, ACK | 1);
+}
+
+#[test]
+fn closing_streams_release_their_slots_even_with_unacknowledged_output() {
+    let mut s = bound();
+    s.set_ha(true);
+    for port in 1..=4 {
+        ha_connect(&mut s, 5, port);
+    }
+    for c in s.ha.connections() {
+        c.send(&b"hello"[..]);
+        c.close();
+    }
+    run(|mut tx| s.ha.poll(6, &mut tx));
+    ha_connect(&mut s, 7, 5);
+    assert_eq!(s.ha.connections().count(), 4);
+}
+
+#[test]
+fn ha_forgets_a_peer_that_vanished() {
+    let mut s = bound();
+    s.set_ha(true);
+    ha_connect(&mut s, 5, 1);
+    s.ha.poll(150_004, &mut |_: &[u8]| true);
+    assert_eq!(s.ha.connections().count(), 1);
+    s.ha.poll(150_005, &mut |_: &[u8]| true);
+    assert_eq!(s.ha.connections().count(), 0);
+}
+
+#[test]
+fn ha_ends_when_it_is_turned_off_or_the_network_changes() {
+    let mut s = bound();
+    s.serve(true);
+    s.set_ha(true);
+    let ours = ha_connect(&mut s, 5, 1);
+    s.set_ha(true);
+    assert_eq!(s.ha.connections().count(), 1, "nothing changed");
+    s.set_ha(false);
+    assert!(s.ha.connections().next().is_none(), "at once");
+    // The driver has no room at first.
+    s.poll(6, &mut |_: &[u8]| false);
+    let bye = run(|mut tx| s.poll(7, &mut tx));
+    assert_eq!((bye.len(), parts(&bye[0]).0, parts(&bye[0]).2), (1, ours, 4 | ACK));
+    assert!(run(|mut tx| s.poll(8, &mut tx)).is_empty());
+
+    s.set_ha(true);
+    ha_connect(&mut s, 9, 2);
+    s.link_down();
+    assert!(s.ha.connections().next().is_none());
+
+    // The server takes the address back.
+    let mut s = bound();
+    s.set_ha(true);
+    ha_connect(&mut s, 9, 3);
+    let renew = run(|mut tx| s.poll(51_000, &mut tx));
+    ha(&mut s, 51_001, &reply(renew.last().unwrap(), 6));
+    assert!(s.ip().is_none() && s.ha.connections().next().is_none());
+}
+
+#[test]
+fn ha_finds_the_device() {
+    let mut s = bound();
+    s.name = "watra-0a".into();
+    let ask = |s: &mut Stack, name: &[u8], kind: u8, from: u16| {
+        let q = [&[0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], name, &[0, kind, 0, 1]].concat();
+        let mut f = Vec::new();
+        wire::udp(PEER, SERVER, from, mdns::GROUP, &q, &mut |x: &[u8]| {
+            f = x.to_vec();
+            true
+        });
+        ha(s, 9, &f)
+    };
+    let service = b"\x0b_esphomelib\x04_tcp\x05local\0";
+    let instance = [b"\x08watra-0a", &service[..]].concat();
+    s.serve(true);
+    let hello = run(|mut tx| s.poll(3, &mut tx));
+    assert!(!hello[0].windows(11).any(|w| w == b"_esphomelib"));
+    assert!(ask(&mut s, service, 12, 5353).is_empty());
+
+    s.serve(false);
+    s.set_ha(true);
+    let hello = run(|mut tx| s.poll(4, &mut tx)).remove(0);
+    let has = |part: &[u8]| hello.windows(part.len()).any(|w| w == part);
+    assert_eq!(hello[HEADERS + 6..HEADERS + 8], [0, 5]);
+    // Shared with other devices, so without the bit that replaces what others said.
+    assert!(has(&[&service[..], &[0, 12, 0, 1, 0, 0, 1, 44, 0, 33], &instance].concat()));
+    let host = b"\x08watra-0a\x05local\0";
+    assert!(has(&[&instance[..], &[0, 33, 0x80, 1, 0, 0, 1, 44, 0, 22, 0, 0, 0, 0, 0x17, 0xa5], host].concat()));
+    assert!(has(b"\x10mac=020000000001\x33api_encryption=Noise_NNpsk0_25519_ChaChaPoly_SHA256"));
+    for (name, kind) in [(&service[..], 12), (&instance[..], 33), (&instance[..], 16), (&host[..], 1)] {
+        assert_eq!(ask(&mut s, name, kind, 5353)[0][HEADERS..], hello[HEADERS..]);
+    }
+    assert!(ask(&mut s, service, 1, 5353).is_empty());
+    assert!(ask(&mut s, service, 12, 6000).is_empty());
+    assert!(ask(&mut s, b"\x05_http\x04_tcp\x05local\0", 12, 5353).is_empty());
+    s.set_ha(false);
+    assert!(ask(&mut s, service, 12, 5353).is_empty());
+}

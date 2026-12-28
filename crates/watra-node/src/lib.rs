@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod config;
 pub mod controls;
+pub mod ha;
 pub mod history;
 mod web;
 
@@ -668,6 +669,23 @@ impl<P: Platform> Node<P> {
             Op::Control => return self.edit_control(args, out),
             Op::Share => return self.edit_share(args),
             Op::Controls => self.encode_controls(out),
+            Op::HomeAssistant => {
+                if !args.0.is_empty() {
+                    let ha = match args.u8()? {
+                        0 => None,
+                        1 => Some(args.array()?),
+                        _ => return Err(Rejected),
+                    };
+                    // ESPHome takes a key of zeros for no key at all.
+                    if !args.0.is_empty() || ha == Some([0; 32]) {
+                        return Err(Rejected);
+                    }
+                    if self.adopt(Config { ha, ..self.config.clone() }, true) != Status::Ok {
+                        return Ok(Status::Failed);
+                    }
+                }
+                out.u8(self.config.ha.is_some() as u8);
+            }
         }
         Ok(Status::Ok)
     }

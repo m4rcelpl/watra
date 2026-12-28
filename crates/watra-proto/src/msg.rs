@@ -73,6 +73,9 @@ pub enum Op {
     /// Answers with `[count u8]([entity][pin][inverted][pulse u16][name])*`, and then with
     /// `[count u8]([device_id of the key 4][entity][name])*`.
     Controls = 22,
+    /// The key that lets Home Assistant in: `[1][key 32]` sets it, `[0]` forgets it and turns the
+    /// access off, and nothing only asks. Answers with `[on u8]`, never with the key.
+    HomeAssistant = 23,
 }
 
 /// Whether this may protect a device: not short, and not the first thing that everybody tries.
@@ -87,8 +90,28 @@ impl Op {
     pub fn from_u8(v: u8) -> Option<Self> {
         use Op::*;
         [
-            Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
-            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls,
+            Info,
+            Refresh,
+            Set,
+            Identify,
+            Rename,
+            WifiScan,
+            WifiSet,
+            WifiClear,
+            Reboot,
+            Unpair,
+            State,
+            Tunnel,
+            Pin,
+            Bluetooth,
+            Net,
+            Setup,
+            Reset,
+            History,
+            Control,
+            Share,
+            Controls,
+            HomeAssistant,
         ]
         .into_iter()
         .find(|op| *op as u8 == v)
