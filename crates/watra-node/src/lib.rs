@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod config;
 pub mod controls;
 pub mod history;
+pub mod slots;
 mod web;
 
 use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
@@ -47,6 +48,8 @@ const TRIAL_MS: u64 = 30_000;
 const TRIAL_MIN_MS: u64 = 8_000;
 /// After the first setup the network of the device stays, so that the phone learns the address.
 const SETUP_LINGER_MS: u64 = 120_000;
+/// New firmware has this long to be confirmed. Enough for a slow router and for a person with a phone.
+const PROVE_MS: u64 = 10 * 60_000;
 /// Time for the answer to the request that ends the connection.
 const GOODBYE_MS: u64 = 300;
 /// Hello, session number and answer around a handshake message.
@@ -219,6 +222,12 @@ impl<P: Platform> Node<P> {
         };
         node.rest();
         node
+    }
+
+    /// This firmware is new and nobody has confirmed it yet, see [`slots`]. The restart brings the
+    /// older one back. Until then the device does not sleep, because that ends with a restart too.
+    pub fn on_trial(&mut self) {
+        self.reboot_at = Some(self.platform.now_ms() + PROVE_MS);
     }
 
     /// The clock that others see, in milliseconds.

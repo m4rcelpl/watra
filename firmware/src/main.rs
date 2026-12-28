@@ -12,6 +12,7 @@ mod flash;
 mod log;
 mod platform;
 mod radio;
+mod slots;
 mod usb;
 
 use alloc::{format, vec::Vec};
@@ -49,15 +50,18 @@ enum From {
 
 #[esp_hal::main]
 fn main() -> ! {
+    // Safety: nothing else runs yet. It comes first, because new firmware may crash in any line below.
+    let on_trial = unsafe { slots::start() };
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    esp_alloc::heap_allocator!(#[ram(reclaimed)] size: 64 * 1024);
-    esp_alloc::heap_allocator!(size: 160 * 1024);
 
-    // Restarts the chip if the loop below ever stops.
+    // Restarts the chip if the loop below ever stops, or never begins.
     let mut rtc = Rtc::new(p.RTC_TIMER);
     let watchdog = &mut rtc.rwdt;
     watchdog.set_timeout(RwdtStage::Stage0, Duration::from_secs(8));
     watchdog.enable();
+
+    esp_alloc::heap_allocator!(#[ram(reclaimed)] size: 64 * 1024);
+    esp_alloc::heap_allocator!(size: 160 * 1024);
 
     let mut usb = usb::Usb::new(p.USB_DEVICE, p.GPIO12, p.GPIO13);
     usb.log(&format!("watra {} start, reset: {:?}", env!("CARGO_PKG_VERSION"), esp_hal::system::reset_reason()));
@@ -135,6 +139,10 @@ fn main() -> ! {
         node.is_paired(),
         esp_alloc::HEAP.free()
     ));
+    if on_trial {
+        node.on_trial();
+        node.platform.usb.log("new firmware on trial");
+    }
 
     let thread = esp_rtos::CurrentThreadHandle::get();
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
@@ -208,6 +216,15 @@ fn main() -> ! {
             node.platform.wifi.answer_tunnel(stream, answer);
         }
         node.poll();
+
+        // Only tools/test-rollback.sh builds firmware that breaks on purpose.
+        match option_env!("WATRA_BROKEN") {
+            Some("panic") if now > 5_000 => panic!("broken on purpose"),
+            Some("hang") if now > 5_000 => loop {
+                core::hint::spin_loop();
+            },
+            _ => (),
+        }
 
         thread.delay(Duration::from_millis(1));
     }

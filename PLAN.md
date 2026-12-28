@@ -56,7 +56,7 @@ Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granic
 
 ## Następne
 
-1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji. Miejsce na dwa obrazy jest już w `partitions.csv`.
+1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji, zobacz niżej.
 2. **Czujniki zewnętrzne**: DS18B20 (1-Wire), potem I²C (BME280, SHT4x). Dopiero to da temperaturę pokoju, bo czujnik w układzie mierzy sam układ.
 3. **Pomiar na pinach w trybie oszczędzania.** Po wybudzeniu piny są wyłączone, więc teraz działa tylko temperatura układu.
 4. **PWM** na pinach: ściemnianie i serwa.
@@ -66,6 +66,19 @@ Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granic
 8. **Hub na Linuksie** (np. Raspberry Pi): Bluetooth przez gniazdo HCI zamiast pomocnika macOS.
 9. **Autostart** huba jako usługi systemowej.
 10. **Kolejne płytki** z rodziny ESP32.
+
+### Aktualizacja przez sieć
+
+Aktualizuje hub albo telefon z PIN-em, zawsze po kliknięciu, tą samą zaszyfrowaną sesją co wszystko inne. Obraz jest podpisany kluczem właściciela, bo sam skradziony PIN nie może wystarczyć do wgrania obcego kodu. Serwera z aktualizacjami nie ma.
+
+Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmware (`watra-node/src/slots.rs`). Nowa wersja ma jeden start i 10 minut na potwierdzenie. Awaria przed pierwszą linią `main` wymaga kabla, dlatego wydanie podpisujemy dopiero po uruchomieniu na płytce.
+
+- [x] Powrót do starej wersji. Sprawdzony na płytce w trzech przypadkach (awaria, zawieszenie, brak potwierdzenia): `tools/test-rollback.sh`
+- [ ] Ustawienia: odróżnić puste od nieczytelnych. Dziś firmware, który ich nie rozumie, tworzy nową tożsamość, a to zniszczyłoby cofniętą wersję. W trakcie próby niczego nie zapisujemy
+- [ ] Wydanie: `tools/release.sh`, podpis P-256, numer wydania, odmowa starszych
+- [ ] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Pierwsze słowo obrazu zapisujemy po sprawdzeniu całości, a kasowanie czeka na koniec impulsu
+- [ ] Hub: przycisk, postęp, wynik próby
+- [ ] Panel: wybór pliku w telefonie, wznawianie, ekran wersji na próbie
 
 ## Decyzje właściciela
 

@@ -358,6 +358,21 @@ fn sleeps_even_without_a_hub() {
     assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
 }
 
+#[test]
+fn unproven_firmware_stays_awake_and_ends_in_time() {
+    let mut r = Rig::paired();
+    r.node.config.power_save = true;
+    r.node.on_trial();
+    r.tick(PROVE_MS - 1);
+    r.node.poll();
+    r.tick(0);
+    r.node.poll();
+    assert!(!r.node.platform.rebooted && r.node.platform.slept == 0);
+    r.tick(1);
+    r.node.poll();
+    assert!(r.node.platform.rebooted && r.node.platform.slept == 0);
+}
+
 const PIN: &str = "284617";
 
 /// `[length][text]` for each of them.
