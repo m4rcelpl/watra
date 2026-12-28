@@ -92,7 +92,7 @@ Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).
 
 ## Dokumentacja
 
-- [agent.md](agent.md): zasady repozytorium
+- [AGENTS.md](AGENTS.md): zasady repozytorium
 - [docs/protocol.md](docs/protocol.md): protokół i model zagrożeń
 - [docs/tunnel.md](docs/tunnel.md): dostęp z internetu
 - [PLAN.md](PLAN.md): co dalej
