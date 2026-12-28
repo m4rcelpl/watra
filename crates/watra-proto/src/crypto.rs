@@ -21,6 +21,19 @@ pub fn sha256(parts: &[&[u8]]) -> Key {
     h.finalize().into()
 }
 
+/// The same for data that comes in pieces.
+#[derive(Clone, Default)]
+pub struct Hash(Sha256);
+
+impl Hash {
+    pub fn add(&mut self, piece: &[u8]) {
+        self.0.update(piece);
+    }
+    pub fn finish(self) -> Key {
+        self.0.finalize().into()
+    }
+}
+
 pub fn hmac(key: &[u8], parts: &[&[u8]]) -> Key {
     let mut pad = [0u8; 64];
     if key.len() > 64 {

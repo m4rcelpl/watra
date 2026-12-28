@@ -1,7 +1,7 @@
 //! Connects the device logic to the hardware.
 
-use crate::{board::Board, flash::Sectors, radio::Ble, radio::Wifi as WifiLink, usb::Usb};
-use alloc::vec::Vec;
+use crate::{board::Board, flash::Sectors, radio::Ble, radio::Wifi as WifiLink, slots, usb::Usb};
+use alloc::{format, vec::Vec};
 use esp_hal::{rng::Trng, rtc_cntl::sleep::LowPower, time::Instant};
 use watra_node::{
     AccessPoint, Net, Platform,
@@ -28,9 +28,20 @@ pub struct Esp {
     pub power: LowPower<'static>,
 }
 
+/// The number of the release, if tools/release.sh built this.
+pub const FIRMWARE: &str = match option_env!("WATRA_RELEASE") {
+    Some(number) => number,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 impl Platform for Esp {
     const MODEL: &'static str = "ESP32-C6";
-    const FIRMWARE: &'static str = env!("CARGO_PKG_VERSION");
+    const KEY: &'static [u8] = watra_node::release::KEY;
+    const IMAGE_SIZE: u32 = slots::SIZE;
+
+    fn firmware(&self) -> &str {
+        FIRMWARE
+    }
 
     fn now_ms(&self) -> u64 {
         now_ms()
@@ -56,6 +67,24 @@ impl Platform for Esp {
 
     fn save(&mut self, config: &Config, wipe: bool) -> bool {
         self.store.save(config, wipe)
+    }
+
+    fn image_erase(&mut self, offset: u32) -> bool {
+        slots::erase(&mut self.store.flash.0, offset)
+    }
+
+    fn image_write(&mut self, offset: u32, data: &[u8]) -> bool {
+        slots::write(&mut self.store.flash.0, offset, data)
+    }
+
+    fn image_select(&mut self, number: u32) -> bool {
+        let done = slots::select(&mut self.store.flash.0);
+        self.usb.log(&format!("release {number} installed: {done}"));
+        done
+    }
+
+    fn image_confirm(&mut self) -> bool {
+        slots::confirm(&mut self.store.flash.0)
     }
 
     fn reboot(&mut self) {

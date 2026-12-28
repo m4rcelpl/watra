@@ -10,6 +10,9 @@ extern crate alloc;
 pub mod config;
 pub mod controls;
 pub mod history;
+pub mod release;
+pub mod slots;
+mod update;
 mod web;
 
 use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
@@ -47,6 +50,8 @@ const TRIAL_MS: u64 = 30_000;
 const TRIAL_MIN_MS: u64 = 8_000;
 /// After the first setup the network of the device stays, so that the phone learns the address.
 const SETUP_LINGER_MS: u64 = 120_000;
+/// New firmware has this long to be confirmed. Enough for a slow router and for a person with a phone.
+const PROVE_MS: u64 = 10 * 60_000;
 /// Time for the answer to the request that ends the connection.
 const GOODBYE_MS: u64 = 300;
 /// Hello, session number and answer around a handshake message.
@@ -72,8 +77,13 @@ pub struct AccessPoint {
 
 pub trait Platform {
     const MODEL: &'static str;
-    const FIRMWARE: &'static str;
+    /// Whose signature new firmware needs. Everywhere but in a simulation this is [`release::KEY`].
+    const KEY: &'static [u8];
+    /// Bytes in the place for new firmware.
+    const IMAGE_SIZE: u32;
 
+    /// The number of the release, or something else for firmware that is none.
+    fn firmware(&self) -> &str;
     fn now_ms(&self) -> u64;
     /// Cryptographically secure random bytes.
     fn random(&mut self) -> Key;
@@ -81,6 +91,14 @@ pub trait Platform {
     fn send(&mut self, link: Link, packet: &[u8]);
     /// `wipe` asks to destroy the previous copy as well. Returns false when that did not work.
     fn save(&mut self, config: &Config, wipe: bool) -> bool;
+    /// Erases 4096 bytes of the place for new firmware, never of the image that runs.
+    fn image_erase(&mut self, offset: u32) -> bool;
+    /// Writes whole words there. Returns true only when they can be read again.
+    fn image_write(&mut self, offset: u32, data: &[u8]) -> bool;
+    /// The next start runs the new image, on trial. See [`slots`].
+    fn image_select(&mut self, number: u32) -> bool;
+    /// Keeps the image that runs.
+    fn image_confirm(&mut self) -> bool;
     fn reboot(&mut self);
     /// Turns everything off. The device starts again after this time.
     fn sleep(&mut self, seconds: u32);
@@ -178,6 +196,9 @@ pub struct Node<P> {
     setup_until: u64,
     leave_at: Option<u64>,
     reboot_at: Option<u64>,
+    /// Nobody has confirmed this firmware yet, so it saves nothing and ends here.
+    prove_until: Option<u64>,
+    transfer: Option<update::Transfer>,
     /// Everything was reset. Only the last answer may still get out, and nothing is saved again.
     erased: bool,
     /// With power saving on, sleep starts here.
@@ -213,12 +234,21 @@ impl<P: Platform> Node<P> {
             setup_until: 0,
             leave_at: None,
             reboot_at: None,
+            prove_until: None,
+            transfer: None,
             erased: false,
             contacted: false,
             sleep_at: None,
         };
         node.rest();
         node
+    }
+
+    /// This firmware is new and nobody has confirmed it yet, see [`slots`]. The restart brings the
+    /// older one back. Until then the device does not sleep, because that ends with a restart too, and
+    /// it changes no settings, because the older one has to find them as they were.
+    pub fn on_trial(&mut self) {
+        self.prove_until = Some(self.platform.now_ms() + PROVE_MS);
     }
 
     /// The clock that others see, in milliseconds.
@@ -327,7 +357,7 @@ impl<P: Platform> Node<P> {
     /// looks revoked would come back, or a relay would start the wrong way round. With `wipe` the old
     /// secrets are gone from the flash too.
     fn adopt(&mut self, config: Config, wipe: bool) -> Status {
-        if !self.platform.save(&config, wipe) {
+        if !self.save(&config, wipe) {
             return Status::Failed;
         }
         if config.controls != self.config.controls || config.name != self.config.name {
@@ -337,13 +367,18 @@ impl<P: Platform> Node<P> {
         Status::Ok
     }
 
+    /// The only way into the flash.
+    fn save(&mut self, config: &Config, wipe: bool) -> bool {
+        self.prove_until.is_none() && self.platform.save(config, wipe)
+    }
+
     /// Erases every setting and takes a new identity, so old sessions and keys are worthless.
     pub fn reset(&mut self) -> Status {
         if self.erased {
             return Status::Ok;
         }
         let config = Config::new(self.platform.random());
-        if !self.platform.save(&config, true) {
+        if !self.save(&config, true) {
             return Status::Failed;
         }
         self.erased = true;
@@ -513,7 +548,7 @@ impl<P: Platform> Node<P> {
                 return Status::Stale;
             }
             self.newest_request = id;
-            self.stay_awake(op);
+            self.stay_awake(op, args);
             self.execute(op, None, None, &mut Reader(args), w).unwrap_or(Status::BadRequest)
         });
         self.seal(link, &out);
@@ -526,8 +561,10 @@ impl<P: Platform> Node<P> {
     }
 
     /// Only a new request of the hub gets here, so nobody else can drain the battery this way.
-    fn stay_awake(&mut self, op: u8) {
-        let report = op == Op::Info as u8 || op == Op::Refresh as u8;
+    fn stay_awake(&mut self, op: u8, args: &[u8]) {
+        // What the hub asks for after every sleep, without anybody waiting for it.
+        let question = op == Op::Update as u8 && args.is_empty();
+        let report = op == Op::Info as u8 || op == Op::Refresh as u8 || question;
         let until = self.platform.now_ms() + if report { REPORT_MS } else { COMMAND_MS };
         self.awake_until = if self.contacted { self.awake_until.max(until) } else { until };
         self.contacted = true;
@@ -556,7 +593,7 @@ impl<P: Platform> Node<P> {
                 let info = Info {
                     name: &self.config.name,
                     model: P::MODEL,
-                    firmware: P::FIRMWARE,
+                    firmware: self.platform.firmware(),
                     mac: self.platform.mac(),
                     revision: self.revision,
                 };
@@ -600,6 +637,8 @@ impl<P: Platform> Node<P> {
                 self.scan = None;
                 self.platform.wifi_scan();
             }
+            // It could not be kept, and the try alone may cut off whoever is about to confirm.
+            Op::WifiSet | Op::Setup if self.prove_until.is_some() => return Ok(Status::Failed),
             Op::WifiSet => {
                 let (ssid, password) = (args.str()?, args.str()?);
                 self.try_wifi(ssid, password, phone, None)?;
@@ -668,6 +707,7 @@ impl<P: Platform> Node<P> {
             Op::Control => return self.edit_control(args, out),
             Op::Share => return self.edit_share(args),
             Op::Controls => self.encode_controls(out),
+            Op::Update => self.update(args, out),
         }
         Ok(Status::Ok)
     }
@@ -676,7 +716,7 @@ impl<P: Platform> Node<P> {
     pub fn poll(&mut self) {
         let now = self.platform.now_ms();
         self.end_pulses(now);
-        if self.reboot_at.is_some_and(|at| now >= at) {
+        if [self.reboot_at, self.prove_until].into_iter().flatten().any(|at| now >= at) {
             self.rest();
             self.platform.reboot();
             return;
@@ -693,7 +733,8 @@ impl<P: Platform> Node<P> {
         if self.leave_at.is_none() {
             self.watch_trial(now);
         }
-        let tired = self.config.power_save && self.reboot_at.is_none() && now >= self.awake_until;
+        let leaving = self.reboot_at.is_some() || self.prove_until.is_some();
+        let tired = self.config.power_save && !leaving && now >= self.awake_until;
         if tired && self.sleep_at.is_none() {
             self.sleep_at = Some(now + FAREWELL_MS);
             self.next_state_at = now;

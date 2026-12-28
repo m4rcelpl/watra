@@ -10,7 +10,7 @@ use watra_node::config::{self, SECTOR};
 
 const START: u32 = 0x9000;
 
-pub struct Sectors(Flash<'static, Blocking>);
+pub struct Sectors(pub Flash<'static, Blocking>);
 
 impl Sectors {
     pub fn new(flash: FLASH<'static>) -> Self {
@@ -23,13 +23,13 @@ fn address(sector: usize) -> u32 {
 }
 
 impl config::Flash for Sectors {
-    fn read(&mut self, sector: usize, buf: &mut [u8]) {
+    fn read(&mut self, sector: usize, buf: &mut [u8]) -> bool {
         let mut words = vec![0u32; buf.len().div_ceil(4)];
-        // On an error the buffer stays zero, which is not valid settings.
-        let _ = self.0.read(address(sector), &mut words);
+        let read = self.0.read(address(sector), &mut words).is_ok();
         for (chunk, word) in buf.chunks_mut(4).zip(words) {
             chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
         }
+        read
     }
 
     fn erase(&mut self, sector: usize) {

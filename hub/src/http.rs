@@ -13,6 +13,7 @@ use crate::{
     json::Json,
     map,
     store::{hex, unhex},
+    update,
 };
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -52,6 +53,8 @@ pub struct Server {
     pub port: u16,
     /// Where our firmware is built.
     pub firmware: PathBuf,
+    /// Signed releases of it.
+    pub releases: PathBuf,
     /// Reads the front end from here instead of the built-in copy, for work on it.
     pub web: Option<PathBuf>,
 }
@@ -336,6 +339,14 @@ impl Server {
                 self.hub.clear_scan(id);
                 Op::WifiScan
             }
+            "update" => {
+                update::start(&self.hub, &self.releases, id, body.get("number").int().ok_or_else(bad)?)?;
+                return Ok(done);
+            }
+            "update-keep" => {
+                update::keep(&self.hub, id)?;
+                return Ok(done);
+            }
             "wifi-clear" => Op::WifiClear,
             "identify" => Op::Identify,
             "controls" => return self.hub.controls(id),
@@ -386,7 +397,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("watra-http-{}-{n}", std::process::id()));
         let hub = Hub::new(Store::open(&dir).unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        Server { hub: Arc::new(hub), key: [7; 32], port: 1, firmware: PathBuf::new(), web: None }
+        Server {
+            hub: Arc::new(hub),
+            key: [7; 32],
+            port: 1,
+            firmware: PathBuf::new(),
+            releases: PathBuf::new(),
+            web: None,
+        }
     }
 
     fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {

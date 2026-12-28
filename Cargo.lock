@@ -542,6 +542,7 @@ version = "0.1.0"
 name = "watra-node"
 version = "0.1.0"
 dependencies = [
+ "p256",
  "watra-proto",
 ]
 
@@ -568,6 +569,7 @@ dependencies = [
 name = "watra-sim"
 version = "0.1.0"
 dependencies = [
+ "p256",
  "watra-node",
  "watra-panel",
  "watra-proto",

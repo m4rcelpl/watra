@@ -150,6 +150,127 @@ async function settings() {
   device.net = net;
   device.scan = r.empty ? null : Array.from({ length: r.u8() }, () => (
     { rssi: (r.u8() << 24) >> 24, secured: r.u8() !== 0, ssid: r.text() }));
+  if (!limited && !device.new) await updates();
+}
+
+/** The steps of an update, and why the device refuses one. */
+const STEP = { begin: 1, write: 2, install: 3, confirm: 4 };
+const REFUSAL = ["not_signed", "other_model", "old_release", "too_big", "busy", "on_trial", "out_of_turn", "damaged", "failed"];
+/** The signed beginning of a file, and the pieces of the image after it. */
+const [HEAD, CHUNK] = [128, 1024];
+/** How long an update may stand still, for example while the phone sleeps. */
+const STILL = 10 * 60_000;
+/** The device takes the old firmware back after 10 minutes. */
+const TRIAL = 12 * 60_000;
+const u32 = (...numbers) => new Uint8Array(new Uint32Array(numbers).buffer);
+
+/** The update that this page brings, or how it ended. */
+let job = null;
+
+/** Asks about updates, or takes one step. A refusal is an error with the `report`. */
+async function updates(...args) {
+  const r = await session.ask(OP.update, join(...args));
+  const refusal = r.u8();
+  const report = { left: r.u16(), running: r.u32(), coming: r.u32(), received: r.u32() };
+  device.update = { running: report.running, left: report.left, offer: null };
+  if (refusal) throw fail(REFUSAL[refusal - 1] ?? "failed", { report });
+  return report;
+}
+
+/** One step between the other requests, so that a button still works meanwhile. */
+const take = (...args) => exclusive(async () => {
+  await openAgain();
+  return updates(...args);
+});
+
+/** Sends the file. After every break the device says where to go on. */
+async function send(number, bytes) {
+  const begin = [[STEP.begin], bytes.subarray(0, HEAD)];
+  const image = bytes.subarray(HEAD);
+  let args = begin;
+  let moved = Date.now();
+  // Before that the device may run this number already, and has to refuse the file.
+  let accepted = false;
+  while (Date.now() - moved < STILL) {
+    try {
+      const r = await take(...args);
+      accepted = true;
+      if (r.running === number || args[0]?.[0] === STEP.install) return;
+      // After a break the device has something else, or nothing.
+      if (!args.length && r.coming !== number) {
+        // Somebody else has started with another release. The last one counts.
+        if (r.coming) throw fail("updating", { report: r });
+        // Everything was there, so it was installed. If the old firmware is back already, the new one
+        // failed, and nobody asked for a second try.
+        if (job.part === 1) return;
+        args = begin;
+        continue;
+      }
+      const part = r.received / image.length;
+      if (part > job.part) [job.part, moved] = [part, Date.now()];
+      args = r.received < image.length
+        ? [[STEP.write], u32(number, r.received), image.subarray(r.received, r.received + CHUNK)]
+        : [[STEP.install], u32(number)];
+      continue;
+    } catch (e) {
+      // The answer to the last step got lost, and the new firmware runs already.
+      if (accepted && e.report?.running === number) return;
+      if (e.report && e.code !== "busy" && !(e.code === "out_of_turn" && args !== begin)) throw e;
+      if (e.code === "unsupported" || e.code === "bad_request") throw e;
+      if (e.code !== "busy") args = accepted ? [] : begin;
+    }
+    await sleep(500);
+  }
+  throw fail("lost");
+}
+
+/** Keeps the new firmware when everything works that worked before. */
+async function prove(number, before) {
+  // It restarts a moment after its answer. Until then the old one still talks.
+  await sleep(3000);
+  const start = Date.now();
+  while (Date.now() - start < TRIAL) {
+    let r = null;
+    try {
+      r = await take();
+      if (r.running === number && r.left && (await exclusive(async () => (await settings(), works()))).every((on, i) => on || !before[i]))
+        r = await take([STEP.confirm], u32(number));
+    } catch (e) {
+      if (e.report && e.code !== "busy") throw e;
+    }
+    if (r && r.running !== number) throw fail("went_back");
+    if (r && !r.left) return;
+    await sleep(1000);
+  }
+  throw fail("lost");
+}
+/** Whether Wi-Fi works, and the way from the internet. */
+const works = () => [device.net?.state === 2, device.net?.tunnel.state === 2];
+
+/** Brings a release from a file. How it goes is part of the state, so this returns at once. */
+export async function update(id, file) {
+  if (job && !job.over) throw fail("updating");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // The device checks the signature. This only keeps the number of some other file off the screen.
+  if (bytes.length <= HEAD || new TextDecoder().decode(bytes.subarray(0, 8)) !== "WATRAFW1") throw fail("not_signed");
+  const [number, size] = [24, 28].map((at) => new DataView(bytes.buffer).getUint32(at, true));
+  // The device would wait for the rest of half a file.
+  if (size !== bytes.length - HEAD) throw fail("not_signed");
+  job = { number, part: 0, step: "send", error: null, over: false };
+  // A phone that falls asleep only makes a pause, but a long one.
+  const awake = await navigator.wakeLock?.request("screen").catch(() => null);
+  (async () => {
+    // What the page knows may be some seconds old.
+    const before = await exclusive(async () => (await openAgain(), await settings(), works()));
+    await send(number, bytes);
+    job.step = "check";
+    await prove(number, before);
+  })().then(() => (job.step = "done"), (e) => ([job.step, job.error] = ["failed", e.code ?? "failed"])).finally(() => {
+    job.over = true;
+    awake?.release();
+    rounds = 0;
+    again();
+  });
 }
 
 async function refresh() {
@@ -168,7 +289,8 @@ async function refresh() {
 }
 
 function show() {
-  handlers.state({ now: Date.now(), devices: [device], found: [] });
+  const update = device.update && { ...device.update, job };
+  handlers.state({ now: Date.now(), devices: [{ ...device, update }], found: [] });
 }
 
 async function tick(mine) {
@@ -337,6 +459,7 @@ export async function request(path, body) {
     try {
       if (what === "set") return void (await session.set(body.entity, body.value, press));
       if (what === "share") return await share(body);
+      if (what === "update-keep") return void (await updates([STEP.confirm], u32(device.update.running)));
       const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
       if (what === "controls") return readControls(answer);
     } catch (e) {

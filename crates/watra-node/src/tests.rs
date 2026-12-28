@@ -44,11 +44,19 @@ struct Fake {
     slept: u32,
     net: Option<Net>,
     applied: Vec<Option<String>>,
+    /// The place for new firmware.
+    image: Vec<u8>,
+    installed: Option<u32>,
+    confirmed: bool,
 }
 
 impl Platform for Fake {
     const MODEL: &'static str = "fake";
-    const FIRMWARE: &'static str = "0";
+    const KEY: &'static [u8] = include_bytes!("test.pub");
+    const IMAGE_SIZE: u32 = 0x4000;
+    fn firmware(&self) -> &str {
+        "3"
+    }
     fn now_ms(&self) -> u64 {
         self.now.get()
     }
@@ -65,6 +73,24 @@ impl Platform for Fake {
     fn save(&mut self, config: &Config, wipe: bool) -> bool {
         self.saved = Some((config.clone(), wipe));
         !self.worn
+    }
+    fn image_erase(&mut self, offset: u32) -> bool {
+        self.image.resize(Self::IMAGE_SIZE as usize, 0);
+        self.image[offset as usize..][..4096].fill(0xff);
+        !self.worn
+    }
+    fn image_write(&mut self, offset: u32, data: &[u8]) -> bool {
+        let place = &mut self.image[offset as usize..][..data.len()];
+        place.iter_mut().zip(data).for_each(|(old, new)| *old &= new);
+        place == data && !self.worn
+    }
+    fn image_select(&mut self, number: u32) -> bool {
+        self.installed = Some(number);
+        !self.worn
+    }
+    fn image_confirm(&mut self) -> bool {
+        self.confirmed = !self.worn;
+        self.confirmed
     }
     fn reboot(&mut self) {
         self.rebooted = true;
@@ -155,7 +181,7 @@ impl Rig {
         plain.extend(id.to_le_bytes());
         plain.push(op as u8);
         plain.extend(args);
-        let mut p = vec![0; 256];
+        let mut p = vec![0; MAX_PACKET];
         let n = s.seal(&plain, &mut p).unwrap();
         assert!(self.node.receive(link, &mut p[..n]));
         let (_, mut a) = self.node.platform.sent.pop().unwrap();
@@ -314,9 +340,12 @@ fn sleeps_after_a_report_and_later_after_a_command() {
     r.node = Node::new(Fake { now: Cell::new(0), ..Default::default() }, config);
     let mut s = r.connect(Link::Wifi, 3);
     assert_eq!(r.request(Link::Wifi, &mut s, 3, Op::Refresh, &[]), Status::Ok);
+    // The hub asks this every time too. More than the question is a command.
+    assert_eq!(r.request(Link::Wifi, &mut s, 4, Op::Update, &[]), Status::Ok);
+    assert_eq!(r.node.awake_until, r.node.platform.now_ms() + REPORT_MS);
     r.tick(REPORT_MS - 1);
     assert!(!says_goodbye(&mut r, Link::Wifi, &mut s));
-    assert_eq!(r.request(Link::Wifi, &mut s, 4, Op::Set, &switch(0)), Status::Ok);
+    assert_eq!(r.request(Link::Wifi, &mut s, 5, Op::Set, &switch(0)), Status::Ok);
     r.tick(SEARCH_MS);
     assert!(!says_goodbye(&mut r, Link::Wifi, &mut s));
 }
@@ -356,6 +385,21 @@ fn sleeps_even_without_a_hub() {
     r.tick(FAREWELL_MS);
     r.node.poll();
     assert_eq!(r.node.platform.slept, SLEEP_SECONDS);
+}
+
+#[test]
+fn unproven_firmware_stays_awake_and_ends_in_time() {
+    let mut r = Rig::paired();
+    r.node.config.power_save = true;
+    r.node.on_trial();
+    r.tick(PROVE_MS - 1);
+    r.node.poll();
+    r.tick(0);
+    r.node.poll();
+    assert!(!r.node.platform.rebooted && r.node.platform.slept == 0);
+    r.tick(1);
+    r.node.poll();
+    assert!(r.node.platform.rebooted && r.node.platform.slept == 0);
 }
 
 const PIN: &str = "284617";
@@ -427,7 +471,7 @@ impl Phone {
 }
 
 fn web_packet(s: &mut Session, id: u64, op: Op, args: &[u8]) -> Vec<u8> {
-    let mut p = vec![0; 256];
+    let mut p = vec![0; MAX_PACKET];
     let n = s.seal(&[&[msg::REQ], &id.to_le_bytes()[..], &[op as u8], args].concat(), &mut p).unwrap();
     p.truncate(n);
     p
@@ -705,6 +749,36 @@ fn what_cannot_be_saved_does_not_happen() {
         assert_eq!(r.request(Link::Usb, &mut hub, 1 + i as u64, op, &[]), Status::Failed);
     }
     assert!(r.node.is_paired() && !r.node.erased);
+}
+
+/// The older firmware has to find its settings as they were.
+#[test]
+fn unproven_firmware_changes_no_settings() {
+    let (mut r, mut p) = alone();
+    let mut s = p.connect(&mut r);
+    let before = r.node.config.clone();
+    r.node.platform.saved = None;
+    r.node.on_trial();
+    let changes = [
+        (Op::Pin, texts(&["nowy-pin"])),
+        (Op::Bluetooth, texts(&["garaz-77"])),
+        (Op::Rename, texts(&["Brama"])),
+        (Op::Tunnel, vec![]),
+        (Op::WifiSet, texts(&["nowa", "haslo123"])),
+        (Op::Control, [&[0, PIN_A, 0, 0, 0], &texts(&["Brama"])[..]].concat()),
+        (Op::Reset, vec![]),
+    ];
+    for (i, (op, args)) in changes.iter().enumerate() {
+        assert_eq!(web(&mut r, &mut s, 1 + i as u64, *op, args).unwrap().0, Status::Failed as u8, "{i}");
+    }
+    r.node.receive(Link::Usb, &mut [&[packet::PAIR_SET], &[9; 32][..]].concat());
+    r.node.receive(Link::Usb, &mut [&[packet::FACTORY_RESET], packet::RESET_MAGIC].concat());
+    assert!(before == r.node.config && r.node.trial.is_none() && !r.node.erased);
+    // Whoever knows the PIN still gets in, perhaps to confirm.
+    let mut other = Phone::new(3);
+    other.login(&mut r, Place::Home, PIN).unwrap();
+    other.connect(&mut r);
+    assert!(r.node.platform.saved.is_none());
 }
 
 #[test]
@@ -1313,4 +1387,230 @@ fn the_most_controls_fit_into_one_answer() {
     for (i, op) in [Op::Controls, Op::Info, Op::State].into_iter().enumerate() {
         assert_eq!(web(&mut r, &mut s, 1 + i as u64, op, &[]).unwrap().0, 0);
     }
+}
+
+/// An image that is no multiple of a piece or a sector.
+fn image() -> Vec<u8> {
+    (0..9 * 1024 + 20).map(|i| (i * 7 / 3) as u8).collect()
+}
+
+fn head(number: u32, image: &[u8], model: &str) -> Vec<u8> {
+    let key = p256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+    let signed = release::Release::new(number, image).unwrap().encode(model).unwrap();
+    release::tests::sign(&key, &signed).to_vec()
+}
+
+/// What an answer says: the refusal, the seconds left, the number that runs, the one that comes, and
+/// how much of it is here.
+type Report = (u8, u16, u32, u32, u32);
+const NO_REFUSAL: u8 = 0;
+
+/// Somebody with the PIN who sends updates.
+struct Sender {
+    phone: Session,
+    id: u64,
+}
+
+impl Sender {
+    fn new() -> (Rig, Self) {
+        let (mut r, mut p) = alone();
+        let phone = p.connect(&mut r);
+        (r, Self { phone, id: 0 })
+    }
+    fn send(&mut self, r: &mut Rig, step: u8, args: &[&[u8]]) -> Report {
+        let args = [&[step][..], &args.concat()].concat();
+        self.report(r, &args)
+    }
+    fn report(&mut self, r: &mut Rig, args: &[u8]) -> Report {
+        self.id += 1;
+        let (status, answer) = web(r, &mut self.phone, self.id, Op::Update, args).unwrap();
+        assert_eq!(status, Status::Ok as u8);
+        let mut a = Reader(&answer);
+        let left = |a: &mut Reader| a.array().map(u16::from_le_bytes).unwrap();
+        let out = (a.u8().unwrap(), left(&mut a), a.u32().unwrap(), a.u32().unwrap(), a.u32().unwrap());
+        assert!(a.0.is_empty());
+        out
+    }
+    fn piece(&mut self, r: &mut Rig, number: u32, offset: usize, piece: &[u8]) -> Report {
+        self.send(r, update::WRITE, &[&number.to_le_bytes(), &(offset as u32).to_le_bytes(), piece])
+    }
+    /// Sends everything from this offset on.
+    fn rest(&mut self, r: &mut Rig, number: u32, from: usize, image: &[u8]) {
+        for (i, piece) in image[from..].chunks(update::PIECE).enumerate() {
+            let at = from + i * update::PIECE;
+            assert_eq!(self.piece(r, number, at, piece), (NO_REFUSAL, 0, 3, number, (at + piece.len()) as u32));
+        }
+    }
+}
+
+use msg::update::{self, Refusal};
+
+#[test]
+fn new_firmware_starts_only_when_all_of_it_is_there() {
+    let (mut r, mut s) = Sender::new();
+    let image = image();
+    let four = 4u32.to_le_bytes();
+    assert_eq!(s.report(&mut r, &[]), (NO_REFUSAL, 0, 3, 0, 0));
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&head(4, &image, "fake")]), (NO_REFUSAL, 0, 3, 4, 0));
+    s.rest(&mut r, 4, 0, &image[..4096]);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&four]).0, Refusal::Unexpected as u8);
+
+    // The connection breaks, and somebody else goes on: the hub, on the cable.
+    r.node.config.hub = Some(r.hub.public);
+    let mut hub = r.connect(Link::Usb, 1);
+    let begin = [&[update::BEGIN][..], &head(4, &image, "fake")].concat();
+    assert_eq!(r.request(Link::Usb, &mut hub, 1, Op::Update, &begin), Status::Ok);
+    assert_eq!(s.report(&mut r, &[]), (NO_REFUSAL, 0, 3, 4, 4096));
+    s.rest(&mut r, 4, 4096, &image);
+
+    // The boot loader would not start it yet, whatever happens.
+    assert_eq!(r.node.platform.image[..4], [0xff; 4]);
+    assert_eq!(r.node.platform.image[4..image.len()], image[4..]);
+    assert!(r.node.platform.installed.is_none());
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&5u32.to_le_bytes()]).0, Refusal::Unexpected as u8);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&four]), (NO_REFUSAL, 0, 3, 0, 0));
+    assert_eq!(r.node.platform.image[..image.len()], image);
+    assert_eq!(r.node.platform.installed, Some(4));
+
+    // Nobody touches it before the restart, which waits for the answer.
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&head(5, &image, "fake")]).0, Refusal::Busy as u8);
+    r.node.poll();
+    assert!(!r.node.platform.rebooted);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    assert!(r.node.platform.rebooted);
+}
+
+#[test]
+fn firmware_that_the_owner_did_not_sign_goes_nowhere() {
+    let (mut r, mut s) = Sender::new();
+    let image = image();
+    let good = head(4, &image, "fake");
+    let mut forged = good.clone();
+    forged[30] ^= 1;
+    let too_big = vec![0; Fake::IMAGE_SIZE as usize + 4];
+    for (head, refusal) in [
+        (forged, Refusal::NotSigned),
+        (head(4, &image, "ESP32-C6"), Refusal::OtherModel),
+        (head(3, &image, "fake"), Refusal::Old),
+        (head(4, &too_big, "fake"), Refusal::TooBig),
+        (head(4, &[], "fake"), Refusal::TooBig),
+        (head(4, &image[..5], "fake"), Refusal::TooBig),
+        (good[..good.len() - 1].to_vec(), Refusal::Unexpected),
+    ] {
+        assert_eq!(s.send(&mut r, update::BEGIN, &[&head]), (refusal as u8, 0, 3, 0, 0));
+    }
+    assert_eq!(s.piece(&mut r, 4, 0, &image[..1024]).0, Refusal::Unexpected as u8);
+    assert_eq!(s.piece(&mut r, 0, 0, &image[..1024]).0, Refusal::Unexpected as u8);
+    assert_eq!(s.send(&mut r, 99, &[]).0, Refusal::Unexpected as u8);
+    assert!(r.node.platform.image.is_empty());
+
+    // Only the right piece fits, and the answer says which one that is.
+    s.send(&mut r, update::BEGIN, &[&good]);
+    s.rest(&mut r, 4, 0, &image[..2048]);
+    let end = u32::MAX as usize;
+    for (number, at, len) in
+        [(4, 0, 1024), (4, 1024, 1024), (4, 3072, 1024), (4, end, 1024), (4, 2048, 1023), (4, 2048, 0), (5, 2048, 1024)]
+    {
+        let refused = (Refusal::Unexpected as u8, 0, 3, 4, 2048);
+        assert_eq!(s.piece(&mut r, number, at, &image[..len]), refused, "{number} {at} {len}");
+    }
+
+    // One changed bit somewhere, and everything has to come again.
+    let mut changed = image.clone();
+    changed[5000] ^= 1;
+    s.rest(&mut r, 4, 2048, &changed);
+    let install = |s: &mut Sender, r: &mut Rig| s.send(r, update::INSTALL, &[&4u32.to_le_bytes()]);
+    assert_eq!(install(&mut s, &mut r), (Refusal::Damaged as u8, 0, 3, 0, 0));
+    assert_eq!(r.node.platform.image[..4], [0xff; 4]);
+    assert!(r.node.platform.installed.is_none() && r.node.reboot_at.is_none());
+    s.send(&mut r, update::BEGIN, &[&good]);
+    s.rest(&mut r, 4, 0, &image);
+    assert_eq!(install(&mut s, &mut r).0, NO_REFUSAL);
+}
+
+#[test]
+fn another_release_starts_from_the_beginning() {
+    let (mut r, mut s) = Sender::new();
+    let image = image();
+    s.send(&mut r, update::BEGIN, &[&head(4, &image, "fake")]);
+    s.rest(&mut r, 4, 0, &image[..1024]);
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&head(5, &image, "fake")]), (NO_REFUSAL, 0, 3, 5, 0));
+    // A refused one changes nothing.
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&head(2, &image, "fake")]), (Refusal::Old as u8, 0, 3, 5, 0));
+    s.rest(&mut r, 5, 0, &image);
+}
+
+#[test]
+fn an_update_waits_for_the_relay() {
+    let (mut r, mut p, mut phone, gate, _) = gate_and_lamp();
+    let image = image();
+    let press = press(&r, gate, msg::PRESS);
+    assert_eq!(web(&mut r, &mut phone, 10, Op::Set, &press).unwrap().0, 0);
+    let mut s = Sender { phone: p.connect(&mut r), id: 0 };
+    let begin = head(4, &image, "fake");
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&begin]).0, Refusal::Busy as u8);
+    assert_eq!(s.send(&mut r, update::CONFIRM, &[&3u32.to_le_bytes()]).0, Refusal::Busy as u8);
+    assert_eq!(s.report(&mut r, &[]).0, NO_REFUSAL);
+    let end = r.node.pulses[0].1 - r.node.platform.now_ms();
+    r.tick(end);
+    r.node.poll();
+    let mut s = Sender { phone: p.connect(&mut r), id: 0 };
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&begin]).0, NO_REFUSAL);
+}
+
+#[test]
+fn flash_that_does_not_work_ends_an_update() {
+    let (mut r, mut s) = Sender::new();
+    let image = image();
+    s.send(&mut r, update::BEGIN, &[&head(4, &image, "fake")]);
+    r.node.platform.worn = true;
+    assert_eq!(s.piece(&mut r, 4, 0, &image[..1024]), (Refusal::Failed as u8, 0, 3, 4, 0));
+    // The same piece again, and now it works.
+    r.node.platform.worn = false;
+    s.rest(&mut r, 4, 0, &image);
+    r.node.platform.worn = true;
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&4u32.to_le_bytes()]).0, Refusal::Failed as u8);
+    assert!(r.node.reboot_at.is_none());
+}
+
+#[test]
+fn unproven_firmware_stays_only_when_somebody_says_so() {
+    let (mut r, mut s) = Sender::new();
+    r.node.on_trial();
+    r.tick(1500);
+    let all = PROVE_MS.div_ceil(1000) as u16;
+    assert_eq!(s.report(&mut r, &[]), (NO_REFUSAL, all - 1, 3, 0, 0));
+    // The other place holds the way back.
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&head(4, &image(), "fake")]).0, Refusal::OnTrial as u8);
+    // For somebody who believes that other firmware runs.
+    assert_eq!(s.send(&mut r, update::CONFIRM, &[&4u32.to_le_bytes()]).0, Refusal::Unexpected as u8);
+    r.node.platform.worn = true;
+    let confirm = |s: &mut Sender, r: &mut Rig| s.send(r, update::CONFIRM, &[&3u32.to_le_bytes()]);
+    assert_eq!(confirm(&mut s, &mut r), (Refusal::Failed as u8, all - 1, 3, 0, 0));
+    r.node.platform.worn = false;
+
+    // Whoever logged in meanwhile stays logged in.
+    let mut other = Phone::new(3);
+    other.login(&mut r, Place::Home, PIN).unwrap();
+    r.node.platform.saved = None;
+    assert_eq!(confirm(&mut s, &mut r), (NO_REFUSAL, 0, 3, 0, 0));
+    assert!(r.node.platform.confirmed);
+    assert!(r.node.platform.saved.as_ref().is_some_and(|(c, _)| c.phones == r.node.config.phones));
+    assert_eq!(confirm(&mut s, &mut r).0, NO_REFUSAL);
+    r.tick(PROVE_MS);
+    r.node.poll();
+    assert!(!r.node.platform.rebooted);
+}
+
+#[test]
+fn nobody_confirms_what_somebody_has_just_rejected() {
+    let (mut r, mut s) = Sender::new();
+    r.node.on_trial();
+    s.id += 1;
+    web(&mut r, &mut s.phone, s.id, Op::Reboot, &[]).unwrap();
+    assert_eq!(s.send(&mut r, update::CONFIRM, &[&3u32.to_le_bytes()]).0, Refusal::Busy as u8);
+    r.tick(GOODBYE_MS);
+    r.node.poll();
+    assert!(r.node.platform.rebooted && !r.node.platform.confirmed);
 }

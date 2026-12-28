@@ -1,10 +1,12 @@
 //! A device without hardware. Runs the same [`Node`] as the firmware.
 
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use std::{collections::HashMap, fs::File, io::Read, time::Instant};
 use watra_node::{
     AccessPoint, Net, Node, Platform,
     config::{Config, Tunnel, Wifi},
     history,
+    release::Release,
 };
 use watra_proto::{
     Link,
@@ -29,6 +31,19 @@ static ENTITIES: &[Entity<'static>] = &[
 pub const NETWORK: &str = "Symulowana";
 pub const PASSWORD: &str = "symulacja";
 
+const MODEL: &str = "Symulator";
+/// Everybody can know this key, so real devices must never take what it signed.
+const SECRET: [u8; 32] = [7; 32];
+const SECTOR: usize = 4096;
+
+/// A file with new firmware for a simulated device.
+pub fn release(number: u32, image: &[u8]) -> Vec<u8> {
+    let key = SigningKey::from_slice(&SECRET).expect("a valid key");
+    let signed = Release::new(number, image).and_then(|r| r.encode(MODEL)).expect("the name fits");
+    let signature: Signature = key.sign(&signed);
+    [&signed, &signature.to_bytes()[..], image].concat()
+}
+
 pub struct Sim {
     start: Instant,
     /// Packets to deliver.
@@ -44,6 +59,12 @@ pub struct Sim {
     pub tunnel: (Option<Tunnel>, bool),
     /// What a real device keeps in its flash.
     pub saved: Option<Config>,
+    firmware: String,
+    /// The place for new firmware, and the number of what was installed there.
+    pub image: Vec<u8>,
+    installed: Option<u32>,
+    /// The older firmware, while this one is on trial.
+    older: Option<String>,
     scan: bool,
     log: history::Memory,
     last: Option<u32>,
@@ -93,6 +114,10 @@ impl Sim {
             net: offline(),
             tunnel: (config.tunnel.clone(), true),
             saved: Some(config.clone()),
+            firmware: env!("CARGO_PKG_VERSION").into(),
+            image: vec![0; Self::IMAGE_SIZE as usize],
+            installed: None,
+            older: None,
             scan: false,
             log: history::Memory::default(),
             last: None,
@@ -100,11 +125,31 @@ impl Sim {
         sim.wifi_apply(config.wifi.as_ref());
         Node::new(sim, config)
     }
+
+    /// What a real device does after [`Platform::reboot`] or a power cut, with the same rules for new
+    /// firmware.
+    pub fn restart(self) -> Node<Sim> {
+        let mut node = Self::start(self.saved.expect("a device always has settings"));
+        (node.platform.firmware, node.platform.older) = match (self.installed, self.older) {
+            (Some(new), _) => (new.to_string(), Some(self.firmware)),
+            (None, Some(older)) => (older, None),
+            (None, None) => (self.firmware, None),
+        };
+        if node.platform.older.is_some() {
+            node.on_trial();
+        }
+        node
+    }
 }
 
 impl Platform for Sim {
-    const MODEL: &'static str = "Symulator";
-    const FIRMWARE: &'static str = env!("CARGO_PKG_VERSION");
+    const MODEL: &'static str = MODEL;
+    const KEY: &'static [u8] = include_bytes!("../../watra-node/src/test.pub");
+    const IMAGE_SIZE: u32 = 0x1f_0000;
+
+    fn firmware(&self) -> &str {
+        &self.firmware
+    }
 
     fn now_ms(&self) -> u64 {
         self.start.elapsed().as_millis() as u64 + 1000
@@ -125,6 +170,24 @@ impl Platform for Sim {
     fn history(&mut self, cursor: u32, out: &mut watra_proto::codec::Writer) -> Status {
         self.sample();
         if history::page(&mut self.log, 0, self.last.unwrap_or(0), cursor, out) { Status::Ok } else { Status::Failed }
+    }
+    fn image_erase(&mut self, offset: u32) -> bool {
+        self.image[offset as usize..][..SECTOR].fill(0xff);
+        true
+    }
+    fn image_write(&mut self, offset: u32, data: &[u8]) -> bool {
+        let place = &mut self.image[offset as usize..][..data.len()];
+        // As in real flash, a write only clears bits.
+        place.iter_mut().zip(data).for_each(|(old, new)| *old &= new);
+        place == data
+    }
+    fn image_select(&mut self, number: u32) -> bool {
+        self.installed = Some(number);
+        true
+    }
+    fn image_confirm(&mut self) -> bool {
+        self.older = None;
+        true
     }
     fn reboot(&mut self) {
         self.rebooted = true;

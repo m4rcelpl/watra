@@ -7,6 +7,7 @@ mod http;
 mod json;
 mod store;
 mod udp;
+mod update;
 mod usb;
 
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc, thread, time::Duration};
@@ -17,6 +18,7 @@ Usage: watra [options]
   --data <dir>      keys and settings (~/.watra)
   --web <dir>       serve the front end from a directory instead of the built-in copy
   --firmware <dir>  source of the firmware, for writing it to new boards (firmware)
+  --releases <dir>  signed firmware for updates (~/.watra-release)
   --bridge <app>    Bluetooth helper (bridge/macos/build/WatraBluetooth.app)
   --simulator <s>   also connect to a simulated device on a Unix socket";
 
@@ -25,6 +27,7 @@ struct Options {
     data: PathBuf,
     web: Option<PathBuf>,
     firmware: PathBuf,
+    releases: PathBuf,
     bridge: PathBuf,
     simulator: Option<PathBuf>,
 }
@@ -36,6 +39,7 @@ fn options() -> Result<Options, String> {
         data: home.join(".watra"),
         web: None,
         firmware: "firmware".into(),
+        releases: home.join(".watra-release"),
         bridge: "bridge/macos/build/WatraBluetooth.app".into(),
         simulator: None,
     };
@@ -50,6 +54,7 @@ fn options() -> Result<Options, String> {
             "--data" => o.data = value.into(),
             "--web" => o.web = Some(value.into()),
             "--firmware" => o.firmware = value.into(),
+            "--releases" => o.releases = value.into(),
             "--bridge" => o.bridge = value.into(),
             "--simulator" => o.simulator = Some(value.into()),
             _ => return Err(HELP.into()),
@@ -75,6 +80,8 @@ fn run(o: Options) -> std::io::Result<()> {
         let h = hub.clone();
         thread::spawn(move || usb::simulator(&h, &path));
     }
+    let (h, dir) = (hub.clone(), o.releases.clone());
+    thread::spawn(move || update::watch(&h, &dir));
     let h = hub.clone();
     thread::spawn(move || {
         loop {
@@ -85,7 +92,7 @@ fn run(o: Options) -> std::io::Result<()> {
 
     // The key is behind '#', so the browser never sends it in an address.
     println!("Watra: http://127.0.0.1:{}/#key={}", o.port, store::hex(&key));
-    http::run(http::Server { hub, key, port: o.port, firmware: o.firmware, web: o.web })
+    http::run(http::Server { hub, key, port: o.port, firmware: o.firmware, releases: o.releases, web: o.web })
 }
 
 fn main() -> ExitCode {

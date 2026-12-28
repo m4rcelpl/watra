@@ -12,6 +12,7 @@ mod flash;
 mod log;
 mod platform;
 mod radio;
+mod slots;
 mod usb;
 
 use alloc::{format, vec::Vec};
@@ -27,7 +28,7 @@ use platform::Esp;
 use watra_net::Endpoint;
 use watra_node::{
     Health, Node, Place,
-    config::{Config, Store},
+    config::{Config, Store, Unreadable},
 };
 use watra_proto::Link;
 
@@ -47,20 +48,39 @@ enum From {
     Ble(u16),
 }
 
+/// Firmware that cannot read the settings leaves them alone, because other firmware can. Only a person
+/// with a hand on the board decides that they are worth nothing.
+fn wait_for_reset(mut usb: usb::Usb, mut board: board::Board, mut store: Store<flash::Sectors>, mut rtc: Rtc) -> ! {
+    usb.log("settings of other firmware: install that one again, or hold BOOT for 10 s to erase them");
+    board.health = Some(Health::Failed);
+    loop {
+        rtc.rwdt.feed();
+        usb.poll(&mut |_| ());
+        board.poll(platform::now_ms());
+        if board.wants_reset() {
+            store.clear();
+            esp_hal::system::software_reset();
+        }
+    }
+}
+
 #[esp_hal::main]
 fn main() -> ! {
+    // Safety: nothing else runs yet. It comes first, because new firmware may crash in any line below.
+    let on_trial = unsafe { slots::start() };
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    esp_alloc::heap_allocator!(#[ram(reclaimed)] size: 64 * 1024);
-    esp_alloc::heap_allocator!(size: 160 * 1024);
 
-    // Restarts the chip if the loop below ever stops.
+    // Restarts the chip if the loop below ever stops, or never begins.
     let mut rtc = Rtc::new(p.RTC_TIMER);
     let watchdog = &mut rtc.rwdt;
     watchdog.set_timeout(RwdtStage::Stage0, Duration::from_secs(8));
     watchdog.enable();
 
+    esp_alloc::heap_allocator!(#[ram(reclaimed)] size: 64 * 1024);
+    esp_alloc::heap_allocator!(size: 160 * 1024);
+
     let mut usb = usb::Usb::new(p.USB_DEVICE, p.GPIO12, p.GPIO13);
-    usb.log(&format!("watra {} start, reset: {:?}", env!("CARGO_PKG_VERSION"), esp_hal::system::reset_reason()));
+    usb.log(&format!("watra {} start, reset: {:?}", platform::FIRMWARE, esp_hal::system::reset_reason()));
 
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0);
 
@@ -91,21 +111,27 @@ fn main() -> ! {
     });
 
     let (mut store, saved) = Store::open(flash::Sectors::new(p.FLASH));
+    // Only tools/test-rollback.sh builds firmware that breaks on purpose.
+    let saved = if option_env!("WATRA_BROKEN") == Some("settings") { Err(Unreadable) } else { saved };
     let mut power = LowPower::new(p.LPWR);
     // The first key needs radio entropy. Later, short wakes can skip the radio entirely.
     let start_radio = |peripheral| {
         let wifi = radio::Wifi::new(peripheral);
         (wifi, Trng::try_new().expect("the radio is on"))
     };
-    let (config, radio) = if let Some(config) = saved {
-        (config, Err(p.WIFI))
-    } else {
-        let radio = start_radio(p.WIFI);
-        let mut key = [0; 32];
-        radio.1.read(&mut key);
-        let config = Config::new(key);
-        store.save(&config, true);
-        (config, Ok(radio))
+    let (config, radio) = match saved {
+        Ok(Some(config)) => (config, Err(p.WIFI)),
+        // An update only comes to a device that has settings. The restart brings the older one back.
+        _ if on_trial => panic!("no settings that this new firmware can read"),
+        Err(Unreadable) => wait_for_reset(usb, board, store, rtc),
+        Ok(None) => {
+            let radio = start_radio(p.WIFI);
+            let mut key = [0; 32];
+            radio.1.read(&mut key);
+            let config = Config::new(key);
+            store.save(&config, true);
+            (config, Ok(radio))
+        }
     };
     watra_node::controls::at_rest(&config, |pin, value| board.write(pin, value));
     let public = watra_proto::noise::Keypair::from_secret(config.secret).public;
@@ -135,6 +161,10 @@ fn main() -> ! {
         node.is_paired(),
         esp_alloc::HEAP.free()
     ));
+    if on_trial {
+        node.on_trial();
+        node.platform.usb.log("new firmware on trial");
+    }
 
     let thread = esp_rtos::CurrentThreadHandle::get();
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
@@ -208,6 +238,15 @@ fn main() -> ! {
             node.platform.wifi.answer_tunnel(stream, answer);
         }
         node.poll();
+
+        // As above, only for the test.
+        match option_env!("WATRA_BROKEN") {
+            Some("panic") if now > 5_000 => panic!("broken on purpose"),
+            Some("hang") if now > 5_000 => loop {
+                core::hint::spin_loop();
+            },
+            _ => (),
+        }
 
         thread.delay(Duration::from_millis(1));
     }

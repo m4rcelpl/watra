@@ -56,7 +56,7 @@ Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granic
 
 ## Następne
 
-1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji. Miejsce na dwa obrazy jest już w `partitions.csv`.
+1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji, zobacz niżej.
 2. **Czujniki zewnętrzne**: DS18B20 (1-Wire), potem I²C (BME280, SHT4x). Dopiero to da temperaturę pokoju, bo czujnik w układzie mierzy sam układ.
 3. **Pomiar na pinach w trybie oszczędzania.** Po wybudzeniu piny są wyłączone, więc teraz działa tylko temperatura układu.
 4. **PWM** na pinach: ściemnianie i serwa.
@@ -66,6 +66,19 @@ Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granic
 8. **Hub na Linuksie** (np. Raspberry Pi): Bluetooth przez gniazdo HCI zamiast pomocnika macOS.
 9. **Autostart** huba jako usługi systemowej.
 10. **Kolejne płytki** z rodziny ESP32.
+
+### Aktualizacja przez sieć
+
+Aktualizuje hub albo telefon z PIN-em, zawsze po kliknięciu, tą samą zaszyfrowaną sesją co wszystko inne. Obraz jest podpisany kluczem właściciela, bo sam skradziony PIN nie może wystarczyć do wgrania obcego kodu. Serwera z aktualizacjami nie ma.
+
+Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmware (`watra-node/src/slots.rs`). Nowa wersja ma jeden start i 10 minut na potwierdzenie. Awaria przed pierwszą linią `main` wymaga kabla, dlatego wydanie podpisujemy dopiero po uruchomieniu na płytce.
+
+- [x] Powrót do starej wersji. Sprawdzony na płytce w trzech przypadkach (awaria, zawieszenie, brak potwierdzenia): `tools/test-rollback.sh`
+- [x] Ustawienia: nowa tożsamość tylko wtedy, gdy nic nie zapisano, żadnych zapisów w trakcie próby, format rośnie tylko na końcu. Na płytce sprawdzone, że wersja, która nie umie ich odczytać, niczego nie kasuje, a na próbie ustępuje starej
+- [x] Wydanie: `tools/release.sh` buduje firmware z numerem, uruchamia go na płytce i dopiero wtedy podpisuje. Klucz jest w `~/.watra-release`, hasło do niego w pęku kluczy macOS. Wydanie 1 zrobione na płytce
+- [x] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Na płytce: USB 50 s, Wi-Fi 60 s, Bluetooth 157 s, oba miejsca i powrót bez potwierdzenia: `tools/test-update.sh`
+- [x] Hub: przycisk, postęp, wynik próby. Potwierdza sam, gdy wróci wszystko, co działało przedtem. Na płytce: z wydania 3 do 4 w 64 s, a gdy hub zniknął w trakcie próby, sterownik po 10 minutach sam wrócił z 5 do 4
+- [x] Panel: wybór pliku w telefonie, wznawianie, ekran wersji na próbie. Na płytce: z wydania 4 do 5 przez Wi-Fi w Chrome, ze stroną przeładowaną w połowie, w niecałe 2 minuty. Na samym telefonie jeszcze nie
 
 ## Decyzje właściciela
 

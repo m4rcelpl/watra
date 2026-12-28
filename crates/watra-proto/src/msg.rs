@@ -73,6 +73,83 @@ pub enum Op {
     /// Answers with `[count u8]([entity][pin][inverted][pulse u16][name])*`, and then with
     /// `[count u8]([device_id of the key 4][entity][name])*`.
     Controls = 22,
+    /// New firmware, see [`update`].
+    Update = 23,
+}
+
+/// The arguments of [`Op::Update`] begin with one of these, or are empty to only ask. The answer is
+/// always a [`update::Report`]. Whoever lost the connection reads there how to go on.
+pub mod update {
+    use crate::{
+        codec::{Reader, Writer},
+        crypto::Rejected,
+    };
+
+    /// Bytes of the signed beginning of a file, before the image.
+    pub const HEAD: usize = 128;
+    /// `[beginning of the file]`, see `watra_node::release`. The same one again changes nothing.
+    pub const BEGIN: u8 = 1;
+    /// `[number u32][offset u32][piece]`, in order, each as long as [`PIECE`] except the last.
+    pub const WRITE: u8 = 2;
+    /// `[number u32]`: checks the whole, and restarts into it.
+    pub const INSTALL: u8 = 3;
+    /// `[number u32]`: the firmware that runs is good. Without this the older one comes back.
+    pub const CONFIRM: u8 = 4;
+    pub const PIECE: usize = 1024;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u8)]
+    pub enum Refusal {
+        /// Damaged, or not from the owner of the key.
+        NotSigned = 1,
+        OtherModel = 2,
+        /// Not newer than what runs. Old firmware may have holes that are known by now.
+        Old = 3,
+        TooBig = 4,
+        /// A relay is on for a moment, or the device restarts. Ask again soon.
+        Busy = 5,
+        /// What runs is not confirmed yet, and the only other place holds the way back.
+        OnTrial = 6,
+        /// No such step, or not the turn of this one.
+        Unexpected = 7,
+        /// What came is not what was signed. It has to come again from the beginning.
+        Damaged = 8,
+        /// The flash does not work.
+        Failed = 9,
+    }
+    /// The same for people who read JSON, from the first one on.
+    pub const NAMES: [&str; 9] =
+        ["not_signed", "other_model", "old_release", "too_big", "busy", "on_trial", "out_of_turn", "damaged", "failed"];
+
+    /// `[refusal u8][left u16][running u32][coming u32][received u32]`
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Report {
+        /// 0, or a [`Refusal`] of what was just asked for.
+        pub refusal: u8,
+        /// Seconds until the older firmware comes back. 0 when what runs is confirmed.
+        pub left: u16,
+        /// Number of the release that runs, 0 for firmware without one.
+        pub running: u32,
+        /// Number of the release that is coming, or 0, and how many bytes of its image are here.
+        pub coming: u32,
+        pub received: u32,
+    }
+
+    impl Report {
+        pub fn write(&self, w: &mut Writer) {
+            w.u8(self.refusal).raw(&self.left.to_le_bytes()).u32(self.running).u32(self.coming).u32(self.received);
+        }
+        pub fn read(data: &[u8]) -> Result<Self, Rejected> {
+            let mut r = Reader(data);
+            Ok(Self {
+                refusal: r.u8()?,
+                left: u16::from_le_bytes(r.array()?),
+                running: r.u32()?,
+                coming: r.u32()?,
+                received: r.u32()?,
+            })
+        }
+    }
 }
 
 /// Whether this may protect a device: not short, and not the first thing that everybody tries.
@@ -88,7 +165,7 @@ impl Op {
         use Op::*;
         [
             Info, Refresh, Set, Identify, Rename, WifiScan, WifiSet, WifiClear, Reboot, Unpair, State, Tunnel, Pin,
-            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls,
+            Bluetooth, Net, Setup, Reset, History, Control, Share, Controls, Update,
         ]
         .into_iter()
         .find(|op| *op as u8 == v)

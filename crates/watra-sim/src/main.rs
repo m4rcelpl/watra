@@ -222,7 +222,7 @@ fn main() -> std::io::Result<()> {
             println!("off for {seconds} s");
             (cable, hub) = (None, None);
             thread::sleep(Duration::from_secs(seconds.into()));
-            node = Sim::start(node.platform.saved.expect("a device always has settings"));
+            node = node.platform.restart();
         }
         thread::sleep(Duration::from_millis(2));
     }

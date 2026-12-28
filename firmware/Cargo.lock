@@ -2015,6 +2015,7 @@ version = "0.1.0"
 name = "watra-node"
 version = "0.1.0"
 dependencies = [
+ "p256",
  "watra-proto",
 ]
 

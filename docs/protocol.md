@@ -122,6 +122,45 @@ Nowy sterownik, czyli bez huba, PIN-u i telefonów, tworzy otwartą sieć `Watra
 
 Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Od tej chwili do restartu sterownik niczego już nie przyjmuje ani nie zapisuje. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
 
+## Ustawienia a zmiana firmware'u
+
+Po nieudanej aktualizacji wraca starsza wersja i musi zastać swoje ustawienia.
+
+- **Format tylko rośnie na końcu.** Starsza wersja pomija pola, których nie zna, a nowsza przyjmuje dla brakujących wartość domyślną. Pilnuje tego test ze stałymi bajtami.
+- **Wersja na próbie nie zmienia ustawień.** Każda zmiana, także parowanie i reset, kończy się odmową. Telefon może się zalogować PIN-em, a sterownik zapamięta go dopiero po potwierdzeniu tej wersji.
+- **Nieczytelne ustawienia to nie to samo co brak ustawień.** Nową tożsamość dostaje tylko płytka, na której nic nie zapisano albo został sam przerwany zapis. Wersja na próbie, która nie umie odczytać ustawień, od razu ustępuje starszej. Każda inna niczego nie kasuje, z nikim nie rozmawia i świeci na czerwono. Wtedy trzeba wgrać poprzedni firmware albo skasować wszystko, przytrzymując BOOT przez 10 s.
+- Liczy się tylko najnowsza kopia. Gdy jest nieczytelna, starsza nie wraca, bo mogłaby przywrócić cofnięte prawa.
+
+## Wydania firmware'u
+
+Plik wydania to 128 bajtów nagłówka i obraz: `WATRAFW1`, model (16 bajtów), numer wydania i rozmiar (po 4), SHA-256 obrazu i podpis ECDSA P-256 tego wszystkiego. Sterownik wie więc po pierwszych 128 bajtach, czy chce resztę.
+
+- Klucz publiczny jest wkompilowany w firmware (`crates/watra-node/src/release.pub`). Skradziony PIN ani przejęty hub nie wystarczą, żeby wgrać obcy kod.
+- Sterownik odrzuca wydanie dla innego modelu i każde, które nie jest nowsze od działającego, bo stare mogą mieć znane błędy.
+- `tools/release.sh` najpierw uruchamia obraz na płytce, a potem podpisuje dokładnie te same bajty.
+- Kto ma klucz i dostęp do sesji, może wgrać wszystko. Klucz leży poza repozytorium, a hasło do niego w pęku kluczy macOS, który pyta o zgodę. Utrata klucza oznacza, że następną aktualizację każdego sterownika trzeba wgrać kablem.
+
+## Aktualizacja
+
+`Update` (23) przyjmuje hub albo telefon z PIN-em, na każdym łączu. Hasło Bluetooth, link i telefon w trakcie pierwszej konfiguracji nie wystarczą.
+
+| Krok | Treść | Co robi |
+|---|---|---|
+| brak | | Tylko pyta o stan |
+| 1, początek | 128 bajtów nagłówka | Sprawdza podpis, model, numer i rozmiar. Niczego nie kasuje |
+| 2, kawałek | `[numer u32][miejsce u32][1024 bajty]` | Zapisuje i odczytuje z powrotem. Ostatni kawałek może być krótszy |
+| 3, instalacja | `[numer u32]` | Sprawdza sumę całości i uruchamia nową wersję na próbę |
+| 4, potwierdzenie | `[numer u32]` | Zostawia wersję, która działa |
+
+Każda odpowiedź jest taka sama: `[0 albo powód odmowy][sekundy do końca próby u16][działający numer u32][przesyłany numer u32][ile bajtów już jest u32]`. Po zerwanym połączeniu wystarczy więc powtórzyć początek i wysyłać od wskazanego miejsca, także innym łączem albo z innego urządzenia. Postęp jest tylko w pamięci, restart zaczyna przesyłanie od zera.
+
+- **Nic poza podpisanym obrazem nie wystartuje.** Pierwsze 4 bajty sterownik zapisuje dopiero po sprawdzeniu całości. Bez nich bootloader nie uruchomi obrazu, nawet gdy drugi jest uszkodzony.
+- **Zawsze jest dokąd wrócić.** Nowa wersja trafia do miejsca, z którego nic nie działa. Dopóki jest na próbie, sterownik nie przyjmie następnej, bo skasowałaby poprzednią.
+- **Próba trwa 10 minut** i kończy się powrotem do starej wersji, jeśli nikt nie potwierdzi nowej albo sterownik zrestartuje się wcześniej. Samo połączenie niczego nie potwierdza: po USB hub połączy się też z wersją, w której nie działa Wi-Fi.
+- **Kto wysłał, ten potwierdza.** Hub albo panel robi to sam, ale dopiero wtedy, gdy wróciło wszystko, co działało przed aktualizacją: Wi-Fi i tunel. Inaczej nie robi nic i po 10 minutach wraca stara wersja. Człowiek może też sam wybrać „Zostaw nową wersję” albo „Wróć do poprzedniej”.
+- **Hub bierze pliki `*.watra` z `~/.watra-release`** (opcja `--releases`) i proponuje najnowszy dla danego modelu. Podpisu nie sprawdza, bo decyduje sterownik. W panelu plik wybiera się w telefonie, a strona musi zostać otwarta do końca wysyłania. Po jej zamknięciu wybór tego samego pliku wznawia przesyłanie.
+- **Przekaźnik ma pierwszeństwo.** Zapis flasha zatrzymuje na chwilę cały sterownik, więc w trakcie impulsu odpowiada on „zajęty” na każdy krok, także na potwierdzenie. Tak samo przed restartem: nikt nie potwierdzi wersji, którą ktoś właśnie odrzucił.
+
 ## Encje
 
 Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wejście, światło, pin, przełącznik, przycisk), jednostką i nazwą. Hub i front-end nie znają konkretnych płytek.

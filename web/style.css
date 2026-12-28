@@ -71,6 +71,7 @@ button.quiet { border-color: transparent; background: none; }
 :focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 input[type=color] { padding: 4px; width: 56px; }
 input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--ember); width: 100%; }
+progress { accent-color: var(--ember); width: 100%; }
 
 .top {
   display: flex;

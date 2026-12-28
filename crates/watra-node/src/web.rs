@@ -242,7 +242,9 @@ impl<P: Platform> Node<P> {
         }
         list.push(phone);
         if !new {
-            self.platform.save(&self.config, false);
+            // If this fails, the phone has to log in again after a restart.
+            let config = self.config.clone();
+            self.save(&config, false);
         }
     }
 
