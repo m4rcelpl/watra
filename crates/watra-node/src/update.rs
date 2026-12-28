@@ -46,16 +46,16 @@ impl<P: Platform> Node<P> {
     fn step(&mut self, args: &mut Reader) -> Result<(), Refusal> {
         let wrong = |_: Rejected| Refusal::Unexpected;
         let step = args.u8().map_err(wrong)?;
+        // Every step stops the device for a moment, and a relay must not stay on for longer. Before a
+        // restart the new image is complete, or somebody has just decided to go back.
+        if !self.pulses.is_empty() || self.reboot_at.is_some() {
+            return Err(Refusal::Busy);
+        }
         if step == update::CONFIRM {
             return self.confirm(args.u32().map_err(wrong)?);
         }
         if self.prove_until.is_some() {
             return Err(Refusal::OnTrial);
-        }
-        // Everything below stops the device for a moment, and a relay must not stay on for longer.
-        // Before a restart the new image is complete, and nobody may touch it any more.
-        if !self.pulses.is_empty() || self.reboot_at.is_some() {
-            return Err(Refusal::Busy);
         }
         match step {
             update::BEGIN => {

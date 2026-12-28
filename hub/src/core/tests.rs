@@ -54,6 +54,10 @@ impl Rig {
                         }
                     }
                     n.poll();
+                    // An image of nines crashes, and nobody hears that it was installed.
+                    if n.platform.image.starts_with(&[9; 4]) {
+                        c.store(true, Ordering::Relaxed);
+                    }
                     std::mem::take(&mut n.platform.out)
                 };
                 for (link, mut p) in out {
@@ -414,8 +418,8 @@ fn updates_the_firmware_even_when_a_link_breaks() {
     r.hub.ble_found(PEER, &format!("Watra-{id}"));
     r.until("bluetooth", |r| r.link(2, "up"));
     restarts(&r, false);
-    crate::update::start(&r.hub, &dir, &id).unwrap();
-    assert_eq!(crate::update::start(&r.hub, &dir, &id), Err("updating".into()));
+    crate::update::start(&r.hub, &dir, &id, 2).unwrap();
+    assert_eq!(crate::update::start(&r.hub, &dir, &id, 2), Err("updating".into()));
     let part = |r: &Rig| r.hub.lock().devices[0].job.as_ref().unwrap().received;
     r.until("some of it", |r| part(r) > 4000);
     assert!(part(&r) < image.len() as u32);
@@ -429,7 +433,7 @@ fn updates_the_firmware_even_when_a_link_breaks() {
     let node = r.node.lock().unwrap();
     assert_eq!((node.platform.firmware(), &node.platform.saved.as_ref().unwrap().hub.is_some()), ("2", &true));
     drop(node);
-    assert_eq!(crate::update::start(&r.hub, &dir, &id), Err("no_release".into()));
+    assert_eq!(crate::update::start(&r.hub, &dir, &id, 2), Err("no_release".into()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -438,9 +442,10 @@ fn firmware_without_its_network_is_not_confirmed() {
     let dir = releases("bad", &[7; 4096]);
     let (r, id) = Rig::updatable("no-network", &dir);
     restarts(&r, true);
-    crate::update::start(&r.hub, &dir, &id).unwrap();
+    crate::update::start(&r.hub, &dir, &id, 2).unwrap();
     r.until("the new firmware", |r| r.update().get("running").int() == Some(2));
     thread::sleep(Duration::from_secs(3));
+    assert_eq!(r.hub.forget(&id), Err("on_trial".into()));
     // It is on the cable and answers, but that is not enough.
     assert!(r.step() == "check" && r.update().get("left").int::<u32>() > Some(500));
     // The end of its 10 minutes.
@@ -451,10 +456,32 @@ fn firmware_without_its_network_is_not_confirmed() {
     r.until("the old firmware", |r| r.update().get("offer").int() == Some(2));
 
     // A person may decide otherwise.
-    crate::update::start(&r.hub, &dir, &id).unwrap();
+    crate::update::start(&r.hub, &dir, &id, 2).unwrap();
     r.until("the new firmware", |r| r.update().get("running").int() == Some(2));
     crate::update::keep(&r.hub, &id).unwrap();
     r.until("the end", |r| r.step() == "done");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn firmware_that_crashed_does_not_come_a_second_time() {
+    let dir = releases("crash", &[9; 4096]);
+    let (r, id) = Rig::updatable("crash", &dir);
+    crate::update::start(&r.hub, &dir, &id, 2).unwrap();
+    r.until("the restart", |r| r.node.lock().unwrap().platform.rebooted);
+    let mut n = r.node.lock().unwrap();
+    let new = std::mem::replace(&mut *n, Sim::node("")).platform.restart();
+    assert_eq!(new.platform.firmware(), "2");
+    *n = new.platform.restart();
+    drop(n);
+    r.hub.port_closed(r.port());
+    r.cut.store(false, Ordering::Relaxed);
+    r.port.store(r.hub.port_opened("test", r.usb.clone()), Ordering::Relaxed);
+    r.until("the end", |r| r.step() == "failed");
+    assert_eq!(r.update().get("job").get("error").str(), Some("went_back"));
+    let n = r.node.lock().unwrap();
+    assert!(n.platform.firmware() == "0.1.0" && n.platform.image.iter().all(|b| *b == 0));
+    drop(n);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -465,13 +492,17 @@ fn what_the_device_refuses_ends_the_update() {
     let file = dir.join("Symulator-2.watra");
     let mut forged = std::fs::read(&file).unwrap();
     forged[100] ^= 1;
-    for (bytes, error) in [(&forged[..], "not_signed"), (&forged[..50], "not_signed")] {
-        std::fs::write(&file, bytes).unwrap();
-        crate::update::start(&r.hub, &dir, &id).unwrap();
-        r.until("the end", |r| r.step() == "failed");
-        assert_eq!(r.update().get("job").get("error").str(), Some(error));
+    std::fs::write(&file, &forged).unwrap();
+    crate::update::start(&r.hub, &dir, &id, 2).unwrap();
+    r.until("the end", |r| r.step() == "failed");
+    assert_eq!(r.update().get("job").get("error").str(), Some("not_signed"));
+    // Half a file does not even start.
+    for len in [50, forged.len() - 4] {
+        std::fs::write(&file, &forged[..len]).unwrap();
+        assert_eq!(crate::update::start(&r.hub, &dir, &id, 2), Err("not_signed".into()));
     }
-    assert_eq!(crate::update::start(&r.hub, &dir, "00000000"), Err("unknown_device".into()));
+    assert_eq!(crate::update::start(&r.hub, &dir, &id, 3), Err("no_release".into()));
+    assert_eq!(crate::update::start(&r.hub, &dir, "00000000", 2), Err("unknown_device".into()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -40,6 +40,9 @@ port=${1:-}
 . ../tools/board.sh
 last=$(git tag --list 'release-*' | sed 's/^release-//' | sort -n | tail -n 1)
 number=$((${last:-0} + 1))
+commit=$(git rev-parse HEAD)
+# As in a clone without the tags. Two different images must never have the same number.
+[ ! -e "$home/$model-$number.watra" ] || { echo "Release $number is there already, but its tag is not" >&2; exit 1; }
 echo "Release $number"
 ../tools/check.sh
 WATRA_RELEASE=$number cargo build --release
@@ -66,6 +69,7 @@ fi
 echo "macOS now asks for the password of the key"
 security find-generic-password -s "$item" -w | openssl dgst -sha256 -sign "$key" -passin stdin -out "$tmp/signature" "$tmp/head"
 release "$tmp/signature" >"$tmp/file"
+# Fails if somebody else took the number meanwhile.
+git tag "release-$number" "$commit"
 mv "$tmp/file" "$home/$model-$number.watra"
-git tag "release-$number"
 echo "OK: $home/$model-$number.watra"

@@ -48,10 +48,16 @@ pub fn watch(hub: &Hub, dir: &Path) {
     }
 }
 
-/// Starts to bring the newest release to a device. How it goes is part of the state of the hub.
-pub fn start(hub: &Arc<Hub>, dir: &Path, id: &str) -> Result<(), String> {
-    let (model, number) = hub.offer(id)?;
+/// Starts to bring a release to a device. How it goes is part of the state of the hub. The number is
+/// the one that somebody agreed to: a newer file may have come since.
+pub fn start(hub: &Arc<Hub>, dir: &Path, id: &str, number: u32) -> Result<(), String> {
+    let (model, _) = hub.offer(id)?;
     let file = fs::read(dir.join(format!("{model}-{number}.watra"))).map_err(|_| "no_release")?;
+    // The device checks the signature. But it would wait for the rest of half a file.
+    let word = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    if word(24) != Some(number) || word(28).map(|size| size as usize + HEAD) != Some(file.len()) {
+        return Err("not_signed".into());
+    }
     hub.start_job(id, number, file.len().saturating_sub(HEAD))?;
     let (hub, id) = (hub.clone(), id.to_string());
     thread::spawn(move || {
@@ -114,9 +120,12 @@ pub fn bring(hub: &Hub, id: &str, number: u32, file: &[u8]) -> Result<(), String
             Ok(r) if r.left == 0 => return Ok(()),
             Ok(_) => {
                 if ways(hub, id).is_ok_and(|now| now.0 >= before.0 && now.1 >= before.1) {
-                    // Whether that worked, the next round tells.
-                    ask(hub, id, &step(update::CONFIRM, number)).ok().map_or(Ok(()), |r| refused(&r))?;
-                    continue;
+                    match ask(hub, id, &step(update::CONFIRM, number)) {
+                        // The next round tells what became of it.
+                        Ok(r) if r.refusal == 0 => continue,
+                        Ok(r) if r.refusal != Refusal::Busy as u8 => return refused(&r),
+                        _ => (),
+                    }
                 }
             }
             Err(_) => (),
@@ -139,6 +148,9 @@ pub fn send(hub: &Hub, id: &str, number: u32, file: &[u8]) -> Result<(), String>
             // Also when the answer to the last step was lost.
             Ok(r) if accepted && r.running == number => return Ok(()),
             Ok(r) if r.refusal == 0 && args[0] == update::INSTALL => return Ok(()),
+            // Everything was there and now it is not, so it was installed. If the old firmware is back
+            // already, the new one failed, and nobody asked for a second try.
+            Ok(r) if r.refusal == 0 && most as usize == image.len() && r.received < most => return Ok(()),
             Ok(r) if r.refusal == 0 => {
                 accepted = true;
                 if r.received > most {
@@ -152,6 +164,10 @@ pub fn send(hub: &Hub, id: &str, number: u32, file: &[u8]) -> Result<(), String>
                 continue;
             }
             Ok(r) if r.refusal == Refusal::Busy as u8 => 500,
+            // Somebody else has started with another release. The last one counts.
+            Ok(r) if r.refusal == Refusal::Unexpected as u8 && r.coming != 0 && r.coming != number => {
+                return Err("updating".into());
+            }
             Ok(r) if r.refusal == Refusal::Unexpected as u8 && args != begin => {
                 args = begin.clone();
                 500

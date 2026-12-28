@@ -340,7 +340,7 @@ impl Server {
                 Op::WifiScan
             }
             "update" => {
-                update::start(&self.hub, &self.releases, id)?;
+                update::start(&self.hub, &self.releases, id, body.get("number").int().ok_or_else(bad)?)?;
                 return Ok(done);
             }
             "update-keep" => {

@@ -629,6 +629,11 @@ impl Hub {
     /// Removes a device. It forgets this hub too, if it can be reached.
     pub fn forget(&self, device: &str) -> Result<bool, String> {
         let erased = self.request(device, Op::Unpair, Vec::new()).is_ok();
+        // It keeps its settings during a trial, and nobody else could pair with it afterwards.
+        let trial = |d: &Device| d.update.as_ref().is_some_and(|(r, at)| at.elapsed().as_secs() < r.left.into());
+        if !erased && self.lock().device(device).is_some_and(trial) {
+            return Err("on_trial".into());
+        }
         self.remove(device)?;
         Ok(erased)
     }

@@ -41,7 +41,13 @@ pub enum Start {
 
 /// Call before anything that could go wrong. `running` is the slot of this image.
 pub fn start(flash: &mut impl Flash, running: usize) -> Start {
-    let Some((at, entry)) = on_trial(flash, running) else { return Start::Proven };
+    let (at, entry) = match on_trial(flash, running) {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return Start::Proven,
+        // Not knowing is no proof. Proven firmware only restarts once more, and new firmware must not
+        // stay just because of this.
+        Err(Unread) => return Start::Trial,
+    };
     // A start that leaves no mark could be repeated forever, so it does not count as the first.
     let first = entry[TRIED] == EMPTY && flash.write(at, TRIED, 0);
     if first && flash.read(at).is_some_and(|e| e[TRIED] == 0) {
@@ -53,7 +59,11 @@ pub fn start(flash: &mut impl Flash, running: usize) -> Start {
 
 /// Keeps the running image. Returns false when that is not certain.
 pub fn confirm(flash: &mut impl Flash, running: usize) -> bool {
-    let Some((at, _)) = on_trial(flash, running) else { return true };
+    let at = match on_trial(flash, running) {
+        Ok(Some((at, _))) => at,
+        Ok(None) => return true,
+        Err(Unread) => return false,
+    };
     flash.write(at, STATE, VALID) && flash.read(at).is_some_and(|e| e[STATE] == VALID)
 }
 
@@ -61,8 +71,9 @@ pub fn confirm(flash: &mut impl Flash, running: usize) -> bool {
 /// damaged image an entry may still point there, and whatever comes next would start without a trial.
 pub fn hold(flash: &mut impl Flash, running: usize) -> bool {
     match newest(flash) {
-        Some((_, e)) if slot(e[NUMBER]) == running => e[STATE] == VALID,
-        other => {
+        Err(Unread) => false,
+        Ok(Some((_, e))) if slot(e[NUMBER]) == running => e[STATE] == VALID,
+        Ok(other) => {
             let (at, number) = other.map_or((1, 0), |(at, e)| (at, e[NUMBER]));
             put(flash, at ^ 1, number, running, VALID)
         }
@@ -72,7 +83,7 @@ pub fn hold(flash: &mut impl Flash, running: usize) -> bool {
 /// Selects the image in the other place, on trial. The entry of the running one stays, as the way back.
 pub fn select(flash: &mut impl Flash, running: usize) -> bool {
     match newest(flash) {
-        Some((at, e)) if slot(e[NUMBER]) == running && e[STATE] == VALID => {
+        Ok(Some((at, e))) if slot(e[NUMBER]) == running && e[STATE] == VALID => {
             put(flash, at ^ 1, e[NUMBER], running ^ 1, EMPTY)
         }
         _ => false,
@@ -98,16 +109,18 @@ fn slot(number: u32) -> usize {
 
 /// The entry of the running image, if that is still on trial. After a damaged image the boot loader
 /// starts the other one and leaves the entry alone, and then it says nothing about us.
-fn on_trial(flash: &mut impl Flash, running: usize) -> Option<(usize, Entry)> {
-    let (at, entry) = newest(flash)?;
-    (slot(entry[NUMBER]) == running && entry[STATE] != VALID).then_some((at, entry))
+fn on_trial(flash: &mut impl Flash, running: usize) -> Result<Option<(usize, Entry)>, Unread> {
+    Ok(newest(flash)?.filter(|(_, e)| slot(e[NUMBER]) == running && e[STATE] != VALID))
 }
 
+/// An entry that could not be read may say anything.
+struct Unread;
+
 /// The entry that the boot loader follows, by its own rules.
-fn newest(flash: &mut impl Flash) -> Option<(usize, Entry)> {
+fn newest(flash: &mut impl Flash) -> Result<Option<(usize, Entry)>, Unread> {
     let valid = |e: &Entry| e[NUMBER] != EMPTY && !matches!(e[STATE], INVALID | ABORTED) && e[CRC] == crc(e[NUMBER]);
-    let entries = [0, 1].map(|at| flash.read(at).filter(valid).map(|e| (at, e)));
-    entries.into_iter().flatten().max_by_key(|(_, e)| e[NUMBER])
+    let entries = [(0, flash.read(0).ok_or(Unread)?), (1, flash.read(1).ok_or(Unread)?)];
+    Ok(entries.into_iter().filter(|(_, e)| valid(e)).max_by_key(|(_, e)| e[NUMBER]))
 }
 
 /// CRC-32 of the four bytes, but starting from zero.
@@ -126,13 +139,15 @@ mod tests {
         /// Images that pass the check of the boot loader.
         intact: [bool; 2],
         worn: bool,
+        /// This entry cannot be read.
+        unread: Option<usize>,
         /// The power goes out after this many changes.
         power: usize,
     }
 
     impl Flash for Chip {
         fn read(&mut self, entry: usize) -> Option<Entry> {
-            Some(self.entries[entry])
+            (self.unread != Some(entry)).then(|| self.entries[entry])
         }
         fn write(&mut self, entry: usize, word: usize, value: u32) -> bool {
             self.change(|c| c.entries[entry][word] &= value)
@@ -148,7 +163,7 @@ mod tests {
             let old = new as u32 ^ 1;
             let mut entries = [entry(old + 1, VALID), entry(old + 2, EMPTY)];
             entries.rotate_left(new);
-            Self { entries, intact: [true; 2], worn: false, power: usize::MAX }
+            Self { entries, intact: [true; 2], worn: false, unread: None, power: usize::MAX }
         }
         fn change(&mut self, f: impl FnOnce(&mut Self)) -> bool {
             if self.worn || self.power == 0 {
@@ -161,7 +176,7 @@ mod tests {
         /// The slot that starts.
         fn boot(&mut self) -> usize {
             self.power = usize::MAX;
-            let slot = newest(self).map_or(0, |(_, e)| slot(e[NUMBER]));
+            let slot = newest(self).ok().flatten().map_or(0, |(_, e)| slot(e[NUMBER]));
             if self.intact[slot] { slot } else { slot ^ 1 }
         }
     }
@@ -285,6 +300,18 @@ mod tests {
             c.entries = entries;
             assert_eq!(start(&mut c, 0), Start::Proven);
             assert_eq!(c.entries, entries);
+        }
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_proves_nothing() {
+        for entry in [0, 1] {
+            let mut c = Chip::updated(1);
+            c.unread = Some(entry);
+            let before = c.entries;
+            assert_eq!(start(&mut c, 1), Start::Trial);
+            assert!(!confirm(&mut c, 1) && !hold(&mut c, 0) && !select(&mut c, 0));
+            assert_eq!(c.entries, before);
         }
     }
 

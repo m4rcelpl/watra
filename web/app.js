@@ -958,7 +958,8 @@ function updateCard(device) {
   });
   start.addEventListener("click", async () => {
     if (!connection.hub) return file.click();
-    if (await confirm(`Zainstalować wydanie ${now.update.offer}?`, "Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli coś pójdzie źle, wróci do obecnej wersji.", "Zainstaluj")) run();
+    const { offer } = now.update;
+    if (await confirm(`Zainstalować wydanie ${offer}?`, "Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli coś pójdzie źle, wróci do obecnej wersji.", "Zainstaluj")) run(offer);
   });
   file.addEventListener("change", () => {
     const [chosen] = file.files;
@@ -988,7 +989,8 @@ function updateCard(device) {
       now = d;
       const u = d.update;
       const busy = u?.job?.step === "send" || u?.job?.step === "check";
-      const trial = Boolean(u?.left) && !busy;
+      // Also while somebody checks: without the internet for a moment, good firmware would go back.
+      const trial = Boolean(u?.left) && u.job?.step !== "send";
       const [kind, short, long] = u ? describe(u) : ["off", d.firmware ? "tylko kablem" : "nie wiadomo", "Ten firmware nie przyjmuje aktualizacji przez sieć. Wgraj nowszy raz, przez kabel USB."];
       part.status(d.online || busy ? kind : "off", d.online || busy ? short : "nie wiadomo");
       put(note, long);

@@ -159,7 +159,7 @@ Każda odpowiedź jest taka sama: `[0 albo powód odmowy][sekundy do końca pró
 - **Próba trwa 10 minut** i kończy się powrotem do starej wersji, jeśli nikt nie potwierdzi nowej albo sterownik zrestartuje się wcześniej. Samo połączenie niczego nie potwierdza: po USB hub połączy się też z wersją, w której nie działa Wi-Fi.
 - **Kto wysłał, ten potwierdza.** Hub albo panel robi to sam, ale dopiero wtedy, gdy wróciło wszystko, co działało przed aktualizacją: Wi-Fi i tunel. Inaczej nie robi nic i po 10 minutach wraca stara wersja. Człowiek może też sam wybrać „Zostaw nową wersję” albo „Wróć do poprzedniej”.
 - **Hub bierze pliki `*.watra` z `~/.watra-release`** (opcja `--releases`) i proponuje najnowszy dla danego modelu. Podpisu nie sprawdza, bo decyduje sterownik. W panelu plik wybiera się w telefonie, a strona musi zostać otwarta do końca wysyłania. Po jej zamknięciu wybór tego samego pliku wznawia przesyłanie.
-- **Przekaźnik ma pierwszeństwo.** Zapis flasha zatrzymuje na chwilę cały sterownik, więc w trakcie impulsu odpowiada on „zajęty”.
+- **Przekaźnik ma pierwszeństwo.** Zapis flasha zatrzymuje na chwilę cały sterownik, więc w trakcie impulsu odpowiada on „zajęty” na każdy krok, także na potwierdzenie. Tak samo przed restartem: nikt nie potwierdzi wersji, którą ktoś właśnie odrzucił.
 
 ## Encje
 

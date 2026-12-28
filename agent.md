@@ -73,6 +73,6 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 - Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh` (najpierw zatrzymaj hub).
 - Bez sprzętu: `cargo run -p watra-sim -- /tmp/sim.sock "Test"` i `cargo run -p watra-hub -- --simulator /tmp/sim.sock`.
 - Panel bez sprzętu: symulator podaje go na `http://127.0.0.1:8480`.
-- Aktualizacja bez sprzętu: `cargo run -p watra-sim --example release -- 1 /tmp/wydania` robi wydanie dla symulatora, a hub czyta je z `--releases /tmp/wydania`.
+- Aktualizacja bez sprzętu: `cargo run -p watra-sim --example simulated_release -- 1 /tmp/wydania` robi wydanie dla symulatora, a hub czyta je z `--releases /tmp/wydania`.
 - Praca nad stroną bez przebudowy: `cargo run -p watra-hub -- --web web`.
 - W opisie zmiany piszemy, co sprawdzono na sprzęcie, a czego nie.

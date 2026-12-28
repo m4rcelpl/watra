@@ -1550,6 +1550,7 @@ fn an_update_waits_for_the_relay() {
     let mut s = Sender { phone: p.connect(&mut r), id: 0 };
     let begin = head(4, &image, "fake");
     assert_eq!(s.send(&mut r, update::BEGIN, &[&begin]).0, Refusal::Busy as u8);
+    assert_eq!(s.send(&mut r, update::CONFIRM, &[&3u32.to_le_bytes()]).0, Refusal::Busy as u8);
     assert_eq!(s.report(&mut r, &[]).0, NO_REFUSAL);
     let end = r.node.pulses[0].1 - r.node.platform.now_ms();
     r.tick(end);
@@ -1603,13 +1604,13 @@ fn unproven_firmware_stays_only_when_somebody_says_so() {
 }
 
 #[test]
-fn confirming_does_not_cancel_a_restart() {
+fn nobody_confirms_what_somebody_has_just_rejected() {
     let (mut r, mut s) = Sender::new();
     r.node.on_trial();
     s.id += 1;
     web(&mut r, &mut s.phone, s.id, Op::Reboot, &[]).unwrap();
-    s.send(&mut r, update::CONFIRM, &[&3u32.to_le_bytes()]);
+    assert_eq!(s.send(&mut r, update::CONFIRM, &[&3u32.to_le_bytes()]).0, Refusal::Busy as u8);
     r.tick(GOODBYE_MS);
     r.node.poll();
-    assert!(r.node.platform.rebooted);
+    assert!(r.node.platform.rebooted && !r.node.platform.confirmed);
 }

@@ -196,6 +196,9 @@ async function send(number, bytes) {
       const r = await take(...args);
       accepted = true;
       if (r.running === number || args[0][0] === STEP.install) return;
+      // Everything was there and now it is not, so it was installed. If the old firmware is back
+      // already, the new one failed, and nobody asked for a second try.
+      if (job.part === 1 && r.received < image.length) return;
       const part = r.received / image.length;
       if (part > job.part) [job.part, moved] = [part, Date.now()];
       args = r.received < image.length
@@ -205,6 +208,8 @@ async function send(number, bytes) {
     } catch (e) {
       // The answer to the last step got lost, and the new firmware runs already.
       if (accepted && e.report?.running === number) return;
+      // Somebody else has started with another release. The last one counts.
+      if (e.code === "out_of_turn" && e.report.coming && e.report.coming !== number) throw fail("updating");
       if (e.report && e.code !== "busy" && !(e.code === "out_of_turn" && args !== begin)) throw e;
       if (e.code === "unsupported" || e.code === "bad_request") throw e;
       if (e.code !== "busy") args = begin;
@@ -226,7 +231,7 @@ async function prove(number, before) {
       if (r.running === number && r.left && (await exclusive(async () => (await settings(), works()))).every((on, i) => on || !before[i]))
         r = await take([STEP.confirm], u32(number));
     } catch (e) {
-      if (e.report) throw e;
+      if (e.report && e.code !== "busy") throw e;
     }
     if (r && r.running !== number) throw fail("went_back");
     if (r && !r.left) return;
@@ -243,12 +248,15 @@ export async function update(id, file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   // The device checks the signature. This only keeps the number of some other file off the screen.
   if (bytes.length <= HEAD || new TextDecoder().decode(bytes.subarray(0, 8)) !== "WATRAFW1") throw fail("not_signed");
-  const number = new DataView(bytes.buffer).getUint32(24, true);
-  const before = works();
+  const [number, size] = [24, 28].map((at) => new DataView(bytes.buffer).getUint32(at, true));
+  // The device would wait for the rest of half a file.
+  if (size !== bytes.length - HEAD) throw fail("not_signed");
   job = { number, part: 0, step: "send", error: null, over: false };
   // A phone that falls asleep only makes a pause, but a long one.
   const awake = await navigator.wakeLock?.request("screen").catch(() => null);
   (async () => {
+    // What the page knows may be some seconds old.
+    const before = await exclusive(async () => (await openAgain(), await settings(), works()));
     await send(number, bytes);
     job.step = "check";
     await prove(number, before);
