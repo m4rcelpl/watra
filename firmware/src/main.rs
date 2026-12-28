@@ -167,7 +167,7 @@ fn main() -> ! {
     }
 
     let thread = esp_rtos::CurrentThreadHandle::get();
-    let mut starts = starts::Starts::open(on_trial);
+    let mut starts = starts::Starts::open();
     let (mut wifi_off, mut bluetooth_off) = (Some(p.WIFI), Some(p.BT));
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
     let mut next_health = 0;
@@ -178,11 +178,17 @@ fn main() -> ! {
         let hosting = node.wants_setup_network();
         // A device that nobody uses over Bluetooth stays silent there.
         let bluetooth = node.uses_bluetooth();
+        // A radio that does not start may hang until the watchdog comes, and a relay cannot wait for that.
+        let (quiet, proven) = (!node.is_pulsing(), node.is_proven());
         let Esp { wifi, ble, usb, .. } = &mut node.platform;
-        if starts.run(Radio::Wifi, &mut wifi_off, now, |device| wifi.start(device)) {
+        wifi.host(hosting, &name);
+        if quiet && starts.run(Radio::Wifi, &mut wifi_off, now, proven, |device| wifi.start(device)) {
             usb.log(&format!("Wi-Fi runs, heap free: {}", esp_alloc::HEAP.free()));
         }
-        if bluetooth && starts.run(Radio::Bluetooth, &mut bluetooth_off, now, |device| ble.start(device)) {
+        if quiet
+            && bluetooth
+            && starts.run(Radio::Bluetooth, &mut bluetooth_off, now, proven, |device| ble.start(device))
+        {
             usb.log(&format!("Bluetooth runs, heap free: {}", esp_alloc::HEAP.free()));
         }
         if now >= next_health {
@@ -195,7 +201,6 @@ fn main() -> ! {
             }
         }
         let esp = &mut node.platform;
-        esp.wifi.host(hosting, &name);
         esp.usb.poll(&mut |p| packets.push((From::Usb, p.to_vec())));
         esp.wifi.poll(now, &mut |from, p| packets.push((From::Wifi(from), p.to_vec())));
         esp.ble.poll(now, bluetooth, &mut |conn, p| packets.push((From::Ble(conn), p.to_vec())));

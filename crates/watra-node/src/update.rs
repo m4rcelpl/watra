@@ -48,7 +48,7 @@ impl<P: Platform> Node<P> {
         let step = args.u8().map_err(wrong)?;
         // Every step stops the device for a moment, and a relay must not stay on for longer. Before a
         // restart the new image is complete, or somebody has just decided to go back.
-        if !self.pulses.is_empty() || self.reboot_at.is_some() {
+        if self.is_pulsing() || self.reboot_at.is_some() {
             return Err(Refusal::Busy);
         }
         if step == update::CONFIRM {

@@ -9,7 +9,7 @@ Open the **Security** tab of this repository on GitHub and choose **Report a vul
 Please include:
 
 - what an attacker can do, and what they need for it: the same network, a link, the board in their hand
-- how to repeat it, best with the simulator (`cargo run -p watra-sim`)
+- how to repeat it, best with the simulator (`cargo run -p watra-sim -- /tmp/sim.sock`)
 - the commit, or the number of the release that the panel shows
 
 Do not send your own PIN, keys, tunnel token, or anything from `~/.watra`. Test only devices that belong to you.

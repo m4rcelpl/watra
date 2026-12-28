@@ -256,6 +256,16 @@ impl<P: Platform> Node<P> {
         self.prove_until = Some(self.platform.now_ms() + PROVE_MS);
     }
 
+    /// Whether this firmware stays, see [`Node::on_trial`].
+    pub fn is_proven(&self) -> bool {
+        self.prove_until.is_none()
+    }
+
+    /// Whether a relay is on that has to go off in time. Nothing may stop the device meanwhile.
+    pub fn is_pulsing(&self) -> bool {
+        !self.pulses.is_empty()
+    }
+
     /// The clock that others see, in milliseconds.
     pub(crate) fn clock(&self) -> u32 {
         self.clock.wrapping_add(self.platform.now_ms() as u32)

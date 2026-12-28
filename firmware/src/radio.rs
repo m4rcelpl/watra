@@ -14,7 +14,8 @@ use esp_hal::{
 use esp_radio::{
     ble::{self, controller::BleConnector},
     wifi::{
-        AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, Interface, WifiController,
+        AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, ControllerConfig, Interface,
+        WifiController,
         ap::AccessPointConfig,
         scan::ScanConfig,
         sta::{ScanMethod, StationConfig},
@@ -121,8 +122,12 @@ impl Wifi {
 
     /// Panics when the radio does not work, see [`crate::starts`].
     pub fn start(&mut self, device: WIFI<'static>) {
-        let controller = WifiController::new(device, Default::default()).expect("Wi-Fi starts");
-        self.task = Some(Box::pin(connection(controller, self.shared.clone())));
+        // With its own network from the first moment, because adding that later starts the radio again.
+        let own = self.shared.borrow().own.clone();
+        let config =
+            ControllerConfig::default().with_initial_config(radio_config(StationConfig::default(), own.as_deref()));
+        let controller = WifiController::new(device, config).expect("Wi-Fi starts");
+        self.task = Some(Box::pin(connection(controller, self.shared.clone(), own)));
     }
 
     pub fn mac(&self) -> [u8; 6] {
@@ -292,10 +297,9 @@ async fn timeout<T>(ms: u64, f: impl Future<Output = T>) -> Option<T> {
 }
 
 /// Keeps the station connected to the wanted network, and makes the own one when asked to.
-async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared>>) {
+async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared>>, mut hosting: Option<String>) {
     // None after a change that ended the connection.
     let mut applied = Some(0);
-    let mut hosting = None;
     let (mut retry_at, mut retry_ms) = (0, 1000);
     let mut next_rssi = 0;
     loop {
