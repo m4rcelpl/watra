@@ -13,13 +13,15 @@ mod log;
 mod platform;
 mod radio;
 mod slots;
+mod starts;
 mod usb;
 
 use alloc::{format, vec::Vec};
 use esp_hal::{
     clock::CpuClock,
+    peripherals::{ADC1, RNG},
     ram,
-    rng::Trng,
+    rng::{Trng, TrngSource},
     rtc_cntl::{Rtc, RwdtStage, sleep::LowPower},
     time::Duration,
     timer::timg::TimerGroup,
@@ -29,8 +31,9 @@ use watra_net::Endpoint;
 use watra_node::{
     Health, Node, Place,
     config::{Config, Store, Unreadable},
+    starts::Radio,
 };
-use watra_proto::Link;
+use watra_proto::{Link, crypto::Random};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -64,11 +67,21 @@ fn wait_for_reset(mut usb: usb::Usb, mut board: board::Board, mut store: Store<f
     }
 }
 
+/// Needs no radio, so keys are safe even when none starts. Call before anything uses the ADC or a radio:
+/// the source is the noise of the ADC, and nobody else may use that meanwhile.
+fn seed(rng: RNG, adc: ADC1) -> Random {
+    let _source = TrngSource::new(rng, adc);
+    // Four times as much as needed, in case the noise is weak at first.
+    let mut seed = [0; 128];
+    Trng::try_new().expect("the source is on").read(&mut seed);
+    Random::new(&seed)
+}
+
 #[esp_hal::main]
 fn main() -> ! {
     // Safety: nothing else runs yet. It comes first, because new firmware may crash in any line below.
     let on_trial = unsafe { slots::start() };
-    let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    let mut p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     // Restarts the chip if the loop below ever stops, or never begins.
     let mut rtc = Rtc::new(p.RTC_TIMER);
@@ -84,6 +97,7 @@ fn main() -> ! {
 
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0);
 
+    let mut random = seed(p.RNG, p.ADC1.reborrow());
     let mut board = board::Board::new(board::Pins {
         rgb: p.GPIO15,
         rmt: p.RMT,
@@ -114,23 +128,15 @@ fn main() -> ! {
     // Only tools/test-rollback.sh builds firmware that breaks on purpose.
     let saved = if option_env!("WATRA_BROKEN") == Some("settings") { Err(Unreadable) } else { saved };
     let mut power = LowPower::new(p.LPWR);
-    // The first key needs radio entropy. Later, short wakes can skip the radio entirely.
-    let start_radio = |peripheral| {
-        let wifi = radio::Wifi::new(peripheral);
-        (wifi, Trng::try_new().expect("the radio is on"))
-    };
-    let (config, radio) = match saved {
-        Ok(Some(config)) => (config, Err(p.WIFI)),
+    let config = match saved {
+        Ok(Some(config)) => config,
         // An update only comes to a device that has settings. The restart brings the older one back.
         _ if on_trial => panic!("no settings that this new firmware can read"),
         Err(Unreadable) => wait_for_reset(usb, board, store, rtc),
         Ok(None) => {
-            let radio = start_radio(p.WIFI);
-            let mut key = [0; 32];
-            radio.1.read(&mut key);
-            let config = Config::new(key);
+            let config = Config::new(platform::random_key(&mut random));
             store.save(&config, true);
-            (config, Ok(radio))
+            config
         }
     };
     watra_node::controls::at_rest(&config, |pin, value| board.write(pin, value));
@@ -145,28 +151,24 @@ fn main() -> ! {
     // Not earlier, so that the short wakes stay dark.
     board.health = Some(Health::Busy);
     board.poll(platform::now_ms());
-    let (mut wifi, trng) = radio.unwrap_or_else(start_radio);
+    let mut wifi = radio::Wifi::new();
     wifi.apply(config.wifi.as_ref());
     wifi.apply_tunnel(config.tunnel.as_ref());
 
-    let ble = radio::Ble::new(p.BT);
-    let mut node = Node::new(Esp { usb, wifi, ble, board, store, trng, log, power }, config);
-    let id = u32::from_be_bytes(node.id());
+    let id = u32::from_be_bytes(watra_proto::crypto::device_id(&public));
     let name = format!("Watra-{id:08x}");
-    node.platform.ble.set_name(&name);
-    node.platform.wifi.set_name(format!("watra-{id:08x}"));
-    node.platform.usb.log(&format!(
-        "id {id:08x}, new: {}, paired: {}, heap free: {}",
-        node.is_new(),
-        node.is_paired(),
-        esp_alloc::HEAP.free()
-    ));
+    wifi.set_name(format!("watra-{id:08x}"));
+    let ble = radio::Ble::new(&name);
+    let mut node = Node::new(Esp { usb, wifi, ble, board, store, random, log, power }, config);
+    node.platform.usb.log(&format!("id {id:08x}, new: {}, paired: {}", node.is_new(), node.is_paired()));
     if on_trial {
         node.on_trial();
         node.platform.usb.log("new firmware on trial");
     }
 
     let thread = esp_rtos::CurrentThreadHandle::get();
+    let mut starts = starts::Starts::open();
+    let (mut wifi_off, mut bluetooth_off) = (Some(p.WIFI), Some(p.BT));
     let mut packets: Vec<(From, Vec<u8>)> = Vec::new();
     let mut next_health = 0;
     loop {
@@ -176,6 +178,19 @@ fn main() -> ! {
         let hosting = node.wants_setup_network();
         // A device that nobody uses over Bluetooth stays silent there.
         let bluetooth = node.uses_bluetooth();
+        // A radio that does not start may hang until the watchdog comes, and a relay cannot wait for that.
+        let (quiet, proven) = (!node.is_pulsing(), node.is_proven());
+        let Esp { wifi, ble, usb, .. } = &mut node.platform;
+        wifi.host(hosting, &name);
+        if quiet && starts.run(Radio::Wifi, &mut wifi_off, now, proven, |device| wifi.start(device)) {
+            usb.log(&format!("Wi-Fi runs, heap free: {}", esp_alloc::HEAP.free()));
+        }
+        if quiet
+            && bluetooth
+            && starts.run(Radio::Bluetooth, &mut bluetooth_off, now, proven, |device| ble.start(device))
+        {
+            usb.log(&format!("Bluetooth runs, heap free: {}", esp_alloc::HEAP.free()));
+        }
         if now >= next_health {
             next_health = now + 100;
             node.platform.board.health = Some(node.health());
@@ -186,7 +201,6 @@ fn main() -> ! {
             }
         }
         let esp = &mut node.platform;
-        esp.wifi.host(hosting, &name);
         esp.usb.poll(&mut |p| packets.push((From::Usb, p.to_vec())));
         esp.wifi.poll(now, &mut |from, p| packets.push((From::Wifi(from), p.to_vec())));
         esp.ble.poll(now, bluetooth, &mut |conn, p| packets.push((From::Ble(conn), p.to_vec())));
@@ -232,12 +246,8 @@ fn main() -> ! {
             node.platform.wifi.answer_web(&from, answer);
         }
         let internet = node.serves(Place::Internet);
-        let Esp { wifi, trng, .. } = &mut node.platform;
-        let mut random = || {
-            let mut key = [0; 32];
-            trng.read(&mut key);
-            key
-        };
+        let Esp { wifi, random, .. } = &mut node.platform;
+        let mut random = || platform::random_key(random);
         for (stream, mut packet) in wifi.poll_tunnel(now, internet, &mut random) {
             let answer = node.receive_web(Place::Internet, &mut packet);
             node.platform.wifi.answer_tunnel(stream, answer);

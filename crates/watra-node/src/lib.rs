@@ -13,6 +13,7 @@ pub mod controls;
 pub mod history;
 pub mod release;
 pub mod slots;
+pub mod starts;
 mod update;
 mod web;
 
@@ -253,6 +254,16 @@ impl<P: Platform> Node<P> {
     /// it changes no settings, because the older one has to find them as they were.
     pub fn on_trial(&mut self) {
         self.prove_until = Some(self.platform.now_ms() + PROVE_MS);
+    }
+
+    /// Whether this firmware stays, see [`Node::on_trial`].
+    pub fn is_proven(&self) -> bool {
+        self.prove_until.is_none()
+    }
+
+    /// Whether a relay is on that has to go off in time. Nothing may stop the device meanwhile.
+    pub fn is_pulsing(&self) -> bool {
+        !self.pulses.is_empty()
     }
 
     /// The clock that others see, in milliseconds.

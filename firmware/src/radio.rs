@@ -14,7 +14,8 @@ use esp_hal::{
 use esp_radio::{
     ble::{self, controller::BleConnector},
     wifi::{
-        AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, Interface, WifiController,
+        AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, ControllerConfig, Interface,
+        WifiController,
         ap::AccessPointConfig,
         scan::ScanConfig,
         sta::{ScanMethod, StationConfig},
@@ -86,7 +87,8 @@ pub struct Wifi {
     /// In the network that the device makes itself.
     own: Side,
     shared: Rc<RefCell<Shared>>,
-    task: Pin<Box<dyn Future<Output = ()>>>,
+    /// None until the radio starts.
+    task: Option<Pin<Box<dyn Future<Output = ()>>>>,
     linked: bool,
     tunnel: Client,
     tunnel_to: Option<config::Tunnel>,
@@ -103,21 +105,29 @@ fn transmit(port: &mut Interface, frame: &[u8]) -> bool {
 }
 
 impl Wifi {
-    pub fn new(device: WIFI<'static>) -> Self {
-        let (home, own) = (Side::new(Interface::station()), Side::new(Interface::access_point()));
-        let controller = WifiController::new(device, Default::default()).expect("Wi-Fi starts");
-        let shared = Rc::new(RefCell::new(Shared::default()));
+    /// Everything but the radio, so that the rest of the device does not depend on it.
+    pub fn new() -> Self {
         Self {
-            home,
-            own,
-            task: Box::pin(connection(controller, shared.clone())),
-            shared,
+            home: Side::new(Interface::station()),
+            own: Side::new(Interface::access_point()),
+            shared: Default::default(),
+            task: None,
             linked: false,
             tunnel: Client::default(),
             tunnel_to: None,
             hub: None,
             answer_to: None,
         }
+    }
+
+    /// Panics when the radio does not work, see [`crate::starts`].
+    pub fn start(&mut self, device: WIFI<'static>) {
+        // With its own network from the first moment, because adding that later starts the radio again.
+        let own = self.shared.borrow().own.clone();
+        let config =
+            ControllerConfig::default().with_initial_config(radio_config(StationConfig::default(), own.as_deref()));
+        let controller = WifiController::new(device, config).expect("Wi-Fi starts");
+        self.task = Some(Box::pin(connection(controller, self.shared.clone(), own)));
     }
 
     pub fn mac(&self) -> [u8; 6] {
@@ -209,7 +219,11 @@ impl Wifi {
     }
 
     pub fn scan_result(&mut self) -> Option<Vec<AccessPoint>> {
-        self.shared.borrow_mut().scan.take()
+        let mut s = self.shared.borrow_mut();
+        if self.task.is_none() && core::mem::take(&mut s.scan_wanted) {
+            return Some(Vec::new());
+        }
+        s.scan.take()
     }
 
     pub fn rssi(&self) -> i32 {
@@ -222,14 +236,14 @@ impl Wifi {
         let state = match (&s.wanted, ip) {
             (None, _) => NetState::Off,
             (_, Some(_)) => NetState::Online,
-            _ if !s.failure.is_empty() => NetState::Failed,
+            _ if !s.failure.is_empty() || self.task.is_none() => NetState::Failed,
             _ => NetState::Connecting,
         };
         Net {
             state,
             ip: ip.unwrap_or_default(),
             ssid: s.wanted.as_ref().map(|w| w.ssid.clone()).unwrap_or_default(),
-            detail: s.failure.clone(),
+            detail: if self.task.is_none() { "RadioFailed".into() } else { s.failure.clone() },
             tunnel: self.tunnel.state(),
             tunnel_detail: self.tunnel.failure.clone().into_owned(),
         }
@@ -244,7 +258,9 @@ impl Wifi {
 
     pub fn poll(&mut self, now: u64, received: &mut dyn FnMut(Endpoint, &[u8])) {
         // The loop comes back every millisecond, so the task needs no wake-ups.
-        let _ = self.task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        if let Some(task) = &mut self.task {
+            let _ = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        }
 
         let linked = self.shared.borrow().linked;
         if linked != self.linked {
@@ -281,10 +297,9 @@ async fn timeout<T>(ms: u64, f: impl Future<Output = T>) -> Option<T> {
 }
 
 /// Keeps the station connected to the wanted network, and makes the own one when asked to.
-async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared>>) {
+async fn connection(mut wifi: WifiController<'static>, shared: Rc<RefCell<Shared>>, mut hosting: Option<String>) {
     // None after a change that ended the connection.
     let mut applied = Some(0);
-    let mut hosting = None;
     let (mut retry_at, mut retry_ms) = (0, 1000);
     let mut next_rssi = 0;
     loop {
@@ -401,7 +416,8 @@ fn access_points<E>(found: Option<Result<Vec<esp_radio::wifi::scan::AccessPointI
 }
 
 pub struct Ble {
-    hci: BleConnector<'static>,
+    /// None until the radio starts.
+    hci: Option<BleConnector<'static>>,
     host: watra_ble::Peripheral,
     /// Packets being put together, one for each connection.
     joiners: Vec<(u16, Box<frag::Joiner>)>,
@@ -413,11 +429,10 @@ pub struct Ble {
 }
 
 impl Ble {
-    pub fn new(device: BT<'static>) -> Self {
-        let config = ble::Config::default().with_max_connections(watra_ble::CONNECTIONS as u16);
+    pub fn new(name: &str) -> Self {
         Self {
-            hci: BleConnector::new(device, config).expect("Bluetooth starts"),
-            host: watra_ble::Peripheral::new("Watra"),
+            hci: None,
+            host: watra_ble::Peripheral::new(name),
             joiners: Vec::new(),
             buf: vec![0; 300],
             hub: None,
@@ -425,8 +440,10 @@ impl Ble {
         }
     }
 
-    pub fn set_name(&mut self, name: &str) {
-        self.host = watra_ble::Peripheral::new(name);
+    /// Panics when the radio does not work, see [`crate::starts`].
+    pub fn start(&mut self, device: BT<'static>) {
+        let config = ble::Config::default().with_max_connections(watra_ble::CONNECTIONS as u16);
+        self.hci = Some(BleConnector::new(device, config).expect("Bluetooth starts"));
     }
 
     pub fn send(&mut self, packet: &[u8]) {
@@ -436,11 +453,11 @@ impl Ble {
     }
 
     pub fn send_to(&mut self, conn: u16, packet: &[u8]) {
-        let Some(size) = self.host.piece_len(conn) else { return };
-        if !self.host.fits(conn, packet.len()) {
+        let Self { hci: Some(hci), host, .. } = self else { return };
+        let Some(size) = host.piece_len(conn) else { return };
+        if !host.fits(conn, packet.len()) {
             return;
         }
-        let Self { hci, host, .. } = self;
         frag::split(packet, size, |head, data| host.notify(conn, head, data, &mut write(hci)));
     }
 
@@ -450,7 +467,7 @@ impl Ble {
     }
 
     pub fn poll(&mut self, now: u64, on: bool, received: &mut dyn FnMut(u16, &[u8])) {
-        let Self { hci, host, joiners, buf, .. } = self;
+        let Self { hci: Some(hci), host, joiners, buf, .. } = self else { return };
         match (on, host.is_started()) {
             (true, false) => host.start(&mut write(hci)),
             (false, true) => host.stop(&mut write(hci)),

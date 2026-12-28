@@ -92,7 +92,17 @@ Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).
 
 ## Dokumentacja
 
-- [agent.md](agent.md): zasady repozytorium
+- [AGENTS.md](AGENTS.md): zasady repozytorium
 - [docs/protocol.md](docs/protocol.md): protokół i model zagrożeń
 - [docs/tunnel.md](docs/tunnel.md): dostęp z internetu
 - [PLAN.md](PLAN.md): co dalej
+- [SECURITY.md](SECURITY.md): jak zgłosić lukę w zabezpieczeniach (po angielsku)
+
+## Licencja
+
+Copyright 2026 Babui Marcel Garbarczyk. Kod jest dostępny na licencji [PolyForm Noncommercial 1.0.0](LICENSE.md). Rozstrzyga jej tekst, a w skrócie:
+
+- **Wolno** czytać kod, używać Watry u siebie, zmieniać ją i przekazywać dalej, jeśli cel jest niekomercyjny. Dotyczy to też szkół, organizacji charytatywnych i instytucji publicznych.
+- **Nie wolno** używać jej komercyjnie, sprzedawać ani budować na niej własnego biznesu.
+
+Watra to niezależny projekt. Nie jest powiązana z Apple, Cloudflare ani Espressif, a Apple jej nie certyfikowało. Cudze biblioteki, ich licencje i znaki towarowe opisuje [THIRD_PARTY.md](THIRD_PARTY.md) (po angielsku).

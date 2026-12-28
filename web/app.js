@@ -79,6 +79,7 @@ const WIFI_FAILURE = {
   HandshakeTimeout: "złe hasło",
   Timeout: "przekroczono czas",
   NoAddress: "sieć nie przydzieliła adresu",
+  RadioFailed: "Wi-Fi w sterowniku nie uruchomiło się",
   NotSaved: "sterownik nie mógł zapisać ustawień",
 };
 

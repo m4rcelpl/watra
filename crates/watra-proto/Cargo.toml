@@ -3,6 +3,7 @@ name = "watra-proto"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Wire protocol of Watra: Noise KK handshake, sealed transport, framing, message codec"
 
 # Only audited cryptographic primitives. Everything built on top is ours.

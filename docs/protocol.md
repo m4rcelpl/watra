@@ -34,6 +34,14 @@ Każde działające łącze ma stale własną sesję i ping co 2 sekundy. Hub wy
 
 Stan sterownik wysyła wszystkimi żywymi łączami naraz. Hub bierze pierwszą kopię.
 
+Awaria jednego łącza przy starcie nie zatrzymuje pozostałych:
+
+- Gdy radio sterownika nie uruchomi się, sterownik restartuje się raz, a potem działa bez tego radia. Następną próbę robi po minucie, a po każdej nieudanej czeka dwa razy dłużej, najwyżej 17 godzin. Każda nieudana próba to restart, który wyłącza wyjścia. Odłączenie zasilania kasuje to oczekiwanie.
+- Bluetooth uruchamia się dopiero wtedy, gdy ktoś go używa: po sparowaniu z hubem albo po ustawieniu hasła Bluetooth.
+- Klucze nie zależą od radia. Przy każdym starcie sterownik pobiera losowe ziarno z szumu przetwornika ADC i z niego wylicza kolejne klucze (HKDF).
+- Nowa wersja firmware'u na próbie nie omija radia, które wcześniej działało. Jego awaria kończy próbę powrotem do starej wersji.
+- Hub działa bez sieci i co 10 s próbuje ją otworzyć.
+
 ## Oszczędzanie energii
 
 Włącza je encja `power_save`, o tym samym numerze na każdej płytce. Ustawienie zostaje w pamięci sterownika.

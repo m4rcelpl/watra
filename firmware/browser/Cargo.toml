@@ -3,6 +3,7 @@ name = "watra-browser"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "PolyForm-Noncommercial-1.0.0"
 description = "The Watra protocol for the browser side of the web panel, as WebAssembly"
 
 [lib]

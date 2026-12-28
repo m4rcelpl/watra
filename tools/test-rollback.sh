@@ -1,15 +1,18 @@
 #!/bin/sh
 # Shows on a real board that firmware which breaks gives its place back. Run tools/flash.sh first:
 # this writes only the second place for firmware, so the first one and the settings stay.
-# Usage: tools/test-rollback.sh panic|hang|settings|silent [port]
+# Usage: tools/test-rollback.sh panic|hang|settings|wifi|bluetooth|silent [port]
 #   panic, hang: breaks 5 seconds after the start. settings: cannot read the settings
+#   wifi, bluetooth: that radio does not start. Bluetooth only does on a paired board
 #   silent: works, but nobody confirms it (10 minutes)
 set -eu
 cd "$(dirname "$0")/../firmware"
 case "${1:-}" in
-    panic | hang | settings) wait=60 ;;
-    silent) wait=630 ;;
-    *) sed -n '2,6s/^# //p' "../tools/$(basename "$0")" >&2; exit 2 ;;
+    panic | hang | settings) wait=60 radio= ;;
+    wifi) wait=60 radio=Wi-Fi ;;
+    bluetooth) wait=60 radio=Bluetooth ;;
+    silent) wait=630 radio= ;;
+    *) sed -n '2,7s/^# //p' "../tools/$(basename "$0")" >&2; exit 2 ;;
 esac
 port=${2:-}
 . ../tools/board.sh
@@ -49,8 +52,14 @@ listen
 end=$(($(date +%s) + wait))
 # The old firmware starts after a restart by software, the new one after that of espflash.
 until LC_ALL=C grep -aq 'start, reset: Some(CoreSw)' "$tmp/log" 2>/dev/null || [ "$(date +%s)" -ge "$end" ]; do sleep 1; done
+[ -z "$radio" ] || sleep 4
 stop_listening
-LC_ALL=C grep -aoE 'watra [0-9.]+ start, reset: [A-Za-z0-9()]+|new firmware on trial|panic: [a-z ]+|no settings that this new firmware can read' "$tmp/log" || true
+LC_ALL=C grep -aoE 'watra [0-9.]+ start, reset: [A-Za-z0-9()]+|new firmware on trial|broken on purpose|(Wi-Fi|Bluetooth) runs|no settings that this new firmware can read' "$tmp/log" || true
+# The new firmware never says this. The old one has to start the radio at once, without the wait after a failure.
+if [ -n "$radio" ] && ! LC_ALL=C grep -aq "$radio runs" "$tmp/log"; then
+    echo "FAILED: $radio does not run in the old firmware" >&2
+    exit 1
+fi
 # Only the new firmware itself erases its entry, and only at its second start.
 if [ "$(entry 0xe000)" = "$empty" ] && [ "$(entry 0xd000)" = "$first" ]; then
     [ "$(settings)" = "$before" ] || { echo "FAILED: the board went back, but its settings changed" >&2; exit 1; }
