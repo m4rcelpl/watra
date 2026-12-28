@@ -19,6 +19,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `esp-bootloader-esp-idf` | firmware | Tylko nagłówek obrazu, który sprawdza bootloader. Sam bootloader wgrywa `espflash` |
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
 | `p256` | protokół, tunel, sterownik, symulator | Prymityw: logowanie PIN-em (SPAKE2), TLS do Cloudflare i podpis wydań firmware'u |
+| `ed25519-dalek`, `crypto-bigint` | prototyp Apple Home | Prymitywy, których wymaga Apple: podpisy i liczby 3072-bitowe do parowania kodem. `crypto-bigint` i tak wchodzi już z `p256` |
 | `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
 
 Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash` (używa go też hub do wgrywania), Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
@@ -34,6 +35,8 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `crates/watra-net` | Stos IPv4 dla sterownika |
 | `crates/watra-panel` | Panel WWW, który sterownik podaje sam: HTTP, pliki strony i strona jednego przycisku dla kogoś z linkiem |
 | `crates/watra-tunnel` | Klient Cloudflare Tunnel: TLS 1.3, HTTP/2 i rejestracja, bez gniazd |
+| `crates/watra-hap` | Prototyp przełącznika dla Apple Home, bez gniazd. Firmware go jeszcze nie używa |
+| `crates/watra-json` | JSON dla huba i Apple Home |
 | `crates/watra-ble` | Host BLE dla sterownika |
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
 | `firmware` | ESP32-C6, osobny workspace, bo buduje się na inny procesor |
@@ -42,7 +45,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
-`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `PLAN.md` kolejne kroki.
+`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` prototyp dla Apple Home, `PLAN.md` kolejne kroki.
 
 ## Zasady kodu
 

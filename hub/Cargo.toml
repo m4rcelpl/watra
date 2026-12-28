@@ -10,6 +10,7 @@ name = "watra"
 path = "src/main.rs"
 
 [dependencies]
+watra-json = { path = "../crates/watra-json" }
 watra-proto = { path = "../crates/watra-proto" }
 
 [dev-dependencies]

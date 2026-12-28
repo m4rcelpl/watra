@@ -1,6 +1,12 @@
-//! JSON, just enough for the API and the settings file.
+//! JSON, just enough for the API and the settings file of the hub, and for Apple Home.
+#![no_std]
+#![forbid(unsafe_code)]
 
-use std::fmt::{self, Write};
+#[doc(hidden)]
+pub extern crate alloc;
+
+use alloc::{string::String, vec::Vec};
+use core::fmt::{self, Write};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
@@ -16,7 +22,7 @@ pub enum Json {
 #[macro_export]
 macro_rules! map {
     ($($k:literal : $v:expr),* $(,)?) => {
-        $crate::json::Json::Map(vec![$(($k.to_string(), $crate::json::Json::from($v))),*])
+        $crate::Json::Map($crate::alloc::vec![$(($crate::alloc::string::String::from($k), $crate::Json::from($v))),*])
     };
 }
 
@@ -66,7 +72,7 @@ impl Json {
     /// A whole number in the range of `T`.
     pub fn int<T: TryFrom<i64>>(&self) -> Option<T> {
         match self {
-            Json::Num(n) if n.fract() == 0.0 && n.abs() < 9e15 => T::try_from(*n as i64).ok(),
+            Json::Num(n) if n.abs() < 9e15 && *n as i64 as f64 == *n => T::try_from(*n as i64).ok(),
             _ => None,
         }
     }
@@ -228,6 +234,7 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
 
     #[test]
     fn roundtrip() {

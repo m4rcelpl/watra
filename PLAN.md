@@ -17,6 +17,7 @@
 - [ ] Bluetooth z iPhone'a, odłożony: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja. Na razie iPhone łączy się przez sieć
 - [x] Przyciski z impulsem na wyjściu, potrzebne do bramy, i linki do jednego przycisku dla rodziny
 - [ ] Jeszcze szybsze otwieranie bramy, zobacz niżej
+- [ ] Przycisk w Apple Home. Prototyp działa na komputerze z prawdziwym iPhone'em, zobacz [docs/apple-home.md](docs/apple-home.md). Następny krok to podłączenie do firmware'u
 
 ### Jak otwierać bramę jeszcze szybciej
 

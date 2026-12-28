@@ -178,6 +178,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "curve25519-dalek-derive",
+ "digest",
  "fiat-crypto",
  "rustc_version",
  "subtle",
@@ -228,6 +229,27 @@ dependencies = [
  "rfc6979",
  "signature",
  "zeroize",
+]
+
+[[package]]
+name = "ed25519"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
+dependencies = [
+ "signature",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
+dependencies = [
+ "curve25519-dalek",
+ "ed25519",
+ "sha2",
+ "subtle",
 ]
 
 [[package]]
@@ -526,13 +548,29 @@ name = "watra-ble"
 version = "0.1.0"
 
 [[package]]
+name = "watra-hap"
+version = "0.1.0"
+dependencies = [
+ "crypto-bigint",
+ "ed25519-dalek",
+ "sha2",
+ "watra-json",
+ "watra-proto",
+]
+
+[[package]]
 name = "watra-hub"
 version = "0.1.0"
 dependencies = [
+ "watra-json",
  "watra-node",
  "watra-proto",
  "watra-sim",
 ]
+
+[[package]]
+name = "watra-json"
+version = "0.1.0"
 
 [[package]]
 name = "watra-net"
