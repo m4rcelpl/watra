@@ -26,7 +26,8 @@ fn address(entry: usize) -> u32 {
 impl slots::Flash for Entries<'_> {
     fn read(&mut self, entry: usize) -> Option<Entry> {
         let mut words = [0; 8];
-        self.0.read(address(entry), &mut words).ok().map(|()| words)
+        // One bad moment would cost a restart, because not knowing counts as a trial.
+        (0..3).any(|_| self.0.read(address(entry), &mut words).is_ok()).then_some(words)
     }
     fn write(&mut self, entry: usize, word: usize, value: u32) -> bool {
         // Safety: `otadata` holds no code and is not memory mapped.
