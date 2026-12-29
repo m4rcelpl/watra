@@ -4,3 +4,4 @@ target/
 *.key
 .DS_Store
 /bridge/macos/build/
+.seacret
