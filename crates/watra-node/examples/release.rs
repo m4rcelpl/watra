@@ -2,14 +2,26 @@
 //!
 //! `release MODEL NUMBER IMAGE` prints what has to be signed. With the signature of that (a file, as
 //! openssl writes it) as the last argument it prints the whole file, but only if devices will take it.
+//! The image itself says what it was built for. Under another name it would drive the wrong pins.
 
 use std::{env, error::Error, fs, io::Write};
 use watra_node::release::{KEY, Release};
 
+/// A text in the description that every image has near its beginning, see `esp_app_desc` in the firmware.
+fn text(image: &[u8], at: usize) -> Option<&str> {
+    let field = image.get(at..at + 32)?;
+    std::str::from_utf8(field.split(|b| *b == 0).next()?).ok()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [model, number, image, signature @ ..] = &args[..] else { return Err("see tools/release.sh".into()) };
-    let (number, image) = (number.parse()?, fs::read(image)?);
+    let image = fs::read(image)?;
+    let (version, built_for) = (text(&image, 0x30), text(&image, 0x50));
+    if version != Some(number) || built_for != Some(model) {
+        return Err(format!("this image is {version:?} for {built_for:?}, not {number} for {model}").into());
+    }
+    let number = number.parse()?;
     let signed =
         Release::new(number, &image).and_then(|r| r.encode(model)).map_err(|_| "the image or the name is too long")?;
     let mut out = signed.to_vec();

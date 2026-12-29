@@ -862,9 +862,10 @@ impl Inner {
             })
             .chain(self.flashing.iter().map(|(name, (stage, part))| map! { "name": name.as_str(), "flashing": true, "stage": *stage, "part": *part }))
             .collect();
+        let boards: Vec<_> = crate::flash::boards().map(|(id, model)| map! { "id": id, "model": model }).collect();
         map! {
             "now": unix_ms(),
-            "hub": map! { "version": env!("CARGO_PKG_VERSION"), "id": hex(&device_id(&self.keys.public)), "bluetooth": self.ble_state },
+            "hub": map! { "version": env!("CARGO_PKG_VERSION"), "id": hex(&device_id(&self.keys.public)), "bluetooth": self.ble_state, "boards": boards },
             "found": ports,
             "devices": self.devices.iter().map(|d| d.snapshot(self.newest(d))).collect::<Vec<_>>(),
         }

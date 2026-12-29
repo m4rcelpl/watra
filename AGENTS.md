@@ -74,7 +74,9 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 
 ## Praca
 
-- Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh` (najpierw zatrzymaj hub).
+- Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh esp32c6` albo `nanoc6` (najpierw zatrzymaj hub).
+- Nowa płytka z ESP32-C6 to wiersz w `firmware/boards.txt` (nazwa cechy i model), taka sama cecha w `firmware/Cargo.toml` oraz jej piny i model w `firmware/src/board.rs`. Budowanie, testy, instalator w panelu, wydania i aktualizacje bez kabla biorą ją z tej listy. Nie wpisujemy płytek nigdzie indziej.
+- Wydanie (`tools/release.sh`) obejmuje wszystkie płytki z listy, a każda musi najpierw uruchomić swój obraz. Bez kompletu wydanie jest niedokończone.
 - Bez sprzętu: `cargo run -p watra-sim -- /tmp/sim.sock "Test"` i `cargo run -p watra-hub -- --simulator /tmp/sim.sock`.
 - Panel bez sprzętu: symulator podaje go na `http://127.0.0.1:8480`.
 - Aktualizacja bez sprzętu: `cargo run -p watra-sim --example simulated_release -- 1 /tmp/wydania` robi wydanie dla symulatora, a hub czyta je z `--releases /tmp/wydania`.

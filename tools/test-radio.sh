@@ -11,10 +11,12 @@ case "${1:-}" in
     *) sed -n '2,5s/^# //p' "../tools/$(basename "$0")" >&2; exit 2 ;;
 esac
 port=${2:-}
+# The wrong one drives the wrong pins.
+board=${WATRA_BOARD:?Set WATRA_BOARD to a board from firmware/boards.txt}
 . ../tools/board.sh
 
 # Not where the hub looks for firmware, so that nobody installs this one by mistake.
-WATRA_BROKEN=$1 cargo build --release --target-dir target/broken
+WATRA_BROKEN=$1 cargo build --release --features "$board" --target-dir target/broken
 espflash flash --port "$port" --non-interactive --partition-table partitions.csv \
     --target-app-partition ota_0 --erase-parts otadata \
     target/broken/riscv32imac-unknown-none-elf/release/watra-esp32c6

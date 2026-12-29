@@ -5,7 +5,7 @@
 use crate::{core::Hub, json::Json, map, store::hex};
 use std::{
     io::{BufRead, BufReader, ErrorKind},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -13,12 +13,15 @@ use watra_proto::{crypto::device_id, msg::Op};
 
 const IMAGE: &str = "riscv32imac-unknown-none-elf/release/watra-esp32c6";
 
-fn image_dir(board: &str) -> Result<&'static str, String> {
-    match board {
-        "esp32c6" => Ok("target"),
-        "nanoc6" => Ok("target/nanoc6"),
-        _ => Err("bad_request".into()),
-    }
+/// The boards that there is firmware for: how the panel and the tools call each, and its model.
+pub fn boards() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("../../firmware/boards.txt").lines().filter_map(|line| line.split_once(' '))
+}
+
+/// Only for a name from the list, because it becomes a part of a path.
+fn image(firmware: &Path, board: &str) -> Result<PathBuf, String> {
+    let (id, _) = boards().find(|(id, _)| *id == board).ok_or("bad_request")?;
+    Ok(firmware.join("target").join(id).join(IMAGE))
 }
 
 struct Hardware {
@@ -44,7 +47,7 @@ fn espflash<T>(args: &[&str], files: &[&Path], run: impl Fn(&mut Command) -> std
     match run(Command::new("espflash").args(args).args(files)) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let cargo = std::env::var_os("CARGO_HOME")
-                .map(std::path::PathBuf::from)
+                .map(PathBuf::from)
                 .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")));
             run(Command::new(cargo.ok_or(e)?.join("bin/espflash")).args(args).args(files))
         }
@@ -106,7 +109,7 @@ pub struct Settings<'a> {
 
 /// Returns the device if it was set up, and why its network does not work, if it does not.
 pub fn run(hub: &Hub, port: u64, firmware: &Path, settings: &Settings) -> Result<Json, String> {
-    let (image, partitions) = (firmware.join(image_dir(settings.board)?).join(IMAGE), firmware.join("partitions.csv"));
+    let (image, partitions) = (image(firmware, settings.board)?, firmware.join("partitions.csv"));
     if !image.is_file() || !partitions.is_file() {
         return Err("no_firmware".into());
     }
@@ -308,10 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn only_known_profiles_select_an_image() {
-        assert_ne!(image_dir("esp32c6").unwrap(), image_dir("nanoc6").unwrap());
+    fn every_board_has_an_image_a_feature_and_a_name_of_its_own() {
+        let boards: Vec<_> = boards().collect();
+        let features = include_str!("../../firmware/Cargo.toml").split("[features]\n").nth(1).unwrap();
+        let features: Vec<_> =
+            features.lines().take_while(|l| !l.is_empty()).filter_map(|l| l.strip_suffix(" = []")).collect();
+        assert_eq!(boards.iter().map(|b| b.0).collect::<Vec<_>>(), features);
+        for (i, (id, model)) in boards.iter().enumerate() {
+            assert!(image(Path::new("f"), id).unwrap().starts_with(Path::new("f/target").join(id)));
+            // Releases are made for a model, and it has to fit into their head.
+            assert!(watra_node::release::Release::new(1, b"image").unwrap().encode(model).is_ok(), "{model}");
+            assert!(boards[..i].iter().all(|b| b.0 != *id && b.1 != *model));
+        }
         for board in ["", "../nanoc6", "esp32s3"] {
-            assert!(image_dir(board).is_err());
+            assert!(image(Path::new("f"), board).is_err());
         }
     }
 

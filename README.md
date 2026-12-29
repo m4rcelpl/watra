@@ -13,7 +13,7 @@ Własny, niezależny system smart home. Bez chmury, bez cudzych platform.
 Potrzebujesz Rusta z celami `riscv32imac-unknown-none-elf` i `wasm32-unknown-unknown`, `espflash`, `gzip`, a na macOS także Xcode Command Line Tools.
 
 ```sh
-tools/build-installer.sh                 # zbuduj oba warianty bez wgrywania
+tools/build-installer.sh                 # zbuduj firmware każdej płytki, bez wgrywania
 tools/build-bridge.sh                    # pomocnik Bluetooth (macOS)
 cargo run --release -p watra-hub         # uruchom panel na komputerze
 ```

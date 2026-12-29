@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build the two USB installer images without opening a serial port.
+# Builds the firmware for every board, for the hub to write to new ones. Does not touch any port.
 set -eu
 cd "$(dirname "$0")/../firmware"
-cargo build --release
-cargo build --release --features nanoc6 --target-dir target/nanoc6
+while read -r board _; do
+    cargo build --release --features "$board" --target-dir "target/$board"
+done <boards.txt

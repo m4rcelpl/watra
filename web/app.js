@@ -1473,8 +1473,7 @@ function flashForm(f, settings) {
   const fields = setupFields(false);
   const model = h("select", { required: true },
     h("option", { value: "", disabled: true, selected: true }, "Wybierz model płytki"),
-    h("option", { value: "nanoc6" }, "M5Stack NanoC6"),
-    h("option", { value: "esp32c6" }, "Standardowy ESP32-C6 (RGB na GPIO15)"));
+    ...latest.hub.boards.map(({ id, model }) => h("option", { value: id }, id === "esp32c6" ? "Standardowy ESP32-C6 (RGB na GPIO15)" : model)));
   const save = h(f.firmware ? "button" : "button.primary", { disabled: true }, f.firmware ? "Wgraj oprogramowanie ponownie" : "Zainstaluj Watrę");
   model.addEventListener("change", () => enable(save, Boolean(model.value)));
   const form = h("form.lines", {},

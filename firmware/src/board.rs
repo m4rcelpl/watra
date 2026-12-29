@@ -19,6 +19,9 @@ use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, Status, UNKNOWN, 
 #[cfg(not(feature = "nanoc6"))]
 use watra_proto::msg::START;
 
+/// As in boards.txt. Updates are made for a model, so a board with other pins needs another name.
+pub const MODEL: &str = if cfg!(feature = "nanoc6") { "M5Stack NanoC6" } else { "ESP32-C6" };
+
 pub const TEMPERATURE: u8 = 1;
 // 2 was the LED while it was a lamp. Now it shows how the device is doing, unless a control lights it.
 const BUTTON: u8 = 3;

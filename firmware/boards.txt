@@ -1,0 +1,2 @@
+esp32c6 ESP32-C6
+nanoc6 M5Stack NanoC6

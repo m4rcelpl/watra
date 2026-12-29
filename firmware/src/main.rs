@@ -35,7 +35,18 @@ use watra_node::{
 };
 use watra_proto::{Link, crypto::Random};
 
-esp_bootloader_esp_idf::esp_app_desc!();
+// tools/release.sh reads the version and the model from the image, so that it cannot sign the wrong one.
+esp_bootloader_esp_idf::esp_app_desc!(
+    platform::FIRMWARE,
+    board::MODEL,
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX,
+    esp_bootloader_esp_idf::SECURE_VERSION
+);
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {

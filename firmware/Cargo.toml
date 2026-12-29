@@ -6,7 +6,9 @@ publish = false
 license = "BSD-3-Clause"
 description = "Watra firmware for the ESP32-C6. Bare metal: no ESP-IDF, no operating system underneath"
 
+# One for every line of boards.txt.
 [features]
+esp32c6 = []
 nanoc6 = []
 
 [dependencies]
