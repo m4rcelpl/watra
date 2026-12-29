@@ -32,6 +32,17 @@ pub fn run(hub: Arc<Hub>) {
             names = now;
         }
         for name in ours.iter().filter(|n| !hub.is_flashing(n)) {
+            // A running Watra answers first. Only reset a silent board, once per connection.
+            if let Some(port) = hub.needs_probe(name) {
+                let hub = hub.clone();
+                thread::spawn(move || {
+                    if let Ok(name) = hub.lend_port(port) {
+                        let info = crate::flash::inspect(&name);
+                        hub.detected(name, info);
+                    }
+                });
+                continue;
+            }
             let mut set = open.lock().unwrap_or_else(|e| e.into_inner());
             if set.insert(name.clone()) {
                 let (hub, open, name) = (hub.clone(), open.clone(), name.clone());

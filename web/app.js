@@ -55,7 +55,10 @@ const ERROR = {
   stale: "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie.",
   failed: "Sterownik nie mógł tego wykonać ani zapisać. Nic się nie zmieniło, spróbuj ponownie.",
   no_tool: "Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash.",
-  no_firmware: "Brakuje zbudowanego firmware'u. Uruchom: cd firmware && cargo build --release.",
+  no_firmware: "Brakuje plików instalatora. Uruchom tools/build-installer.sh na komputerze z hubem.",
+  probe_failed: "Nie udało się rozpoznać układu. Odłącz i podłącz płytkę ponownie, trzymając przycisk BOOT.",
+  wrong_chip: "Watra wymaga ESP32-C6 z co najmniej 4 MB pamięci flash.",
+  boot_failed: "Oprogramowanie wgrane, ale Watra nie odpowiedziała. Podłącz płytkę ponownie i sprawdź stan w panelu.",
   flash_failed: "Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie.",
   wrong_token: "To nie jest token tunelu Cloudflare.",
   already_paired: "Sterownik jest już sparowany z innym hubem.",
@@ -977,7 +980,7 @@ function lightPart(device) {
     ["bad blink", "Szybko miga na czerwono", "trzymasz BOOT, zaraz skasuje ustawienia"],
   ];
   return {
-    root: setting("light", "Dioda na płytce", h("p", {}, "Na co dzień świeci najsłabiej, jak się da. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę."), h("div.row", {}, show),
+    root: setting("light", "Dioda na płytce", h("p", {}, "Na co dzień świeci słabo, żeby nie przeszkadzać w nocy. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę."), h("div.row", {}, show),
       h("ul.legend", {}, ...legend.map(([kind, name, what]) => h("li", {}, h(`span.dot.${kind.replace(" ", ".")}`), h("span", {}, h("b", {}, name), `: ${what}`))))).root,
     update(d) {
       enable(show, d.online);
@@ -1323,7 +1326,7 @@ const shape = (d) => [d.limited, ...d.entities.map((e) => `${e.id}:${e.kind}:${e
 
 let page = null;
 let selected = null;
-let foundKey = "";
+const cards = new Map();
 
 function render(state) {
   if (connection.hub) renderHub(state);
@@ -1343,11 +1346,16 @@ function renderHub({ hub, devices, found }) {
   const asleep = devices.filter((d) => d.wakes).length;
   put($("hub"), `${online} z ${devices.length} online${asleep ? `, ${asleep} śpi` : ""} · ${BLUETOOTH[hub.bluetooth] ?? "Bluetooth zatrzymany"}`);
 
-  const key = JSON.stringify(found);
-  if (key !== foundKey) {
-    foundKey = key;
-    $("found").replaceChildren(...found.map(foundCard));
+  // Only what changed is drawn again. Somebody may be filling in the form of another board.
+  for (const name of cards.keys()) if (!found.some((f) => f.name === name)) cards.delete(name);
+  for (const f of found) {
+    const key = installs(f) ? "install" : JSON.stringify(f);
+    if (cards.get(f.name)?.key !== key) cards.set(f.name, { key, ...(installs(f) ? installCard(f) : { root: foundCard(f) }) });
+    cards.get(f.name).update?.(f);
   }
+  const roots = found.map((f) => cards.get(f.name).root);
+  const shown = $("found").children;
+  if (shown.length !== roots.length || roots.some((r, i) => r !== shown[i])) $("found").replaceChildren(...roots);
 
   if (!devices.some((d) => d.id === selected)) selected = devices[0]?.id ?? null;
   const list = $("list");
@@ -1382,8 +1390,8 @@ function renderDevice(state) {
       page = "empty";
       $("device").replaceChildren(h("div.empty", {},
         h("h1", {}, "Podłącz pierwszy sterownik"),
-        h("p", {}, "Podłącz ESP32-C6 kablem USB do tego komputera. Pojawi się tutaj, także nowe, prosto z pudełka, i stąd wgrasz na nie Watrę."),
-        h("p.muted", {}, "Sterownik działa potem sam. Do huba dodasz go, jeśli chcesz.")));
+        h("p", {}, "Podłącz ESP32-C6 kablem USB do komputera, na którym działa hub. Pojawi się tutaj, także nowe, prosto z pudełka, i stąd wgrasz na nie Watrę."),
+        h("p.muted", {}, "Po instalacji hub sparuje sterownik przez USB. Wi-Fi i PIN możesz ustawić później.")));
     }
     return;
   }
@@ -1401,8 +1409,39 @@ function renderDevice(state) {
   page.update(device, state);
 }
 
+const INSTALL = [["check", "Sprawdzenie układu"], ["write", "Zapis Watry"], ["verify", "Sprawdzenie zapisu"], ["restart", "Uruchomienie"], ["setup", "Parowanie z hubem"], ["wifi", "Połączenie z Wi-Fi"]];
+
+/** Whether somebody started an installation. The hub also takes a port for a moment to look at the chip. */
+const installs = (f) => f.flashing && f.stage !== "probe";
+
+/** Where an installation is. The hub knows it, so a page that was reloaded shows the same. */
+function installCard(f) {
+  // For screen readers, which do not notice a mark that moves down a list.
+  const status = h("p.unseen", { role: "status" });
+  const bar = h("progress", { max: 1, ariaLabel: "Postęp instalacji" });
+  const part = h("span.small");
+  const steps = INSTALL.map(([, text]) => h("li", {}, text));
+  return {
+    root: h("section.found", {}, h("h2", {}, "Instaluję Watrę"), h("ol.steps", {}, ...steps), h("div.meter", {}, bar, part), status, h("p.small", {}, `${f.name} · Nie odłączaj kabla.`)),
+    update(now) {
+      const at = INSTALL.findIndex(([id]) => id === now.stage);
+      steps.forEach((s, i) => {
+        s.className = i < at ? "done" : "";
+        s.ariaCurrent = i === at ? "step" : null;
+      });
+      // Without Wi-Fi in the form there is no such step.
+      steps.at(-1).hidden = now.stage !== "wifi";
+      put(status, INSTALL[at]?.[1] ?? "");
+      if (now.part == null) bar.removeAttribute("value");
+      else bar.value = now.part;
+      put(part, now.part == null ? "" : `${Math.round(now.part * 100)}%`);
+    },
+  };
+}
+
 function foundCard(f) {
-  if (f.flashing) return h("section.found", {}, h("h2", {}, "Wgrywam oprogramowanie"), h("p.small", { role: "status" }, "Trwa to kilkanaście sekund. Nie odłączaj kabla."));
+  if (f.flashing || (!f.firmware && !f.hardware))
+    return h("section.found", {}, h("h2", { role: "status" }, "Rozpoznaję układ"), h("p.small", {}, `${f.name} · Nie odłączaj kabla.`));
   const pair = h("button.primary", { type: "button" }, "Dodaj do huba");
   pair.addEventListener("click", () => act(pair, async () => {
     await post("/api/pair", { port: f.port });
@@ -1413,7 +1452,14 @@ function foundCard(f) {
     if (await confirm("Wyczyścić sterownik?", "Straci wszystkie ustawienia i parowanie z poprzednim hubem.", "Wyczyść"))
       act(erase, () => post("/api/factory-reset", { port: f.port }));
   });
-  if (!f.firmware) return h("section.found", {}, h("h2", {}, "Nowe ESP na USB"), h("p.small", {}, `Na ${f.name} nie ma jeszcze Watry.`), flashForm(f, true));
+  if (!f.firmware) {
+    const { chip, mb, compatible, error } = f.hardware;
+    const title = compatible ? "ESP32-C6 · do 160 MHz" : chip?.toUpperCase() ?? "Nieznany układ";
+    return h("section.found", {}, h("h2", {}, title),
+      h("p.small", {}, mb ? `${mb} MB flash · ${f.name}` : f.name),
+      ...(f.failed ? [h("p.note", { role: "status" }, `Ostatnia instalacja nie udała się. ${ERROR[f.failed] ?? f.failed}`)] : []),
+      compatible ? flashForm(f, true) : h("p", { role: "status" }, ERROR[error ?? "wrong_chip"]));
+  }
   if (f.paired) return h("section.found", {}, h("h2", {}, "Sterownik innego huba"), h("p.small", {}, `${f.id} jest sparowany gdzie indziej. Możesz go wyczyścić i użyć tutaj.`), erase);
   return h("section.found", {},
     h("h2", {}, f.new ? "Sterownik czeka na konfigurację" : "Sterownik działa samodzielnie"),
@@ -1425,19 +1471,28 @@ function foundCard(f) {
 /** Writes our firmware. The settings are optional: the device asks for them on its own page later. */
 function flashForm(f, settings) {
   const fields = setupFields(false);
-  const save = h(f.firmware ? "button" : "button.primary", {}, f.firmware ? "Wgraj oprogramowanie ponownie" : "Wgraj Watrę");
+  const model = h("select", { required: true },
+    h("option", { value: "", disabled: true, selected: true }, "Wybierz model płytki"),
+    h("option", { value: "nanoc6" }, "M5Stack NanoC6"),
+    h("option", { value: "esp32c6" }, "Standardowy ESP32-C6 (RGB na GPIO15)"));
+  const save = h(f.firmware ? "button" : "button.primary", { disabled: true }, f.firmware ? "Wgraj oprogramowanie ponownie" : "Zainstaluj Watrę");
+  model.addEventListener("change", () => enable(save, Boolean(model.value)));
   const form = h("form.lines", {},
+    h("label", {}, "Model płytki", model),
     ...(settings ? [h("details", {}, h("summary", {}, "Ustaw od razu sieć i PIN"), h("div.lines", {}, ...fields.all))] : []), save);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     act(save, async () => {
       const value = settings ? fields.read(form) : {};
       if (value.password && !value.ssid) throw new Error("Podaj nazwę sieci.");
-      const r = await post("/api/flash", { port: f.port, ...value });
+      const board = model.value;
+      if (!board || !await confirm(`Zainstalować Watrę na ${model.selectedOptions[0].textContent}?`,
+        `Instalacja na ${f.name} nadpisze obecne oprogramowanie i może usunąć dane. Sprawdź model płytki. Po uruchomieniu Watra sparuje sterownik z hubem.`, "Zainstaluj")) return;
+      const r = await post("/api/flash", { port: f.port, board, ...value });
       if (r.id) selected = r.id;
-      toast(!r.id ? `Wgrano. ${SETUP_HINT}`
+      toast(!r.id ? "Watra uruchomiona. Zachowano dotychczasowe parowanie."
         : r.failed ? `Wgrano, ale nie udało się połączyć z siecią: ${WIFI_FAILURE[r.failed] ?? r.failed}. Sieć nie została zapisana.`
-        : "Wgrano, ustawienia zapisane.");
+        : "Watra uruchomiona. Sterownik sparowany z hubem.");
     });
   });
   return form;

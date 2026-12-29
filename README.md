@@ -13,7 +13,7 @@ Własny, niezależny system smart home. Bez chmury, bez cudzych platform.
 Potrzebujesz Rusta z celami `riscv32imac-unknown-none-elf` i `wasm32-unknown-unknown`, `espflash`, `gzip`, a na macOS także Xcode Command Line Tools.
 
 ```sh
-(cd firmware && cargo build --release)   # przygotuj oprogramowanie sterownika
+tools/build-installer.sh                 # zbuduj oba warianty bez wgrywania
 tools/build-bridge.sh                    # pomocnik Bluetooth (macOS)
 cargo run --release -p watra-hub         # uruchom panel na komputerze
 ```
@@ -24,12 +24,9 @@ Przy pierwszym uruchomieniu macOS zapyta, czy „Watra Bluetooth” może używa
 
 ## Nowy sterownik
 
-1. Podłącz ESP32-C6 kablem USB. Panel na komputerze pokaże **Nowe ESP na USB**. Kliknij **Wgraj Watrę**.
-2. Możesz od razu podać nazwę, sieć Wi-Fi, PIN i hasło Bluetooth. Sterownik trafi wtedy także do huba.
-3. Jeśli tego nie zrobisz, sterownik utworzy otwartą sieć `Watra-xxxxxxxx`. Połącz z nią telefon. Strona konfiguracji powinna otworzyć się sama, a jeśli nie, wejdź na `http://192.168.4.1`.
-4. Podaj sieć domową i ustal PIN. Sterownik najpierw sprawdza połączenie i dopiero wtedy zapisuje. Na końcu pokaże swój adres w sieci domowej.
-
-Od tej chwili sterownik działa sam, bez komputera i bez huba. Zrób konfigurację od razu po podłączeniu: do tego momentu może ją zrobić każdy w zasięgu.
+1. Podłącz ESP32-C6 kablem USB do komputera, na którym działa hub: to on instaluje, a nie przeglądarka. Jeśli płytka nie odpowie jako Watra, hub zrestartuje ją, żeby odczytać typ układu i rozmiar pamięci. Wybierz **M5Stack NanoC6** albo **Standardowy ESP32-C6** (RGB na GPIO15). Identyfikator USB nie rozróżnia tych płytek.
+2. Możesz od razu podać nazwę, sieć Wi-Fi, PIN i hasło Bluetooth. Kliknij **Zainstaluj Watrę** i potwierdź nadpisanie oprogramowania. Karta pokazuje kroki i procent zapisu, także po odświeżeniu strony. Po restarcie hub automatycznie sparuje nowy sterownik.
+3. Jeśli pominiesz ustawienia, otwórz **Ustawienia** sterownika w hubie i skonfiguruj Wi-Fi oraz PIN przez USB. Sterownik zapamięta sieć dopiero po udanym połączeniu. PIN umożliwia dostęp do panelu sterownika z telefonu.
 
 Zasilaj go potem z ładowarki. Gdy jest podłączony do komputera z działającym hubem, ruch na USB zagłusza radio i panel w telefonie działa wolniej.
 

@@ -42,7 +42,7 @@ pub const FIRMWARE: &str = match option_env!("WATRA_RELEASE") {
 };
 
 impl Platform for Esp {
-    const MODEL: &'static str = "ESP32-C6";
+    const MODEL: &'static str = if cfg!(feature = "nanoc6") { "M5Stack NanoC6" } else { "ESP32-C6" };
     const KEY: &'static [u8] = watra_node::release::KEY;
     const IMAGE_SIZE: u32 = slots::SIZE;
 

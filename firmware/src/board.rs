@@ -14,7 +14,10 @@ use esp_hal::{
     tsens::{self, TemperatureSensor},
 };
 use watra_node::Health;
-use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, START, Status, UNKNOWN, Unit, gpio};
+use watra_proto::msg::{self, ANALOG, DIAGNOSTIC, Entity, Kind, Status, UNKNOWN, Unit, gpio};
+
+#[cfg(not(feature = "nanoc6"))]
+use watra_proto::msg::START;
 
 pub const TEMPERATURE: u8 = 1;
 // 2 was the LED while it was a lamp. Now it shows how the device is doing, unless a control lights it.
@@ -25,7 +28,7 @@ const UPTIME: u8 = 6;
 /// GPIO n is entity 100 + n.
 const GPIO: u8 = 100;
 /// Can only be on or off, like a relay, so that a control may have it.
-const LED: u8 = GPIO + 15;
+const LED: u8 = GPIO + if cfg!(feature = "nanoc6") { 20 } else { 15 };
 
 const fn entity(id: u8, kind: Kind, unit: Unit, flags: u8, name: &'static str) -> Entity<'static> {
     Entity { id, kind: kind as u8, unit: unit as u8, flags, name }
@@ -34,15 +37,28 @@ const fn pin(n: u8, flags: u8, name: &'static str) -> Entity<'static> {
     entity(GPIO + n, Kind::Gpio, Unit::None, flags, name)
 }
 
-/// Left out on purpose: 15 is the LED of our board (many others have it on 8), 12 and 13 are
-/// the USB cable, 16 and 17 the serial console, 24 to 30 the flash.
-pub static ENTITIES: &[Entity<'static>] = &[
-    entity(TEMPERATURE, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
-    entity(BUTTON, Kind::Binary, Unit::None, 0, "boot_button"),
-    entity(RSSI, Kind::Sensor, Unit::Dbm, DIAGNOSTIC, "wifi_rssi"),
-    entity(HEAP, Kind::Sensor, Unit::Bytes, DIAGNOSTIC, "heap_free"),
-    entity(UPTIME, Kind::Sensor, Unit::Seconds, DIAGNOSTIC, "uptime"),
-    entity(msg::POWER_SAVE, Kind::Switch, Unit::None, 0, "power_save"),
+macro_rules! entities {
+    ($($pin:expr),* $(,)?) => {
+        pub static ENTITIES: &[Entity<'static>] = &[
+            entity(TEMPERATURE, Kind::Sensor, Unit::CentiCelsius, 0, "chip_temperature"),
+            entity(BUTTON, Kind::Binary, Unit::None, 0, "boot_button"),
+            entity(RSSI, Kind::Sensor, Unit::Dbm, DIAGNOSTIC, "wifi_rssi"),
+            entity(HEAP, Kind::Sensor, Unit::Bytes, DIAGNOSTIC, "heap_free"),
+            entity(UPTIME, Kind::Sensor, Unit::Seconds, DIAGNOSTIC, "uptime"),
+            entity(msg::POWER_SAVE, Kind::Switch, Unit::None, 0, "power_save"),
+            $($pin,)*
+            entity(LED, Kind::Gpio, Unit::None, 0, msg::LED),
+        ];
+    };
+}
+
+// GPIO19 powers the pixel. Keep it and the IR emitter off the list of general purpose outputs.
+// The names say what is on them, because the board itself has no numbers printed on it.
+#[cfg(feature = "nanoc6")]
+entities!(pin(1, ANALOG, "GPIO1 (Grove)"), pin(2, ANALOG, "GPIO2 (Grove)"), pin(7, 0, "GPIO7 (LED)"),);
+
+#[cfg(not(feature = "nanoc6"))]
+entities!(
     pin(0, ANALOG, "GPIO0"),
     pin(1, ANALOG, "GPIO1"),
     pin(2, ANALOG, "GPIO2"),
@@ -60,13 +76,17 @@ pub static ENTITIES: &[Entity<'static>] = &[
     pin(21, 0, "GPIO21"),
     pin(22, 0, "GPIO22"),
     pin(23, 0, "GPIO23"),
-    entity(LED, Kind::Gpio, Unit::None, 0, msg::LED),
-];
+);
 
 macro_rules! pins {
     ($($name:ident: $ty:ident),* $(,)?) => {
         pub struct Pins {
+            #[cfg(not(feature = "nanoc6"))]
             pub rgb: GPIO15<'static>,
+            #[cfg(feature = "nanoc6")]
+            pub rgb: GPIO20<'static>,
+            #[cfg(feature = "nanoc6")]
+            pub power: GPIO19<'static>,
             pub rmt: RMT<'static>,
             pub rmt_channel: RMT_CH0<'static>,
             pub adc: ADC1<'static>,
@@ -81,6 +101,10 @@ macro_rules! pins {
     };
 }
 use esp_hal::gpio::Pin;
+#[cfg(feature = "nanoc6")]
+pins! { gpio1: GPIO1, gpio2: GPIO2, gpio7: GPIO7 }
+
+#[cfg(not(feature = "nanoc6"))]
 pins! {
     gpio0: GPIO0, gpio1: GPIO1, gpio2: GPIO2, gpio3: GPIO3, gpio4: GPIO4, gpio5: GPIO5,
     gpio6: GPIO6, gpio7: GPIO7, gpio8: GPIO8, gpio10: GPIO10, gpio11: GPIO11, gpio18: GPIO18,
@@ -182,12 +206,14 @@ const HOLD_MS: u64 = 10_000;
 /// From here on the light warns.
 const WARN_MS: u64 = 3_000;
 
-/// Brightness and color, `0xLLRRGGBB`. One step of 255 is the least that the LED can do, and is
-/// still easy to see at night.
-const GREEN: u32 = 0x0100_ff00;
-const YELLOW: u32 = 0x01ff_ff00;
-const RED: u32 = 0x01ff_0000;
-const BLUE: u32 = 0x0100_00ff;
+/// How bright the LED shows how the device is doing. One step of 255 is the least that it can do, and
+/// is still easy to see at night. In the case of the NanoC6 that much cannot be seen at all.
+const DIM: u32 = if cfg!(feature = "nanoc6") { 16 } else { 1 } << 24;
+/// Brightness and color, `0xLLRRGGBB`.
+const GREEN: u32 = DIM | 0xff00;
+const YELLOW: u32 = DIM | 0xff_ff00;
+const RED: u32 = DIM | 0xff_0000;
+const BLUE: u32 = DIM | 0xff;
 const WARNING: u32 = 0x60ff_0000;
 /// Easy to see in daylight, without blinding anybody.
 const LAMP: u32 = 0x40ff_ffff;
@@ -199,6 +225,8 @@ const BLINK_MS: u64 = 500;
 
 pub struct Board {
     led: TxChannel<'static, Blocking>,
+    #[cfg(feature = "nanoc6")]
+    _power: Flex<'static>,
     /// None keeps the LED dark.
     pub health: Option<Health>,
     shown: Option<u32>,
@@ -225,6 +253,9 @@ impl Board {
             .expect("20 MHz divides the clock")
             .with_pin(p.rgb);
         let voltmeter = Voltmeter::new(p.adc);
+        #[cfg(feature = "nanoc6")]
+        let mut slots = slots(p.gpio1, p.gpio2, p.gpio7);
+        #[cfg(not(feature = "nanoc6"))]
         let mut slots = slots(
             p.gpio0, p.gpio1, p.gpio2, p.gpio3, p.gpio4, p.gpio5, p.gpio6, p.gpio7, p.gpio8, p.gpio10, p.gpio11,
             p.gpio18, p.gpio19, p.gpio20, p.gpio21, p.gpio22, p.gpio23,
@@ -232,6 +263,13 @@ impl Board {
         slots.iter_mut().for_each(|s| s.set(gpio::OFF, 0));
         Self {
             led,
+            #[cfg(feature = "nanoc6")]
+            _power: {
+                let mut power = Flex::new(p.power);
+                power.set_level(Level::High);
+                power.set_output_enable(true);
+                power
+            },
             health: None,
             shown: None,
             identify_until: 0,

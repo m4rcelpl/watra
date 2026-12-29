@@ -292,6 +292,7 @@ impl Server {
             ["", "api", "flash"] => {
                 let text = |name: &str| body.get(name).str().unwrap_or_default();
                 let settings = flash::Settings {
+                    board: text("board"),
                     name: text("name").trim(),
                     ssid: text("ssid"),
                     password: text("password"),

@@ -98,31 +98,41 @@ fn main() -> ! {
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0);
 
     let mut random = seed(p.RNG, p.ADC1.reborrow());
-    let mut board = board::Board::new(board::Pins {
-        rgb: p.GPIO15,
-        rmt: p.RMT,
-        rmt_channel: p.RMT_CH0,
-        adc: p.ADC1,
-        tsens: p.TSENS,
-        button: p.GPIO9,
-        gpio0: p.GPIO0,
-        gpio1: p.GPIO1,
-        gpio2: p.GPIO2,
-        gpio3: p.GPIO3,
-        gpio4: p.GPIO4,
-        gpio5: p.GPIO5,
-        gpio6: p.GPIO6,
-        gpio7: p.GPIO7,
-        gpio8: p.GPIO8,
-        gpio10: p.GPIO10,
-        gpio11: p.GPIO11,
-        gpio18: p.GPIO18,
-        gpio19: p.GPIO19,
-        gpio20: p.GPIO20,
-        gpio21: p.GPIO21,
-        gpio22: p.GPIO22,
-        gpio23: p.GPIO23,
-    });
+    macro_rules! board {
+        ($($name:ident: $pin:ident),* $(,)?) => {
+            board::Board::new(board::Pins {
+                rmt: p.RMT,
+                rmt_channel: p.RMT_CH0,
+                adc: p.ADC1,
+                tsens: p.TSENS,
+                button: p.GPIO9,
+                $($name: p.$pin,)*
+            })
+        };
+    }
+    #[cfg(feature = "nanoc6")]
+    let mut board = board!(rgb: GPIO20, power: GPIO19, gpio1: GPIO1, gpio2: GPIO2, gpio7: GPIO7);
+    #[cfg(not(feature = "nanoc6"))]
+    let mut board = board!(
+        rgb: GPIO15,
+        gpio0: GPIO0,
+        gpio1: GPIO1,
+        gpio2: GPIO2,
+        gpio3: GPIO3,
+        gpio4: GPIO4,
+        gpio5: GPIO5,
+        gpio6: GPIO6,
+        gpio7: GPIO7,
+        gpio8: GPIO8,
+        gpio10: GPIO10,
+        gpio11: GPIO11,
+        gpio18: GPIO18,
+        gpio19: GPIO19,
+        gpio20: GPIO20,
+        gpio21: GPIO21,
+        gpio22: GPIO22,
+        gpio23: GPIO23,
+    );
 
     let (mut store, saved) = Store::open(flash::Sectors::new(p.FLASH));
     // Only tools/test-rollback.sh builds firmware that breaks on purpose.

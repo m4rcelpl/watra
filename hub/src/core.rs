@@ -184,13 +184,19 @@ struct Job {
     result: Option<Result<(), String>>,
 }
 
+/// Where an installation is, and how much of this step is done, if that is known.
+type Stage = (&'static str, Option<f64>);
+
 struct Inner {
     keys: Keypair,
     store: Store,
     devices: Vec<Device>,
     ports: Vec<Port>,
-    /// Names of ports that belong to espflash now.
-    flashing: Vec<String>,
+    /// Names of ports that are being identified or installed on.
+    flashing: HashMap<String, Stage>,
+    /// Why the last installation on a port failed, for a page that was opened or reloaded meanwhile.
+    failed: HashMap<String, String>,
+    detected: HashMap<String, Json>,
     next_port: u64,
     udp: Option<UdpSocket>,
     ble: Option<Sender<BleCommand>>,
@@ -271,7 +277,9 @@ impl Hub {
                 store,
                 devices,
                 ports: Vec::new(),
-                flashing: Vec::new(),
+                flashing: HashMap::new(),
+                failed: HashMap::new(),
+                detected: HashMap::new(),
                 next_port: 0,
                 udp: None,
                 ble: None,
@@ -340,6 +348,13 @@ impl Hub {
 
     pub fn port_closed(&self, id: u64) {
         self.update(|i| {
+            if let Some(port) = i.ports.iter().find(|p| p.id == id) {
+                i.detected.remove(&port.name);
+                // Our own tools close the port too. Only a pulled cable makes the failure old news.
+                if !i.flashing.contains_key(&port.name) {
+                    i.failed.remove(&port.name);
+                }
+            }
             i.ports.retain(|p| p.id != id);
             i.path_lost(&Path::Usb(id));
         });
@@ -531,17 +546,48 @@ impl Hub {
     }
 
     pub fn is_flashing(&self, name: &str) -> bool {
-        self.lock().flashing.iter().any(|n| n == name)
+        matches!(self.lock().flashing.get(name), Some(("probe" | "check" | "write" | "verify", _)))
+    }
+
+    pub fn needs_probe(&self, name: &str) -> Option<u64> {
+        let i = self.lock();
+        if i.detected.contains_key(name) || i.flashing.contains_key(name) {
+            return None;
+        }
+        i.ports.iter().find(|p| p.name == name && p.silent).map(|p| p.id)
+    }
+
+    pub fn detected(&self, name: String, result: Json) {
+        self.update(|i| {
+            i.flashing.remove(&name);
+            i.detected.insert(name, result);
+        });
+    }
+
+    pub fn flash_stage(&self, name: &str, stage: &'static str, part: Option<f64>) {
+        self.update(|i| {
+            if let Some(current) = i.flashing.get_mut(name) {
+                *current = (stage, part);
+            }
+        });
+    }
+
+    /// None forgets the failure, when somebody tries again.
+    pub fn flash_failed(&self, name: &str, error: Option<&str>) {
+        self.update(|i| match error {
+            Some(e) => i.failed.insert(name.into(), e.into()),
+            None => i.failed.remove(name),
+        });
     }
 
     /// Takes a port away from the hub, so that another program can use it. Returns its name.
     pub fn lend_port(&self, port: u64) -> Result<String, String> {
         let name = self.update(|i| {
             let p = i.ports.iter().find(|p| p.id == port).ok_or("unknown_port")?;
-            if i.flashing.contains(&p.name) {
+            if i.flashing.contains_key(&p.name) {
                 return Err("busy".into());
             }
-            i.flashing.push(p.name.clone());
+            i.flashing.insert(p.name.clone(), ("probe", None));
             Ok::<_, String>(p.name.clone())
         })?;
         for _ in 0..30 {
@@ -555,7 +601,9 @@ impl Hub {
     }
 
     pub fn take_port_back(&self, name: &str) {
-        self.update(|i| i.flashing.retain(|n| n != name));
+        self.update(|i| {
+            i.flashing.remove(name);
+        });
     }
 
     /// Waits until a Watra device answers on the port with this name.
@@ -755,7 +803,15 @@ impl Inner {
     fn tick(&mut self) {
         let mut attach = Vec::new();
         for p in &mut self.ports {
-            // Keep asking: the device behind the port may restart or be replaced.
+            // Factory firmware may never read USB. Once identified, queued queries can
+            // fill its buffers and leave the next bootloader connection stuck in tcdrain.
+            if p.info.is_none() && self.detected.contains_key(&p.name) {
+                if !p.silent {
+                    p.silent = true;
+                    self.version += 1;
+                }
+                continue;
+            }
             let pause = if p.info.is_some() { 5 } else { 1 };
             if older(p.asked, Duration::from_secs(pause)) {
                 p.asked = Some(Instant::now());
@@ -788,8 +844,11 @@ impl Inner {
             .ports
             .iter()
             .filter_map(|p| {
+                if self.flashing.contains_key(&p.name) {
+                    return None;
+                }
                 if p.silent {
-                    return Some(map! { "port": p.id, "name": p.name.as_str(), "firmware": false });
+                    return Some(map! { "port": p.id, "name": p.name.as_str(), "firmware": false, "hardware": self.detected.get(&p.name).cloned(), "failed": self.failed.get(&p.name).map(String::as_str) });
                 }
                 let info = p.info?;
                 // Paired with us: it is on the list of devices already.
@@ -801,7 +860,7 @@ impl Inner {
                     "firmware": true, "paired": info.paired, "new": info.new,
                 })
             })
-            .chain(self.flashing.iter().map(|name| map! { "name": name.as_str(), "flashing": true }))
+            .chain(self.flashing.iter().map(|(name, (stage, part))| map! { "name": name.as_str(), "flashing": true, "stage": *stage, "part": *part }))
             .collect();
         map! {
             "now": unix_ms(),

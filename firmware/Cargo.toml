@@ -6,6 +6,9 @@ publish = false
 license = "BSD-3-Clause"
 description = "Watra firmware for the ESP32-C6. Bare metal: no ESP-IDF, no operating system underneath"
 
+[features]
+nanoc6 = []
+
 [dependencies]
 watra-ble = { path = "../crates/watra-ble" }
 watra-hap = { path = "../crates/watra-hap" }

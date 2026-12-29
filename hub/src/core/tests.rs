@@ -309,6 +309,7 @@ fn sees_a_board_without_our_firmware_and_lends_its_port() {
     hub.lock().ports[0].heard -= SILENT;
     hub.tick();
     assert_eq!(found(&hub)[0].get("firmware"), &Json::Bool(false));
+    assert_eq!(hub.needs_probe("silent"), Some(port));
 
     let h = hub.clone();
     let other = thread::spawn(move || {
@@ -323,8 +324,23 @@ fn sees_a_board_without_our_firmware_and_lends_its_port() {
     assert_eq!(hub.lend_port(port), Ok("silent".into()));
     other.join().unwrap();
     assert_eq!(found(&hub)[0].get("flashing"), &Json::Bool(true));
-    hub.take_port_back("silent");
+    hub.detected("silent".into(), map! { "chip": "esp32c6", "mb": 4 });
     assert!(found(&hub).is_empty());
+    let (tx, rx) = sync_channel(64);
+    let reopened = hub.port_opened("silent", tx);
+    for _ in 0..100 {
+        hub.lock().ports[0].asked = None;
+        hub.tick();
+    }
+    assert!(rx.try_recv().is_err(), "never fill a silent board's USB buffer while waiting for the user");
+    assert_eq!(hub.needs_probe("silent"), None);
+    assert_eq!(found(&hub)[0].get("hardware").get("mb").int::<u32>(), Some(4));
+    hub.port_closed(reopened);
+    let (tx, _rx) = sync_channel(64);
+    let replacement = hub.port_opened("silent", tx);
+    hub.lock().ports[0].heard -= SILENT;
+    hub.tick();
+    assert_eq!(hub.needs_probe("silent"), Some(replacement));
     assert_eq!(hub.lend_port(port), Err("unknown_port".into()));
     let _ = std::fs::remove_dir_all(dir);
 }
