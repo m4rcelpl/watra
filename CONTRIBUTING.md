@@ -5,25 +5,13 @@ Report vulnerabilities [privately](SECURITY.md). For other changes, read the
 before committing. Describe your tests and say what you verified on hardware
 and what you could not test. Never include secrets or local device settings.
 
-## Permission to use your work
+## Licensing contributions
 
-Watra currently publishes [software](LICENSE.md) and [documentation](DOCUMENTATION-LICENSE.md)
-under different noncommercial licenses. The [contributor agreement](CLA.md)
-also lets the maintainer license your contribution commercially or under
-different public terms. You retain ownership.
+By submitting work for inclusion in Watra, you agree to license it under
+the same terms as the files you contribute to. Code and code examples use
+[BSD-3-Clause](LICENSE.md). Documentation covered by the
+[documentation license](DOCUMENTATION-LICENSE.md) uses CC BY 4.0.
+You keep your copyright. No separate contributor agreement is required.
 
-For code or documentation, each author should post the following statement
-from their own account in the pull request after their last change. Replace
-the placeholder with the full commit ID of the pull request head.
-
-> I accept the Watra contributor license agreement version 1.0 for my contributions
-> in this pull request through commit COMMIT_ID.
-
-If you add more work, renew your acceptance for the new revision. If another
-person or organization controls the rights, obtain authorization before submitting.
-List any third-party material, its source and license. A sign-off alone does
-not express agreement to these terms.
-
-Before merging, the maintainer checks that each author's contributions are
-covered and retains the acceptance, revision and agreement text. Acceptance
-is unnecessary for ordinary questions and bug reports.
+Submit only work you are authorized to license. Preserve existing credits
+and identify third-party material, its source and license in the pull request.

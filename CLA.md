@@ -1,5 +1,7 @@
 # Watra contributor license agreement
 
+> Historical record only. New contributions follow [CONTRIBUTING.md](CONTRIBUTING.md) and require no CLA.
+
 Version 1.0
 
 This agreement covers only your original contributions in the pull request

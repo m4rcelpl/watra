@@ -45,7 +45,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
-`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki. `LICENSE.md` to licencja niekomercyjna kodu, `DOCUMENTATION-LICENSE.md` określa licencję dokumentacji, `CONTRIBUTING.md` i `CLA.md` opisują zasady przyjmowania zmian, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.
+`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki. `LICENSE.md` to licencja kodu BSD-3-Clause, `DOCUMENTATION-LICENSE.md` określa licencję dokumentacji CC BY 4.0, `CONTRIBUTING.md` opisuje zasady przyjmowania zmian, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.
 
 ## Zasady kodu
 

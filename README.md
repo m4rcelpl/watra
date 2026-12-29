@@ -98,15 +98,22 @@ Szczegóły i ryzyka opisuje [docs/tunnel.md](docs/tunnel.md).
 - [PLAN.md](PLAN.md): co dalej
 - [SECURITY.md](SECURITY.md): jak zgłosić lukę w zabezpieczeniach (po angielsku)
 
-## Licencja
+## Autorstwo i licencje
 
-Copyright 2026 Babui Marcel Garbarczyk. Kod jest dostępny na licencji [PolyForm Noncommercial 1.0.0](LICENSE.md). Rozstrzyga jej tekst, a w skrócie:
+Watrę stworzył Marcel Garbarczyk (Babui). Copyright (c) 2026, Babui Marcel Garbarczyk (Watra).
 
-- **Wolno** czytać kod, używać Watry u siebie, zmieniać ją i przekazywać dalej, jeśli cel jest niekomercyjny. Dotyczy to też szkół, organizacji charytatywnych i instytucji publicznych.
-- **Użycie komercyjne** poza zakresem licencji wymaga odrębnej zgody. Zobacz [zasady licencjonowania komercyjnego](COMMERCIAL.md).
+Kod Watry jest dostępny na licencji [BSD-3-Clause](LICENSE.md). Możesz go używać, zmieniać i sprzedawać, także w produktach z zamkniętym kodem.
 
-Tekst i ilustracje w README, PLAN i dokumentach Markdown w katalogu docs udostępniamy na [CC BY-NC-SA 4.0](DOCUMENTATION-LICENSE.md). Przykłady kodu, polecenia i fragmenty konfiguracji Watry pozostają na licencji kodu.
+- Przekazując kod źródłowy, zachowaj informację o prawach autorskich, warunki licencji i wyłączenie odpowiedzialności.
+- Do gotowej aplikacji lub firmware’u dołącz pełną treść licencji z informacją o prawach autorskich w dokumentacji lub innych przekazywanych materiałach.
+- Nie używaj nazwiska autora ani współtwórców do promowania produktu lub sugerowania ich poparcia bez uprzedniej pisemnej zgody.
 
-Zobacz też [zasady używania nazwy i logo](TRADEMARKS.md) oraz [jak zgłosić zmiany](CONTRIBUTING.md). [Umowa dla współtwórców](CLA.md) pozwala autorowi projektu udzielać również komercyjnych licencji na zgłoszony wkład.
+Tekst i ilustracje w README, PLAN i dokumentach Markdown w katalogu docs udostępniamy na [CC BY 4.0](DOCUMENTATION-LICENSE.md). Przykłady kodu, polecenia i fragmenty konfiguracji Watry pozostają na licencji kodu.
+
+Zobacz też [zasady dystrybucji komercyjnej](COMMERCIAL.md) i [używania nazwy i logo](TRADEMARKS.md).
+
+## Wsparcie projektu
+
+Wsparcie finansowe jest dobrowolne. Dostęp do kodu, funkcji, wydań i poprawek bezpieczeństwa nie wymaga wpłaty. Możesz też [pomóc w rozwoju Watry](CONTRIBUTING.md), testując ją na swojej płytce, poprawiając instrukcje lub zgłaszając błędy. Problemy z bezpieczeństwem [zgłaszaj prywatnie](SECURITY.md).
 
 Watra to niezależny projekt. Nie jest powiązana z Apple, Cloudflare ani Espressif, a Apple jej nie certyfikowało. Cudze biblioteki, ich licencje i znaki towarowe opisuje [THIRD_PARTY.md](THIRD_PARTY.md) (po angielsku).

@@ -1,22 +1,20 @@
-# Commercial licensing
+# Commercial use of Watra
 
-The public [software license](LICENSE.md) and [documentation license](DOCUMENTATION-LICENSE.md)
-have separate terms for noncommercial use. If your planned use falls outside
-those terms, request a separate agreement before proceeding. Examples include
-shipping Watra on devices for sale, selling a modified hub or reproducing the
-manual in a commercial product.
+Anyone may use, modify and sell Watra under [BSD-3-Clause](LICENSE.md).
+No separate commercial agreement, payment or publication of your own source
+code is required by that license.
 
-Contact the maintainer through the [project owner's GitHub profile](https://github.com/m4rcelpl).
-If no private contact is listed, open a public issue titled “Commercial licensing inquiry”
-with a short, nonconfidential description. Keep personal contact details,
-customer information, security reports and commercial terms out of public issues.
-Report vulnerabilities through the [security process](SECURITY.md).
+When distributing original or modified source, retain the copyright notice,
+license conditions and disclaimer. For binaries, including firmware shipped
+on a device, reproduce all three in the accompanying documentation or other
+materials. Including the complete LICENSE.md is a simple way to do this.
 
-For a private discussion, identify the components and versions, intended use,
-modifications, distribution method and whether you need support or branding rights.
-A request or a discussion does not grant permission. Terms, if agreed, must be
-confirmed in a separate written agreement.
+A short credit can help people find the original project:
 
-An agreement can cover only rights the licensor controls. Review the
-[third-party terms](THIRD_PARTY.md) separately. A license does not certify
-a device, grant approval from third parties or settle product compliance duties.
+> Based on [Watra](https://github.com/m4rcelpl/watra), originally developed by
+> Marcel Garbarczyk (Babui).
+
+This credit alone does not satisfy the license. Check the [documentation
+license](DOCUMENTATION-LICENSE.md), [third-party notices](THIRD_PARTY.md)
+and [brand guidelines](TRADEMARKS.md) separately. The license grants no
+product certification or endorsement.

@@ -1,25 +1,24 @@
 # Watra documentation license
 
-Copyright 2026 Babui Marcel Garbarczyk and the respective contributors.
+Copyright (c) 2026, Babui Marcel Garbarczyk (Watra) and respective contributors.
 
 The original prose and illustrations in [README.md](README.md), [PLAN.md](PLAN.md)
 and the Markdown files under [docs](docs/) are licensed under
-[Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-The [legal code](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.en) governs.
+[Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+The [legal code](https://creativecommons.org/licenses/by/4.0/legalcode.en) governs.
 
-You may share and adapt this material for noncommercial purposes. When sharing,
-credit the authors, keep supplied notices, link to the license and the original
-where practicable, and indicate any changes. Share adaptations under the same
-license or another license permitted by its ShareAlike terms.
+You may share and adapt this material, including for commercial purposes.
+When sharing, credit the authors, preserve supplied notices and previous
+change indications, link to the license and the original where practicable,
+and indicate your changes. Do not imply endorsement.
 
 Example credit for a translation:
 
-> Adapted from [Watra](https://github.com/m4rcelpl/watra) by Babui Marcel Garbarczyk
-> and contributors, [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-> Translated and shortened.
+> [Watra](https://github.com/m4rcelpl/watra), copyright (c) 2026,
+> Babui Marcel Garbarczyk (Watra) and contributors.
+> [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Translated and shortened.
 
-Watra code examples, shell commands and configuration snippets in these documents
-follow the [software license](LICENSE.md) to the extent copyright applies.
+Watra code examples, shell commands and configuration snippets follow
+[BSD-3-Clause](LICENSE.md) to the extent copyright applies.
 This grant excludes third-party material, logos and trademark rights.
 See [third-party notices](THIRD_PARTY.md) and [brand guidelines](TRADEMARKS.md).
-For commercial reuse, see [commercial licensing](COMMERCIAL.md).
