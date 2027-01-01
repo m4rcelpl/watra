@@ -37,9 +37,10 @@ const MAX_BODY: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const SESSION_MS: u64 = 30 * 24 * 3600 * 1000;
 
-const FILES: [(&str, &str, &[u8]); 7] = [
+const FILES: [(&str, &str, &[u8]); 8] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../../web/index.html")),
     ("/style.css", "text/css; charset=utf-8", include_bytes!("../../web/style.css")),
+    ("/language.js", "text/javascript; charset=utf-8", include_bytes!("../../web/language.js")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../../web/app.js")),
     ("/connection.js", "text/javascript; charset=utf-8", include_bytes!("../../web/connection.js")),
     ("/qr.js", "text/javascript; charset=utf-8", include_bytes!("../../web/qr.js")),

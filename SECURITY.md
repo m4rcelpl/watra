@@ -4,7 +4,7 @@ Watra opens gates and doors, so please report a weakness privately and not in a 
 
 ## Reporting
 
-Open the **Security** tab of this repository on GitHub and choose **Report a vulnerability**. Only the maintainer sees the report.
+Use [GitHub private vulnerability reporting](https://github.com/m4rcelpl/watra/security/advisories/new) when available. If the form is unavailable, open an issue asking only for a private contact channel. Keep all technical details private.
 
 Please include:
 
@@ -22,7 +22,7 @@ Only the newest one. Devices do not look for updates by themselves, because ther
 
 ## What is already known
 
-The threat model is in [docs/protocol.md](docs/protocol.md#model-zagrożeń), together with [what is not protected yet](docs/protocol.md#czego-jeszcze-nie-chronimy). The most important limits:
+The threat model is in [the protocol guide](docs/protocol.en.md#threat-model), together with [known limits](docs/protocol.en.md#known-limits). The most important limits:
 
 - Whoever holds the board can read its keys and the Wi-Fi password. Secure Boot and Flash Encryption are not in use.
 - A new device takes its settings from anybody in range until somebody has set it up.

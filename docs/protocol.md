@@ -1,5 +1,7 @@
 # Protokół Watra
 
+[English](protocol.en.md) · [Instrukcja](guide.pl.md)
+
 ## Warstwy
 
 | Warstwa | USB | Wi-Fi | Bluetooth |
@@ -19,7 +21,7 @@ Przez Bluetooth sterownik rozgłasza się tylko wtedy, gdy ma huba albo hasło B
 
 ## Handshake
 
-`Noise_KK_25519_ChaChaPoly_SHA256`, sprawdzony oficjalnym wektorem testowym. Obie strony znają swoje klucze, więc obie są uwierzytelnione, a klucze sesji są jednorazowe (forward secrecy).
+`Noise_KK_25519_ChaChaPoly_SHA256`, sprawdzony wektorem testowym z projektu cacophony. Obie strony znają swoje klucze, więc obie są uwierzytelnione, a klucze sesji są jednorazowe (forward secrecy).
 
 - Prolog zawiera rodzaj łącza, więc nagrania z Wi-Fi nie da się użyć na Bluetooth.
 - Pierwsza wiadomość niesie rosnący znacznik czasu. Powtórzona jest odrzucana.
@@ -52,7 +54,7 @@ Włącza je encja `power_save`, o tym samym numerze na każdej płytce. Ustawien
 - Zasypia 3 s po raporcie, 15 s po poleceniu użytkownika, a gdy huba nie ma, po 30 s.
 - Przed snem wysyła `SLEEP` z liczbą sekund i powtarza go, bo radio gubi pakiety. Od tej chwili niczego nie przyjmuje.
 - Hub odmawia poleceń dla śpiącego sterownika. Wyjątkiem jest samo oszczędzanie energii: tę zmianę hub pamięta i przekazuje przy wybudzeniu.
-- Czuwanie przedłużają tylko nowe, uwierzytelnione żądania huba, więc powtórzone lub fałszywe pakiety nie rozładują w ten sposób baterii.
+- Czuwanie przedłużają nowe, uwierzytelnione żądania huba lub panelu, więc powtórzone lub fałszywe pakiety nie rozładują w ten sposób baterii.
 
 ## Telefon bez huba
 
@@ -73,7 +75,7 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 
 - Sterownik pamięta do 7 telefonów z PIN-em i do 7 z hasłem Bluetooth. Następny wypiera najstarszy razem z jego sesją. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił, a zmiana hasła Bluetooth wszystkie, które się nim zalogowały. Usunięty telefon nie dokończy też zmiany sieci, którą zaczął.
 - Zmiana PIN-u lub hasła Bluetooth, parowanie i koniec pierwszej konfiguracji unieważniają wszystkie rozpoczęte logowania.
-- Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Pięć jest bez kary, potem przerwa rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu.
+- Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Po piątej błędnej próbie zaczyna się przerwa, która rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu.
 - Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu. Samo hasło Bluetooth pozwala tylko oglądać stan i sterować, i tylko przez Bluetooth. Telefon z PIN-em ma pełne prawa na każdym łączu.
 - Nowe hasło idzie do sterownika w zaszyfrowanej sesji, bo to on odrzuca zbyt proste. Trzyma potem tylko weryfikatory, nie same hasła. PIN-u o 6 znakach nie obroni to przed kimś, kto odczyta flash.
 
@@ -134,7 +136,7 @@ Nowy sterownik, czyli bez huba, PIN-u i telefonów, tworzy otwartą sieć `Watra
 - Po udanej konfiguracji sieć sterownika działa jeszcze 2 minuty, żeby telefon poznał nowy adres. Do tego czasu może już tylko patrzeć, a potem jego klucz przepada i w domu loguje się PIN-em. Strona nie zapisuje tego klucza, bo adres `192.168.4.1` ma każdy nowy sterownik.
 - Sparowanie po kablu przerywa trwającą konfigurację: kto ma kabel, jest właścicielem.
 
-Ustawienia fabryczne kasują wszystko i losują nową tożsamość. Od tej chwili do restartu sterownik niczego już nie przyjmuje ani nie zapisuje. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
+Reset fabryczny usuwa konfigurację i losuje nową tożsamość. Dawne pomiary pozostają w pamięci do nadpisania. Od tej chwili do restartu sterownik niczego już nie przyjmuje ani nie zapisuje. Można je przywrócić z panelu, z huba, po kablu albo przytrzymując BOOT przez 10 s.
 
 ## Ustawienia a zmiana firmware'u
 
@@ -168,8 +170,8 @@ Plik wydania to 128 bajtów nagłówka i obraz: `WATRAFW1`, model (16 bajtów), 
 
 Każda odpowiedź jest taka sama: `[0 albo powód odmowy][sekundy do końca próby u16][działający numer u32][przesyłany numer u32][ile bajtów już jest u32]`. Po zerwanym połączeniu wystarczy więc powtórzyć początek i wysyłać od wskazanego miejsca, także innym łączem albo z innego urządzenia. Postęp jest tylko w pamięci, restart zaczyna przesyłanie od zera.
 
-- **Nic poza podpisanym obrazem nie wystartuje.** Pierwsze 4 bajty sterownik zapisuje dopiero po sprawdzeniu całości. Bez nich bootloader nie uruchomi obrazu, nawet gdy drugi jest uszkodzony.
-- **Zawsze jest dokąd wrócić.** Nowa wersja trafia do miejsca, z którego nic nie działa. Dopóki jest na próbie, sterownik nie przyjmie następnej, bo skasowałaby poprzednią.
+- **Aktualizacja wymaga podpisanego obrazu.** Pierwsze 4 bajty sterownik zapisuje dopiero po sprawdzeniu całości. Bez nich bootloader nie uruchomi obrazu, nawet gdy drugi jest uszkodzony.
+- **Poprzedni obraz pozostaje na płytce.** Awaria przed uruchomieniem mechanizmu powrotu może wymagać kabla USB. Nowa wersja trafia do miejsca, z którego nic nie działa. Dopóki jest na próbie, sterownik nie przyjmie następnej, bo skasowałaby poprzednią.
 - **Próba trwa 10 minut** i kończy się powrotem do starej wersji, jeśli nikt nie potwierdzi nowej albo sterownik zrestartuje się wcześniej. Samo połączenie niczego nie potwierdza: po USB hub połączy się też z wersją, w której nie działa Wi-Fi.
 - **Kto wysłał, ten potwierdza.** Hub albo panel robi to sam, ale dopiero wtedy, gdy wróciło wszystko, co działało przed aktualizacją: Wi-Fi i tunel. Inaczej nie robi nic i po 10 minutach wraca stara wersja. Człowiek może też sam wybrać „Zostaw nową wersję” albo „Wróć do poprzedniej”.
 - **Hub bierze pliki `*.watra` z `~/.watra-release`** (opcja `--releases`) i proponuje najnowszy dla danego modelu. Podpisu nie sprawdza, bo decyduje sterownik. W panelu plik wybiera się w telefonie, a strona musi zostać otwarta do końca wysyłania. Po jej zamknięciu wybór tego samego pliku wznawia przesyłanie.

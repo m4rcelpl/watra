@@ -1,11 +1,15 @@
 # Plan
 
+[English](docs/roadmap.md) · [Watra](README.pl.md)
+
 ## Zrobione (0.1)
 
 - [x] Firmware ESP32-C6: USB, Wi-Fi, Bluetooth, temperatura układu, dioda RGB, 17 pinów, pomiar napięcia
 - [x] Parowanie po kablu, szyfrowane sesje, ustawienia odporne na zanik zasilania
 - [x] Hub z wyborem łącza i ponawianiem żądań
-- [x] Front-end i symulator sterownika
+- [x] Panel i strona projektu po polsku i angielsku, symulator sterownika
+- [x] Historia temperatury układu na sterowniku do 7 dni pracy
+- [x] Podpisane aktualizacje przez hub i panel z powrotem do poprzedniego obrazu
 
 ## Dostęp bez huba
 
@@ -13,7 +17,7 @@
 - [x] Dostęp z internetu przez Cloudflare Tunnel, zobacz [docs/tunnel.md](docs/tunnel.md)
 - [x] Aktywacja: wgrywanie z panelu na komputerze, własna sieć nowego sterownika ze stroną konfiguracji, zapis dopiero po sprawdzeniu sieci
 - [x] PIN zamiast linku z kluczem, osobne hasło Bluetooth, wszystkie ustawienia i reset w panelu sterownika
-- [ ] **Następny krok:** dodawanie sterownika do huba przez sieć, bez kabla, lżejszym protokołem niż HTTP, ale nadal szyfrowanym. Sesja po UDP już jest, brakuje parowania za zgodą kogoś, kto zna PIN
+- [ ] **Do rozważenia po zmianie zasad parowania:** dodawanie sterownika do huba przez sieć, bez kabla, lżejszym protokołem niż HTTP, ale nadal szyfrowanym. Sesja po UDP już jest, brakuje parowania za zgodą kogoś, kto zna PIN
 - [ ] Bluetooth z iPhone'a, odłożony: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja. Na razie iPhone łączy się przez sieć
 - [x] Przyciski z impulsem na wyjściu, potrzebne do bramy, i linki do jednego przycisku dla rodziny
 - [ ] Jeszcze szybsze otwieranie bramy, zobacz niżej
@@ -27,7 +31,9 @@ Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granic
 2. **Mała aplikacja na iPhone'a**, ten sam protokół skompilowany z `watra-proto`. Zysk to widżet, Siri i przycisk czynności bez otwierania strony, a przy bramie także Bluetooth bez zasięgu sieci. Koszt to konto deweloperskie Apple i druga aplikacja do utrzymania.
 3. **Skrót w aplikacji Skróty** nie policzy naszej sesji, więc wymagałby słabszego wejścia. Odrzucone.
 
-## Do sprawdzenia na sprzęcie
+## Testy sprzętowe
+
+Zaznaczenia dotyczą wcześniejszych prób, nie każdej wersji ani wszystkich płytek.
 
 - [x] Połączenie Wi-Fi z prawdziwą siecią i sterowanie bez kabla.
 - [x] Usypianie: budzenie co 5 minut i raport osobno przez USB, Wi-Fi i Bluetooth.
@@ -57,22 +63,21 @@ Szyfrowana sesja potrzebuje dwóch wymian ze sterownikiem i to jest dolna granic
 
 ## Następne
 
-1. **Aktualizacja przez sieć (OTA)** z podpisem i powrotem do poprzedniej wersji, zobacz niżej.
-2. **Czujniki zewnętrzne**: DS18B20 (1-Wire), potem I²C (BME280, SHT4x). Dopiero to da temperaturę pokoju, bo czujnik w układzie mierzy sam układ.
-3. **Pomiar na pinach w trybie oszczędzania.** Po wybudzeniu piny są wyłączone, więc teraz działa tylko temperatura układu.
-4. **PWM** na pinach: ściemnianie i serwa.
-5. **Trwała historia** pomiarów w hubie, teraz jest ostatnia godzina w pamięci.
-6. **Automatyzacje**: „gdy X, to Y”, najpierw w hubie. Proste reguły później także w sterowniku, żeby działały bez huba.
-7. **Dostęp z telefonu w domu**: TLS, konta użytkowników, dopiero potem nasłuch poza `127.0.0.1`.
-8. **Hub na Linuksie** (np. Raspberry Pi): Bluetooth przez gniazdo HCI zamiast pomocnika macOS.
-9. **Autostart** huba jako usługi systemowej.
-10. **Kolejne płytki** z rodziny ESP32.
+1. **Czujniki zewnętrzne**: DS18B20 (1-Wire), potem I²C (BME280, SHT4x). Dopiero to da temperaturę pokoju, bo czujnik w układzie mierzy sam układ.
+2. **Pomiar na pinach w trybie oszczędzania.** Po wybudzeniu piny są wyłączone, więc teraz działa tylko temperatura układu.
+3. **PWM** na pinach: ściemnianie i serwa.
+4. **Trwała historia** pomiarów w hubie, teraz jest ostatnia godzina w pamięci.
+5. **Automatyzacje**: „gdy X, to Y”, najpierw w hubie. Proste reguły później także w sterowniku, żeby działały bez huba.
+6. **Dostęp z telefonu w domu**: TLS, konta użytkowników, dopiero potem nasłuch poza `127.0.0.1`.
+7. **Hub na Linuksie** (np. Raspberry Pi): Bluetooth przez gniazdo HCI zamiast pomocnika macOS.
+8. **Autostart** huba jako usługi systemowej.
+9. **Kolejne płytki** z rodziny ESP32.
 
 ### Aktualizacja przez sieć
 
 Aktualizuje hub albo telefon z PIN-em, zawsze po kliknięciu, tą samą zaszyfrowaną sesją co wszystko inne. Obraz jest podpisany kluczem właściciela, bo sam skradziony PIN nie może wystarczyć do wgrania obcego kodu. Serwera z aktualizacjami nie ma.
 
-Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmware (`watra-node/src/slots.rs`). Nowa wersja ma jeden start i 10 minut na potwierdzenie. Awaria przed pierwszą linią `main` wymaga kabla, dlatego wydanie podpisujemy dopiero po uruchomieniu na płytce.
+Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmware (`crates/watra-node/src/slots.rs`). Nowa wersja ma jeden start i 10 minut na potwierdzenie. Awaria przed pierwszą linią `main` wymaga kabla, dlatego wydanie podpisujemy dopiero po uruchomieniu na płytce.
 
 - [x] Powrót do starej wersji. Sprawdzony na płytce w trzech przypadkach (awaria, zawieszenie, brak potwierdzenia): `tools/test-rollback.sh`
 - [x] Ustawienia: nowa tożsamość tylko wtedy, gdy nic nie zapisano, żadnych zapisów w trakcie próby, format rośnie tylko na końcu. Na płytce sprawdzone, że wersja, która nie umie ich odczytać, niczego nie kasuje, a na próbie ustępuje starej
@@ -83,5 +88,4 @@ Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmw
 
 ## Decyzje właściciela
 
-- **Secure Boot i Flash Encryption.** Chronią klucze przed kimś, kto ma płytkę w ręku, ale są nieodwracalne i utrudniają naprawę. Propozycja: włączyć dopiero po OTA i tylko na płytkach „produkcyjnych”.
-- **Uprawnienie `workflow`** dla tokenu GitHuba, jeśli `tools/check.sh` ma działać w GitHub Actions.
+- **Secure Boot i Flash Encryption.** Chronią klucze przed kimś, kto ma płytkę w ręku, ale są nieodwracalne i utrudniają naprawę. Propozycja: rozważyć włączenie po testach OTA i tylko na płytkach „produkcyjnych”.

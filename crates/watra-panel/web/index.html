@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Watra · Panel sterownika</title>
+<title data-i18n>Watra · Panel sterownika</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="stylesheet" href="/style.css">
@@ -12,6 +12,7 @@
 <link rel="modulepreload" href="/protocol.js">
 <link rel="modulepreload" href="/chart.js">
 <link rel="preload" href="/protocol.bin" as="fetch" crossorigin>
+<link rel="modulepreload" href="/language.js">
 <script type="module" src="/app.js"></script>
 </head>
 <body class="controller">
@@ -21,21 +22,22 @@
 <path transform="translate(62 11)" d="M16 0C-6 0-6 34 16 34Q23 34 26 29V33H35V1H26V5Q22 0 16 0M18 8C30 8 30 26 18 26S6 8 18 8"/>
 <path d="M106 3L115 0V12H124V20H115V32Q115 38 124 36V44Q106 48 106 33V20H101V12H106Z M130 12H139V18Q142 11 152 11V20Q139 19 139 31V44H130Z"/>
 <path transform="translate(154 11)" d="M16 0C-6 0-6 34 16 34Q23 34 26 29V33H35V1H26V5Q22 0 16 0M18 8C30 8 30 26 18 26S6 8 18 8"/></g></g></svg></a>
-  <p id="hub" class="hub" role="status">Łączenie ze sterownikiem…</p>
-  <button id="bluetooth" type="button" hidden>Połącz przez Bluetooth</button>
+  <p id="hub" class="hub" role="status" data-i18n>Łączenie ze sterownikiem…</p>
+  <button id="bluetooth" type="button" hidden data-i18n>Połącz przez Bluetooth</button>
+  <button type="button" class="quiet" id="language" lang="en" aria-label="English">EN</button>
 </header>
 
 <main id="login" class="login" hidden>
-  <h1 id="login-title">Podaj PIN sterownika</h1>
+  <h1 id="login-title" data-i18n>Podaj PIN sterownika</h1>
   <p id="login-hint"></p>
   <form id="login-form">
     <label for="key" id="key-label">PIN</label>
     <input id="key" aria-describedby="login-hint" name="key" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
-    <button class="primary">Zaloguj</button>
+    <button class="primary" data-i18n>Zaloguj</button>
   </form>
   <details class="reset">
-    <summary>Nie pamiętasz danych logowania?</summary>
-    <p>Przywrócenie ustawień fabrycznych usunie konfigurację sterownika. Aby to zrobić, przytrzymaj przycisk BOOT na płytce przez 10 sekund.</p>
+    <summary data-i18n>Nie pamiętasz danych logowania?</summary>
+    <p data-i18n>Przywrócenie ustawień fabrycznych usunie konfigurację sterownika. Aby to zrobić, przytrzymaj przycisk BOOT na płytce przez 10 sekund.</p>
   </details>
 </main>
 
@@ -49,7 +51,7 @@
     <h2></h2>
     <p></p>
     <div class="row end">
-      <button value="no">Anuluj</button>
+      <button value="no" data-i18n>Anuluj</button>
       <button value="yes" class="danger"></button>
     </div>
   </form>

@@ -5,3 +5,11 @@ target/
 .DS_Store
 /bridge/macos/build/
 .seacret
+.secret
+.watra/
+.watra-release/
+*.pem
+*.watra
+.env
+.env.*
+!.env.example

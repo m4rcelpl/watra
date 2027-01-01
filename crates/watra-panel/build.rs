@@ -40,6 +40,7 @@ fn main() {
         ("button.js", "web/button.js"),
         ("icon.png", "web/icon.png"),
         ("style.css", "../../web/style.css"),
+        ("language.js", "../../web/language.js"),
         ("app.js", "../../web/app.js"),
         ("chart.js", "../../web/chart.js"),
         ("qr.js", "../../web/qr.js"),

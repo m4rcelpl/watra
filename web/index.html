@@ -7,6 +7,7 @@
 <title>Watra</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
+<link rel="modulepreload" href="/language.js">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -16,16 +17,17 @@
 <path transform="translate(62 11)" d="M16 0C-6 0-6 34 16 34Q23 34 26 29V33H35V1H26V5Q22 0 16 0M18 8C30 8 30 26 18 26S6 8 18 8"/>
 <path d="M106 3L115 0V12H124V20H115V32Q115 38 124 36V44Q106 48 106 33V20H101V12H106Z M130 12H139V18Q142 11 152 11V20Q139 19 139 31V44H130Z"/>
 <path transform="translate(154 11)" d="M16 0C-6 0-6 34 16 34Q23 34 26 29V33H35V1H26V5Q22 0 16 0M18 8C30 8 30 26 18 26S6 8 18 8"/></g></g></svg></a>
-  <p id="hub" class="hub" role="status">Łączenie z hubem…</p>
+  <p id="hub" class="hub" role="status" data-i18n>Łączenie z hubem…</p>
+  <button type="button" class="quiet" id="language" lang="en" aria-label="English">EN</button>
 </header>
 
 <main id="login" class="login" hidden>
-  <h1>Zaloguj się do huba</h1>
-  <p>Klucz dostępu jest w adresie, który hub wypisuje przy starcie, oraz w pliku <code>~/.watra/access.key</code>.</p>
+  <h1 data-i18n>Zaloguj się do huba</h1>
+  <p><span data-i18n>Klucz dostępu jest w adresie, który hub wypisuje przy starcie, oraz w pliku</span> <code>~/.watra/access.key</code>.</p>
   <form id="login-form">
-    <label for="key">Klucz dostępu</label>
+    <label for="key" data-i18n>Klucz dostępu</label>
     <input id="key" name="key" type="password" autocomplete="current-password" spellcheck="false" required>
-    <button class="primary">Zaloguj</button>
+    <button class="primary" data-i18n>Zaloguj</button>
   </form>
 </main>
 
@@ -43,7 +45,7 @@
     <h2></h2>
     <p></p>
     <div class="row end">
-      <button value="no">Anuluj</button>
+      <button value="no" data-i18n>Anuluj</button>
       <button value="yes" class="danger"></button>
     </div>
   </form>

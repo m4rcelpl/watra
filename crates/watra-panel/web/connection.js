@@ -2,12 +2,13 @@
 //
 // Same exports as web/connection.js.
 
+import { translate } from "./language.js";
 import {
   OP, Press, Reader, Session, base64, fail, fields, hex, http, join, keepPage, line, random, readInfo, run, sleep, unbase64, unhex,
 } from "./protocol.js";
 
 export const hub = false;
-export const PEER = "ze sterownikiem";
+export const PEER = translate("ze sterownikiem");
 
 const PACKET = { login: 5, proof: 7, refused: 9, ask: 10 };
 const POWER_SAVE = 7;

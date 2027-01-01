@@ -50,7 +50,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 
 ## Zasady kodu
 
-- Kod, komentarze i commity po angielsku. Dokumentacja przechodzi na angielski: nowe pliki piszemy już po angielsku. Teksty w interfejsie po polsku.
+- Kod, komentarze i commity po angielsku. Dokumentacja przechodzi na angielski: nowe pliki piszemy już po angielsku. Teksty interfejsu po polsku i angielsku. Sprawdź obie wersje, w tym panel offline.
 - Komentarz mówi **dlaczego**, nie co. Zwykłe zdania, bez żargonu.
 - `unsafe` jest zabronione poza `firmware/`. Tam każdy blok ma komentarz `// Safety:`.
 - Dane z zewnątrz (radio, kabel, przeglądarka) nigdy nie mogą wywołać paniki. Do ich czytania służy `codec::Reader`, a nie indeksowanie.
@@ -86,4 +86,4 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 
 ## Watra visual identity
 
-Before changing logos, UI or product artwork, follow [the Żar brand guide](docs/brand/README.md). Use the approved A1 artwork and design mobile first.
+Keep the existing logo paths and proportions in sync across both landing pages, the panels and icons. Design mobile first, with local fonts, light and dark themes and 44px touch targets. Check both languages at 320px.

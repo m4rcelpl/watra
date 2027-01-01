@@ -57,6 +57,8 @@ fn versions_never_mix() {
     };
     let html = page("/");
     let version = html.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap().trim_matches('"');
+    let language = page(&["/language.js?v=", version].concat());
+    assert!(language.contains("immutable") && language.contains("Type: text/javascript"));
     let now = page(&["/app.js?v=", version].concat());
     assert!(now.contains("immutable") && now.contains("public"));
     // Also when the browser asks again, or the copy would be worth less afterwards.
