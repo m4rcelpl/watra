@@ -83,3 +83,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 - Aktualizacja bez sprzętu: `cargo run -p watra-sim --example simulated_release -- 1 /tmp/wydania` robi wydanie dla symulatora, a hub czyta je z `--releases /tmp/wydania`.
 - Praca nad stroną bez przebudowy: `cargo run -p watra-hub -- --web web`.
 - W opisie zmiany piszemy, co sprawdzono na sprzęcie, a czego nie.
+
+## Watra visual identity
+
+Before changing logos, UI or product artwork, follow [the Żar brand guide](docs/brand/README.md). Use the approved A1 artwork and design mobile first.
