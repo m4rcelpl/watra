@@ -22,6 +22,7 @@
   --paving: #faf7eb;
   --tile: #ebe6da;
   --flat-roof: #a39b8d;
+  --bat: #2c2622;
   --roof-1: #ff9957;
   --roof-2: #db4920;
   --leaf-1: #b4b987;
@@ -57,6 +58,7 @@
     --paving: #a89c88;
     --tile: #454239;
     --flat-roof: #4b453d;
+    --bat: #9a8fb0;
     --roof-1: #c4552b;
     --roof-2: #7d2a14;
     --leaf-1: #6d744c;
@@ -91,6 +93,7 @@
   --paving: #a89c88;
   --tile: #454239;
   --flat-roof: #4b453d;
+  --bat: #9a8fb0;
   --roof-1: #c4552b;
   --roof-2: #7d2a14;
   --leaf-1: #6d744c;
@@ -189,10 +192,10 @@ figure:has(:checked) .filament { stroke: #29302d; }
 figure:has(#light:active) .light-icon, figure:has(#garage:active) .garage-icon { transform: scale(.9); }
 .tile { fill: var(--tile); transition: fill .2s; }
 .garage-icon path { fill: none; stroke: var(--lines); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
-.open .tile { fill: #cf4917; }
-.open .garage-icon path { stroke: #fff; }
-.gate { transition: transform 1.3s cubic-bezier(.45, 0, .25, 1); }
-.open .gate { transform: translateY(-75px); transition-delay: .55s; }
+figure:has([aria-pressed="true"]) .tile { fill: #cf4917; }
+figure:has([aria-pressed="true"]) .garage-icon path { stroke: #fff; }
+.gate { transition: transform .9s cubic-bezier(.45, 0, .25, 1); }
+.open .gate { transform: translateY(-75px); transition-duration: 1.3s; transition-delay: .55s; }
 .headlight { fill: #fff; transition: fill .2s .2s; }
 .open .headlight { fill: #ffd774; transition-delay: 1.7s; }
 .spill { opacity: 0; transition: opacity .9s; }
@@ -211,11 +214,36 @@ figure:has(#light:active) .light-icon, figure:has(#garage:active) .garage-icon {
 @keyframes hint { 0% { opacity: .9; transform: scale(.85); } 60%, 100% { opacity: 0; transform: scale(1.35); } }
 
 /* Small signs of life */
+/* Surprises for the curious. house.js says which one is on. */
+.gym, .bonfire, .lifter, .roof-cat { display: none; }
+[data-garage="gym"] .gym, [data-garage="bonfire"] .bonfire, [data-cat="gone"] .lifter, [data-cat="roof"] .roof-cat { display: block; }
+[data-garage="gym"] .car, [data-garage="bonfire"] .car, [data-cat="gone"] .bench, [data-cat] .cat { display: none; }
+.bag { transform-origin: 94px 14px; animation: bag 1.5s ease-in-out infinite alternate; }
+@keyframes bag { from { transform: rotate(-6deg); } to { transform: rotate(7deg); } }
+.barbell { animation: lift 1.1s ease-in-out infinite alternate; }
+@keyframes lift { 0%, 15% { transform: translateY(8px); } 85%, 100% { transform: translateY(-13px); } }
+.flame-big, .flame-small { transform-origin: 16px 24px; animation: flicker .42s ease-in-out infinite alternate; }
+.flame-small { animation-duration: .31s; }
+@keyframes flicker { from { transform: scale(1.06, .93) skewX(-3deg); } to { transform: scale(.95, 1.08) skewX(4deg); } }
+.sheep-head { transform-origin: 46px 58px; animation: nod 1.3s ease-in-out infinite alternate; }
+@keyframes nod { 0%, 50% { transform: none; } 100% { transform: rotate(11deg); } }
+.roof-cat { fill: #33261d; }
+.roof-eyes { stroke: #ffe08a; stroke-width: 3.4; stroke-linecap: round; }
+.bat { fill: var(--bat); opacity: 0; visibility: hidden; transition: opacity .6s, visibility .6s; }
+[data-bat] .bat { opacity: 1; visibility: visible; }
+.bat-eyes { stroke: #ffb35c; stroke-width: 2.4; stroke-linecap: round; }
+/* Two swings of different length make a path that does not look like a loop. */
+.bat-x { transform: translateX(190px); animation: bat-x 4.3s ease-in-out infinite alternate; }
+.bat-y { transform: translateY(60px); animation: bat-y 1.7s ease-in-out infinite alternate; }
+.wings { animation: flap .15s ease-in-out infinite alternate; }
+@keyframes bat-x { from { transform: translateX(80px); } to { transform: translateX(690px); } }
+@keyframes bat-y { from { transform: translateY(22px); } to { transform: translateY(118px); } }
+@keyframes flap { from { transform: scaleY(1.1); } to { transform: scale(.82, -.35); } }
 .sway { transform-box: fill-box; transform-origin: 50% 92%; animation: sway 5s ease-in-out infinite alternate; }
 .sway:nth-of-type(even) { animation-duration: 6.4s; animation-direction: alternate-reverse; }
 @keyframes sway { from { transform: rotate(-1.1deg); } to { transform: rotate(1.3deg); } }
 .cat { fill: #33261d; }
-.cat .tail { fill: none; stroke: #33261d; stroke-width: 4; stroke-linecap: round; transform-origin: 10px -3px; animation: tail 2.4s ease-in-out infinite alternate; }
+.cat .tail, .roof-cat .tail { fill: none; stroke: #33261d; stroke-width: 4; stroke-linecap: round; transform-origin: 10px -3px; animation: tail 2.4s ease-in-out infinite alternate; }
 @keyframes tail { 0%, 40% { transform: none; } 100% { transform: rotate(-24deg); } }
 .eyes { stroke: #ffe08a; stroke-width: 3.4; stroke-linecap: round; transition: opacity .2s .64s; animation: blink 4.6s infinite; transform-origin: 0 -31px; }
 figure:has(:checked) .eyes { opacity: 0; }
