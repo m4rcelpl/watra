@@ -253,13 +253,14 @@ fn main() -> ! {
                     if hub {
                         ble.hub = Some(conn);
                     }
-                    if let Some(a) = &answer {
-                        ble.send_to(conn, a);
-                    }
                     // No phone has the number of the device itself, so that one stands for the hub.
-                    let who = if hub { Some(node.id()) } else { answer.and_then(|a| node.proven_by(&a)) };
+                    let who = if hub { Some(node.id()) } else { answer.as_ref().and_then(|a| node.proven_by(a)) };
+                    // Before the answer, which may be longer than what a stranger gets.
                     if let Some(who) = who {
                         node.platform.ble.trust(conn, who);
+                    }
+                    if let Some(a) = &answer {
+                        node.platform.ble.send_to(conn, a);
                     }
                 }
             }

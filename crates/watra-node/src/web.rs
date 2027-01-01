@@ -297,7 +297,8 @@ impl<P: Platform> Node<P> {
 
     fn remember(&mut self, place: Place, phone: Key) {
         let new = self.is_new();
-        if !new {
+        // Only the PIN decides where a key works. Whoever knows just the password of Bluetooth must not free one.
+        if !new && place != Place::Bluetooth {
             let id = device_id(&phone);
             self.config.at_home.retain(|k| *k != id);
             if place == Place::Home {

@@ -947,6 +947,10 @@ fn a_key_from_a_page_without_https_works_only_at_home() {
     let mut s = home.connect(&mut r);
     assert_eq!(web(&mut r, &mut s, 1, Op::Pin, &texts(&["nowy-pin"])).unwrap().0, 0);
     assert!(home.try_connect(&mut r, Place::Internet).is_none() && r.node.config.at_home.len() == 1);
+    // The password of Bluetooth says nothing about the PIN, so it does not free a key from its mark.
+    r.node.config.bluetooth = Some(login::verifier("garaz-77"));
+    home.login(&mut r, Place::Bluetooth, "garaz-77").unwrap();
+    assert!(home.try_connect(&mut r, Place::Internet).is_none() && r.node.config.at_home.len() == 1);
     // With HTTPS the same key may become one for everywhere, and the other way round.
     home.login(&mut r, Place::Internet, "nowy-pin").unwrap();
     assert!(home.try_connect(&mut r, Place::Internet).is_some() && r.node.config.at_home.is_empty());
