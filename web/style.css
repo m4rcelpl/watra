@@ -32,11 +32,11 @@
   }
 }
 
-* { box-sizing: border-box; min-width: 0; }
+* { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
   margin: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   background: var(--bg);
   color: var(--text);
   font: 16px/1.5 "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -179,6 +179,7 @@ progress { accent-color: var(--ember); width: 100%; }
 .add > div:empty { display: none; }
 .add > h2 { margin: 0; }
 .shares li { padding: .25rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; flex-wrap: nowrap; }
+.shares button { flex: none; }
 .note { background: var(--ember-soft); border-radius: 10px; padding: .625rem .875rem; }
 .steps { padding-left: 1.25rem; display: grid; gap: .5rem; }
 .legend { display: grid; gap: .375rem; }
@@ -279,10 +280,10 @@ td, th { text-align: left; padding: .25rem .5rem .25rem 0; font-weight: 400; }
 .setup .lines { max-width: none; gap: .75rem; }
 .setup label, .login label { font-size: .9375rem; font-weight: 550; }
 .setup input, .login input { background: var(--raised); font-size: 1rem; font-weight: 400; min-height: 48px; }
-.ssid { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: .25rem; }
+.ssid { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .25rem; }
 .ssid button { padding-inline: .375rem; color: var(--ember); font-size: .875rem; min-height: 48px; }
 .setup .networks { margin: -.625rem 0 0; }
-.networks button { align-items: center; text-align: left; padding-inline: .5rem; }
+.networks button { align-items: center; overflow-wrap: anywhere; text-align: left; padding-inline: .5rem; }
 .networks .small { flex: none; }
 .setup .primary, .login .primary, .add > button { border-radius: 2rem; min-height: 50px; width: 100%; }
 .login .reset { margin: 0; }
