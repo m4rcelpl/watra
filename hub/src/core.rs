@@ -221,13 +221,18 @@ pub fn unix_ms() -> u64 {
 /// when somebody sets the clock of this computer back.
 struct Clock {
     last: u64,
-    at: Instant,
+    /// The latest time that the computer said, and when. Time goes on from here if it is set back.
+    said: (u64, Instant),
 }
 
 impl Clock {
-    fn next(&mut self, unix: u64) -> u64 {
-        let passed = self.at.elapsed().as_millis() as u64;
-        *self = Self { last: unix.max(self.last + passed.max(1)), at: Instant::now() };
+    fn next(&mut self, unix: u64, now: Instant) -> u64 {
+        let steady = self.said.0 + now.duration_since(self.said.1).as_millis() as u64;
+        if unix > steady {
+            self.said = (unix, now);
+        }
+        // Several numbers in one millisecond run ahead only until time catches up.
+        self.last = unix.max(steady).max(self.last + 1);
         self.last
     }
 }
@@ -300,7 +305,7 @@ impl Hub {
                 ble: None,
                 ble_state: "off",
                 ble_names: HashMap::new(),
-                clock: Clock { last: 0, at: Instant::now() },
+                clock: Clock { last: 0, said: (0, Instant::now()) },
                 releases: Vec::new(),
                 version: 1,
             }),
@@ -1005,7 +1010,7 @@ impl Device {
         l.failures += 1;
 
         // The device accepts only growing timestamps, which stops replayed hellos.
-        let stamp = clock.next(unix_ms());
+        let stamp = clock.next(unix_ms(), Instant::now());
         let session = u32::from_le_bytes(*random().first_chunk().expect("32 bytes"));
         let mut out = [0; 5 + 8 + noise::OVERHEAD];
         out[0] = packet::HELLO;
@@ -1078,7 +1083,8 @@ impl Device {
         if self.in_flight.is_none()
             && let Some(request) = self.queue.pop_front()
         {
-            self.in_flight = Some(InFlight { id: clock.next(unix_ms()), request, attempts: 0, sent: None });
+            self.in_flight =
+                Some(InFlight { id: clock.next(unix_ms(), Instant::now()), request, attempts: 0, sent: None });
         }
         let Some(f) = &mut self.in_flight else { return };
         if !older(f.sent, RETRY) {
