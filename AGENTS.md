@@ -21,6 +21,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `p256` | protokół, tunel, sterownik, symulator | Prymityw: logowanie PIN-em (SPAKE2), TLS do Cloudflare i podpis wydań firmware'u |
 | `ed25519-dalek`, `crypto-bigint` | Apple Home | Prymitywy, których wymaga Apple: podpisy i liczby 3072-bitowe do parowania kodem. `crypto-bigint` i tak wchodzi już z `p256` |
 | `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
+| `rune`, `espflash`, `serialport`, `getrandom` | Watra Flash | Natywne okno, wgrywanie, porty USB i losowość na Windows. Zatwierdzony wyjątek dla niezmienionego `serialport` (MPL-2.0) |
 
 Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash` (używa go też hub do wgrywania), Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
 
@@ -41,6 +42,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
 | `firmware` | ESP32-C6, osobny workspace, bo buduje się na inny procesor |
 | `firmware/browser` | Protokół Watra dla przeglądarki (WebAssembly), buduje go `watra-panel` |
+| `flasher` | Watra Flash, osobny workspace dla Windows, Linuksa i macOS |
 | `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `landing` | Strona projektu dla Cloudflare Pages: same pliki statyczne, bez budowania. Katalog wyjściowy to `landing`, a nagłówki bezpieczeństwa są w `_headers` |

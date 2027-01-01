@@ -133,7 +133,6 @@ fn install(hub: &Hub, port_name: &str, image: &Path, partitions: &Path, settings
     write(hub, port_name, image, partitions)?;
     hub.flash_stage(port_name, "restart", None);
     let (port, info) = hub.answers(port_name, Duration::from_secs(20)).ok_or("boot_failed")?;
-    let Settings { name, ssid, password, pin, bluetooth, .. } = *settings;
     if info.paired {
         return Ok(map! { "ok": true });
     }
@@ -141,25 +140,31 @@ fn install(hub: &Hub, port_name: &str, image: &Path, partitions: &Path, settings
     hub.pair(port)?;
     let id = hex(&device_id(&info.public));
     connected(hub, &id)?;
+    let failed = configure(hub, port_name, &id, settings)?;
+    Ok(map! { "ok": true, "id": id, "failed": failed })
+}
+
+pub fn configure(hub: &Hub, port_name: &str, id: &str, settings: &Settings) -> Result<Option<String>, String> {
+    let Settings { name, ssid, password, pin, bluetooth, .. } = *settings;
     for (op, text) in [(Op::Pin, pin), (Op::Bluetooth, bluetooth)] {
         if !text.is_empty() {
-            hub.texts(&id, op, &[text])?;
+            hub.texts(id, op, &[text])?;
         }
     }
     if !name.is_empty() {
-        hub.rename(&id, name)?;
+        hub.rename(id, name)?;
     }
     let failed = if ssid.is_empty() {
         None
     } else {
         hub.flash_stage(port_name, "wifi", None);
-        hub.try_wifi(&id, ssid, password)?
+        hub.try_wifi(id, ssid, password)?
     };
-    Ok(map! { "ok": true, "id": id, "failed": failed })
+    Ok(failed)
 }
 
 /// The first session after pairing needs a moment.
-fn connected(hub: &Hub, id: &str) -> Result<(), String> {
+pub fn connected(hub: &Hub, id: &str) -> Result<(), String> {
     let mut last = Err("offline".into());
     for _ in 0..50 {
         last = hub.request(id, Op::Identify, Vec::new()).map(|_| ());
