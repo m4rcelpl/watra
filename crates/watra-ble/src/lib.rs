@@ -28,10 +28,14 @@ pub const CONNECTIONS: usize = 3;
 /// A connection without an authenticated Watra packet for this long is dropped, so that
 /// strangers cannot occupy all slots.
 const AUTH_TIMEOUT_MS: u64 = 15_000;
+/// The same when all slots are taken, for those who have never proven anything. A phone needs a second.
+const CROWDED_TIMEOUT_MS: u64 = 5_000;
 const QUEUE: usize = 32;
 /// Places in the queue that notifications leave free. Without them one connection that is far away
 /// would keep the answers to all the others out.
 const ANSWERS: usize = 8;
+/// Places in the queue for a connection that has not proven anything.
+const STRANGER: usize = 8;
 
 const COMMAND: u8 = 1;
 const ACL: u8 = 2;
@@ -77,6 +81,10 @@ struct Conn {
     handle: u16,
     /// When its last authenticated packet came, or the connection itself.
     trusted_at: u64,
+    /// Who it is, once it has proven that.
+    who: Option<[u8; 4]>,
+    /// The same phone has a newer connection.
+    replaced: bool,
     mtu: usize,
     subscribed: bool,
     closing: bool,
@@ -139,10 +147,18 @@ impl Peripheral {
         self.conns.iter().find(|c| c.handle == conn && c.subscribed && !c.closing).map(|c| c.mtu - 3)
     }
 
-    /// Call after every authenticated packet from there.
-    pub fn trust(&mut self, conn: u16, now: u64) {
-        if let Some(c) = self.conn(conn) {
-            c.trusted_at = now;
+    /// Call after every authenticated packet from there. Everybody gets one connection, so that one person
+    /// with a link cannot take all of them.
+    pub fn trust(&mut self, conn: u16, who: [u8; 4], now: u64) {
+        if !self.is_connected(conn) {
+            return;
+        }
+        for c in &mut self.conns {
+            if c.handle == conn {
+                (c.trusted_at, c.who) = (now, Some(who));
+            } else {
+                c.replaced |= c.who == Some(who);
+            }
         }
     }
 
@@ -152,7 +168,7 @@ impl Peripheral {
         self.piece_len(conn).is_some_and(|size| {
             let (whole, rest) = (len / (size - 1), len % (size - 1));
             let last = if rest > 0 { self.parts(rest) } else { 0 };
-            self.has_room(whole * self.parts(size - 1) + last)
+            self.has_room(conn, whole * self.parts(size - 1) + last)
         })
     }
 
@@ -162,13 +178,20 @@ impl Peripheral {
         (8 + data).div_ceil(self.acl_len)
     }
 
-    fn has_room(&self, parts: usize) -> bool {
-        self.queue.len() + parts + ANSWERS <= QUEUE
+    fn has_room(&self, conn: u16, parts: usize) -> bool {
+        self.queue.len() + parts + ANSWERS <= QUEUE && self.may_queue(conn, parts)
+    }
+
+    /// Nobody fills the whole queue alone, and a stranger only a small part of it.
+    fn may_queue(&self, conn: u16, parts: usize) -> bool {
+        let known = self.conns.iter().any(|c| c.handle == conn && c.who.is_some());
+        let mine = self.queue.iter().filter(|p| p.0 == conn).count();
+        mine + parts <= if known { QUEUE - ANSWERS } else { STRANGER }
     }
 
     /// Queues one notification: `head` followed by `data`.
     pub fn notify(&mut self, conn: u16, head: u8, data: &[u8], hci: &mut impl Controller) {
-        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || !self.has_room(self.parts(data.len())) {
+        if self.piece_len(conn).is_none_or(|n| n < data.len() + 1) || !self.has_room(conn, self.parts(data.len())) {
             return;
         }
         let mut pdu = Vec::with_capacity(4 + data.len());
@@ -181,7 +204,11 @@ impl Peripheral {
 
     /// Drops connections that stay unauthenticated.
     pub fn poll(&mut self, now: u64, hci: &mut impl Controller) {
-        let late = |c: &&mut Conn| !c.closing && now.saturating_sub(c.trusted_at) > AUTH_TIMEOUT_MS;
+        let crowded = self.conns.len() >= CONNECTIONS;
+        let late = |c: &&mut Conn| {
+            let most = if crowded && c.who.is_none() { CROWDED_TIMEOUT_MS } else { AUTH_TIMEOUT_MS };
+            !c.closing && (c.replaced || now.saturating_sub(c.trusted_at) > most)
+        };
         if let Some(c) = self.conns.iter_mut().find(late) {
             c.closing = true;
             let [a, b] = c.handle.to_le_bytes();
@@ -302,6 +329,8 @@ impl Peripheral {
                 self.conns.push(Conn {
                     handle: new,
                     trusted_at: now,
+                    who: None,
+                    replaced: false,
                     mtu: 23,
                     subscribed: false,
                     closing: false,
@@ -321,7 +350,7 @@ impl Peripheral {
 
     fn acl(&mut self, head: u16, data: &[u8], hci: &mut impl Controller, written: &mut impl FnMut(u16, &[u8])) {
         let conn = head & 0xfff;
-        let Some(c) = self.conns.iter_mut().find(|c| c.handle == conn) else { return };
+        let Some(c) = self.conns.iter_mut().find(|c| c.handle == conn && !c.closing) else { return };
         let continuation = head >> 12 & 3 == 1;
         if !continuation {
             c.rx.clear();
@@ -361,7 +390,8 @@ impl Peripheral {
 
     fn l2cap(&mut self, conn: u16, cid: u16, body: &[u8], hci: &mut impl Controller) {
         // Whoever asks without taking the answers gets no more of them.
-        if self.queue.len() + (4 + body.len()).div_ceil(self.acl_len) > QUEUE {
+        let parts = (4 + body.len()).div_ceil(self.acl_len);
+        if self.queue.len() + parts > QUEUE || !self.may_queue(conn, parts) {
             return;
         }
         let mut pdu = Vec::with_capacity(4 + body.len());
@@ -380,11 +410,14 @@ impl Peripheral {
         self.flush(hci);
     }
 
-    /// Hands over as many packets as the controller has buffers for.
+    /// Hands over as many packets as the controller has buffers for. Each other connection keeps one of them
+    /// free, because somebody far away may not take theirs for a long time.
     fn flush(&mut self, hci: &mut impl Controller) {
-        while self.conns.iter().map(|c| c.in_flight).sum::<usize>() < self.acl_total
-            && let Some((conn, p)) = self.queue.pop_front()
-        {
+        let most = (self.acl_total + 1).saturating_sub(self.conns.len()).max(1);
+        while self.conns.iter().map(|c| c.in_flight).sum::<usize>() < self.acl_total {
+            let full = |conn: u16| self.conns.iter().any(|c| c.handle == conn && c.in_flight >= most);
+            let next = self.queue.iter().position(|p| !full(p.0));
+            let Some((conn, p)) = next.and_then(|at| self.queue.remove(at)) else { return };
             if let Some(c) = self.conn(conn) {
                 c.in_flight += 1;
                 hci.write(&p);

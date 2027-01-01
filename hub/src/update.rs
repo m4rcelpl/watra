@@ -22,6 +22,8 @@ use watra_proto::{
 
 /// How long a transfer may stand still, until the hub gives up.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
+/// And how long it may take. Somebody in the network who lets through only a little must not keep it open.
+const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// The device takes the old firmware back after 10 minutes, and then needs a moment to say so.
 const TRIAL: Duration = Duration::from_secs(12 * 60);
 /// The device restarts a moment after its last answer. Until then the old firmware still talks.
@@ -140,10 +142,10 @@ pub fn send(hub: &Hub, id: &str, number: u32, file: &[u8]) -> Result<(), String>
     let (head, image) = file.split_at_checked(HEAD).ok_or("not_signed")?;
     let begin = [&[update::BEGIN], head].concat();
     let mut args = begin.clone();
-    let (mut most, mut moved) = (0, Instant::now());
+    let (mut most, mut moved, start) = (0, Instant::now(), Instant::now());
     // Before that the device may run this number already, and has to refuse the file.
     let mut accepted = false;
-    while moved.elapsed() < PATIENCE {
+    while moved.elapsed() < PATIENCE && start.elapsed() < LONGEST {
         let pause = match ask(hub, id, &args) {
             // Also when the answer to the last step was lost.
             Ok(r) if accepted && r.running == number => return Ok(()),

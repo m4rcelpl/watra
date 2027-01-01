@@ -24,7 +24,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use watra_proto::{
     codec::Writer,
@@ -106,8 +106,27 @@ pub fn run(server: Server) -> io::Result<()> {
     Ok(())
 }
 
-fn read_request(stream: &TcpStream) -> io::Result<Option<Request>> {
-    let mut reader = BufReader::new(stream.take(MAX_HEAD));
+/// For the whole request. With a limit only for each piece, one byte now and then would keep a connection for ever.
+const REQUEST: Duration = Duration::from_secs(10);
+
+struct Until<'a> {
+    stream: &'a TcpStream,
+    end: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+fn read_request(stream: &TcpStream, time: Duration) -> io::Result<Option<Request>> {
+    let mut reader = BufReader::new(Until { stream, end: Instant::now() + time }.take(MAX_HEAD));
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
@@ -143,9 +162,8 @@ fn read_request(stream: &TcpStream) -> io::Result<Option<Request>> {
 
 impl Server {
     fn serve(&self, mut stream: TcpStream) -> io::Result<()> {
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-        let Some(request) = read_request(&stream)? else {
+        let Some(request) = read_request(&stream, REQUEST)? else {
             return self.reply(&mut stream, error("400 Bad Request", "bad_request"));
         };
         if let Err(refused) = self.check(&request) {
@@ -434,6 +452,25 @@ mod tests {
         assert_eq!(status(request("POST", "/api/login", &[host, ours, json])), None);
         assert_eq!(status(request("POST", "/api/pair", &[host, ours, json])), Some("401 Unauthorized"));
         assert_eq!(status(request("DELETE", "/", &[host])), Some("405 Method Not Allowed"));
+    }
+
+    #[test]
+    fn a_slow_request_ends_in_time() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        thread::spawn(move || {
+            // One byte at a time, each long before any limit.
+            for b in b"GET / HTTP/1.1\r\nHost: ".iter().chain([b'x'; 10_000].iter()) {
+                thread::sleep(Duration::from_millis(20));
+                if client.write_all(&[*b]).is_err() {
+                    return;
+                }
+            }
+        });
+        let start = Instant::now();
+        assert!(read_request(&stream, Duration::from_millis(300)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

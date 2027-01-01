@@ -33,7 +33,7 @@ fn reply(discover: &[u8], kind: u8) -> Vec<u8> {
 
 fn bound() -> Stack {
     let mut s = Stack::new(US, 40404, 80);
-    s.link_up(0, 7);
+    s.link_up(0, [7; 32]);
     let d = run(|mut tx| s.poll(0, &mut tx));
     let r = run(|mut tx| assert!(s.receive(1, &reply(&d[0], 2), &mut tx).is_none()));
     assert_eq!(s.ip(), None);
@@ -58,7 +58,7 @@ fn dhcp_binds_renews_and_expires() {
 #[test]
 fn dhcp_asks_for_unicast_first_and_accepts_it() {
     let mut s = Stack::new(US, 1, 80);
-    s.link_up(0, 7);
+    s.link_up(0, [7; 32]);
     let first = run(|mut tx| s.poll(0, &mut tx));
     let second = run(|mut tx| s.poll(1000, &mut tx));
     assert_eq!((first[0][HEADERS + 10], second[0][HEADERS + 10]), (0, 0x80));
@@ -71,7 +71,7 @@ fn dhcp_asks_for_unicast_first_and_accepts_it() {
 #[test]
 fn dhcp_ignores_other_transactions_and_restarts_on_nak() {
     let mut s = Stack::new(US, 1, 80);
-    s.link_up(0, 7);
+    s.link_up(0, [7; 32]);
     let d = run(|mut tx| s.poll(0, &mut tx));
     let mut other = d[0].clone();
     other[HEADERS + 7] ^= 1;
@@ -349,6 +349,63 @@ fn tcp_forgets_silent_peers_and_survives_a_flood() {
 }
 
 #[test]
+fn tcp_waits_only_so_long_for_a_whole_request() {
+    let mut s = bound();
+    s.serve(true);
+    // Somebody takes all places and sends one byte now and then.
+    let mut places = vec![];
+    for port in 0..8 {
+        s.receive(5, &segment(port, 80, 1, 0, SYN, &[]), &mut |_: &[u8]| true);
+        let answer = run(|mut tx| s.poll(5, &mut tx));
+        places.push((port, parts(&answer[0]).0.wrapping_add(1)));
+    }
+    let tell = |s: &mut Stack, now: u64, n: u32| {
+        for (port, ack) in &places {
+            s.receive(now, &segment(*port, 80, 2 + n, *ack, ACK, b"G"), &mut |_: &[u8]| true);
+        }
+        s.poll(now, &mut |_: &[u8]| true);
+    };
+    for n in 0..5 {
+        tell(&mut s, 10 + u64::from(n) * 1000, n);
+    }
+    let guest = |s: &mut Stack, now| {
+        s.receive(now, &segment(9000, 80, 1, 0, SYN, &[]), &mut |_: &[u8]| true);
+        run(|mut tx| s.poll(now, &mut tx)).iter().any(|f| parts(f).2 == SYN | ACK)
+    };
+    assert!(!guest(&mut s, 4_500));
+    tell(&mut s, 5_100, 5);
+    assert!(guest(&mut s, 5_200));
+
+    // A long answer may take longer than that, also when the next request is already here.
+    let mut c = Client::connect(bound(), 5000);
+    c.say(b"GET");
+    c.conn().send(vec![1; 9000]);
+    c.now += 6_000;
+    run(|mut tx| c.s.poll(c.now, &mut tx));
+    assert!(!c.conn().is_closing());
+}
+
+#[test]
+fn tcp_numbers_say_nothing_about_others() {
+    let first = |seed: u8, port: u16| {
+        let mut s = Stack::new(US, 40404, 80);
+        s.host_up([seed; 32]);
+        s.serve(true);
+        let mut syn = segment(port, 80, 1, 0, SYN, &[]);
+        wire::headers(&mut syn, PEER, US, SERVER, host::IP, TCP, 20);
+        syn[50..52].fill(0);
+        let sum = checksum(pseudo_sum(SERVER, host::IP, TCP, 20), &syn[34..]);
+        syn[50..52].copy_from_slice(&sum.to_be_bytes());
+        s.receive(5, &syn, &mut |_: &[u8]| true);
+        wire::be32(&run(|mut tx| s.poll(5, &mut tx))[0], 38).unwrap()
+    };
+    assert_eq!(first(1, 1), first(1, 1));
+    assert_ne!(first(1, 1), first(2, 1));
+    // Neighbours are not a fixed step apart.
+    assert_ne!(first(1, 2).wrapping_sub(first(1, 1)), first(1, 3).wrapping_sub(first(1, 2)));
+}
+
+#[test]
 fn tcp_reset_needs_the_exact_number() {
     let mut c = Client::connect(bound(), 5000);
     c.give(&segment(5000, 80, c.seq.wrapping_add(1), 0, 4, &[]));
@@ -557,12 +614,12 @@ fn dial_gives_up_when_nobody_answers() {
 #[test]
 fn a_network_of_its_own_gives_addresses_and_leads_every_name_here() {
     let mut host = Stack::new(US, 40404, 80);
-    host.host_up(1);
+    host.host_up([1; 32]);
     host.serve(true);
     assert_eq!(host.ip(), Some(host::IP));
     let mut join = |mac: Mac| {
         let mut phone = Stack::new(mac, 1, 80);
-        phone.link_up(0, 7);
+        phone.link_up(0, [7; 32]);
         let mut frames = run(|mut tx| phone.poll(0, &mut tx));
         for _ in 0..2 {
             let answers: Vec<_> =
@@ -808,7 +865,7 @@ fn takes_an_old_name_of_the_service_back() {
     assert!(told(&mut s, 66_004)[0] == bye("TEST"));
     // Not a word in the network that the device makes itself.
     s.link_down();
-    s.host_up(1);
+    s.host_up([1; 32]);
     s.offer(None);
     assert!(told(&mut s, 67_004).is_empty());
     s.offer(named("Test"));

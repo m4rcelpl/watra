@@ -14,6 +14,7 @@ mod platform;
 mod radio;
 mod slots;
 mod starts;
+mod tries;
 mod usb;
 
 use alloc::{format, vec::Vec};
@@ -172,7 +173,7 @@ fn main() -> ! {
     // Not earlier, so that the short wakes stay dark.
     board.health = Some(Health::Busy);
     board.poll(platform::now_ms());
-    let mut wifi = radio::Wifi::new();
+    let mut wifi = radio::Wifi::new(Random::new(&platform::random_key(&mut random)));
     wifi.apply(config.wifi.as_ref());
     wifi.apply_tunnel(config.tunnel.as_ref());
 
@@ -255,15 +256,18 @@ fn main() -> ! {
                     if let Some(a) = &answer {
                         ble.send_to(conn, a);
                     }
-                    if hub || answer.is_some_and(|a| watra_node::is_proof(&a)) {
-                        ble.trust(conn);
+                    // No phone has the number of the device itself, so that one stands for the hub.
+                    let who = if hub { Some(node.id()) } else { answer.and_then(|a| node.proven_by(&a)) };
+                    if let Some(who) = who {
+                        node.platform.ble.trust(conn, who);
                     }
                 }
             }
         }
-        let home = node.serves(Place::Home);
-        for mut from in node.platform.wifi.poll_web(home) {
-            let answer = node.receive_web(Place::Home, &mut from.packet.data);
+        let (home, setup) = (node.serves(Place::Home), node.serves(Place::Setup));
+        for mut from in node.platform.wifi.poll_web(home, setup) {
+            let place = if from.portal { Place::Setup } else { Place::Home };
+            let answer = node.receive_web(place, &mut from.packet.data);
             node.platform.wifi.answer_web(&from, answer);
         }
         let internet = node.serves(Place::Internet);

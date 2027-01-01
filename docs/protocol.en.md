@@ -20,7 +20,7 @@ A packet fits in 1,200 bytes. All three transports carry `HELLO`, `ANSWER` and `
 
 - The hub maintains separate sessions, pings every two seconds and renews sessions every 30 minutes. It prefers USB, Wi-Fi, then Bluetooth. After 400 ms without an answer it retries the same request on another available link.
 - The controller executes a request number once, returns its cached answer for a duplicate and rejects older requests. State is sent over all live links. The hub uses the first copy.
-- Request numbers use the same monotonic millisecond clock as the hub handshake. Requests older than six seconds return `stale`. Delaying the handshake itself is bounded by the hub’s handshake timeout.
+- Request numbers use the same monotonic millisecond clock as the hub handshake. Requests older than six seconds return `stale`. Delaying the handshake itself is bounded by the hub’s handshake timeout. The hub drops a command that waited more than three seconds for a free link. A forged answer does not end a pending handshake.
 - A failed radio can be skipped after a restart. Further attempts back off from one minute to about 17 hours. Each restart turns outputs off. A trial firmware must restore previously working radios. Power loss resets the retry delay. The hub can run without networking and retries opening it every ten seconds.
 
 ## Power saving
@@ -48,13 +48,15 @@ SPAKE2 (RFC 9382, P-256) proves knowledge of a password without sending it durin
 
 The controller remembers up to seven PIN phones and seven Bluetooth-password phones, evicting the oldest in each group. Changing the PIN revokes other PIN phones. Changing the Bluetooth password revokes its whole group. Password changes, pairing and setup completion invalidate pending logins. A revoked phone cannot finish a pending network change.
 
-Home, internet and Bluetooth have separate failure counters. After five failures the wait starts at 30 seconds and doubles up to one hour. Bluetooth phone access requires a Bluetooth password. That password permits observation and control over Bluetooth only. PIN access permits configuration, except removing Wi-Fi or the PIN and enabling sleep.
+Home, internet and Bluetooth have separate failure counters. After five failures the wait starts at 30 seconds and doubles up to one hour. The counters survive sleep and restarts. Only a successful login or a loss of power clears them. A password has at least six characters, four of them different, and is neither a row nor a common pattern. Bluetooth phone access requires a Bluetooth password. That password permits observation and control over Bluetooth only. PIN access permits configuration, except removing Wi-Fi or the PIN and enabling sleep.
+
+**A key made without HTTPS works only at home.** Somebody on the home network could steal the key of a phone that signed in there, or of a link made for it. The controller marks such keys and refuses them from the internet and over Bluetooth. Keys from before this change have no mark and work as before.
 
 ### Sessions and caching
 
-Phone requests must increase within a session. Sessions are bound to their origin, expire after ten idle seconds and require a still-authorised key on every packet. An HTTP refusal returns 403 without details. The handshake returns a four-byte controller clock. State ends with a millisecond clock (u32) and description revision (u8). A changed revision prompts another `Info`.
+Phone requests must increase within a session. Sessions are bound to their origin, expire after ten idle seconds and require a still-authorised key on every packet. `POST /packet` refuses a foreign `Origin` or `Host`. An HTTP refusal returns 403 without details. The handshake returns a four-byte controller clock. State ends with a millisecond clock (u32) and description revision (u8). A changed revision prompts another `Info`.
 
-Compressed assets carry a shared version in their URLs. HTTPS pages can cache the whole panel and refresh it in the background. The service worker keeps the controller and shared button pages with the assets each version references. The device TCP server supports eight connections, sends assets from flash and uses SACK feedback.
+Compressed assets carry a shared version in their URLs. HTTPS pages can cache the whole panel and refresh it in the background. The service worker keeps the controller and shared button pages with the assets each version references. The device TCP server supports eight connections, waits up to five seconds for a whole request, sends assets from flash and uses SACK feedback.
 
 ## Initial setup and recovery
 
@@ -71,13 +73,13 @@ Up to six controls map pins to switches or timed pulses. A control owns its pin 
 | Request | Payload and effect |
 | --- | --- |
 | `Control` (20) | ID, pin, inversion, pulse in ms (u16), name. Zero ID creates. ID alone deletes the control and links. |
-| `Share` (21) | Public key, control ID, recipient name. A four-byte key ID alone revokes. |
+| `Share` (21) | Public key, control ID, recipient name, and a final `1` if the link works only at home. A four-byte key ID alone revokes. |
 | `Controls` (22) | Read buttons and links without private keys. |
 | `Apple` (24) | Empty reads status, zero disables, a control ID starts new pairing. Returns control, pairing count, setup code and QR payload. Codes disappear after pairing. |
 
 A button `Set` includes a deadline up to six seconds ahead on the controller clock. The clock starts at a random value on boot. Missing or expired deadlines return `stale`. The client cancels a pending press on page hide and distinguishes a command never sent from one without confirmation. It does not automatically repeat an uncertain press.
 
-A `/przycisk#…` link carries a fresh private key, controller public key, button ID, type and name in the URL fragment. The fragment is absent from HTTP requests. The controller stores only the link’s public key and metadata. It supports twelve links, each limited to description, state and operation of one button. Successful revocation takes effect immediately, including for open pages. A failed save leaves the link active.
+A `/przycisk#…` link carries a fresh private key, controller public key, button ID, type and name in the URL fragment. The fragment is absent from HTTP requests. The controller stores only the link’s public key and metadata. It supports twelve links, each limited to description, state and operation of one button. The description leaves out the name, model, version and address of the controller. Successful revocation takes effect immediately, including for open pages. A failed save leaves the link active.
 
 Create remote links from the intended domain. Changing the PIN does not revoke links or [Apple Home](apple-home.en.md) pairings. Only the hub or a PIN phone can enable Apple access. Replacing the button removes earlier Apple pairings.
 
@@ -125,7 +127,8 @@ The final 64 KiB of 4 MiB is `watra_log`. Each of 16 sectors holds 960 minutes a
 
 - Physical access allows flash reads, replacement firmware and BOOT reset. Secure Boot and Flash Encryption are disabled. Keep keys, Wi-Fi credentials and tunnel tokens private.
 - A nearby party can claim an unconfigured device or imitate its setup network. Prefer USB. Use a home network that supports WPA2.
-- An active local impersonator could replace the HTTP panel. Cloudflare could replace a tunnel page. Session encryption cannot protect against a malicious page collecting PINs or keys.
+- An active local impersonator could replace the HTTP panel. Cloudflare could replace a tunnel page. Session encryption cannot protect against a malicious page collecting PINs or keys. A key stolen at home does not work elsewhere, but a PIN does. If you do not trust your home network, enter the PIN only on your HTTPS domain.
 - Anyone with a copied link, including from browser history or backups, can use it until revoked. Apple household access is independent.
+- Somebody nearby who keeps reconnecting can make Bluetooth hard to reach. Limits only shorten this.
 - Radio interference and overload can prevent access or increase battery drain. Keep USB and independent physical access available.
 - Compromising the hub account exposes `~/.watra`. Cookies are not isolated by port, so other local services on the same host also matter.

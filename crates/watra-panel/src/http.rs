@@ -87,6 +87,7 @@ pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
         return bad;
     };
     let (mut length, mut keep, mut known, mut here) = (None, version == "HTTP/1.1", "", !portal);
+    let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else { return bad };
         let value = value.trim();
@@ -99,6 +100,9 @@ pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
             }
         } else if name.eq_ignore_ascii_case("host") {
             here |= value == ADDRESS || value.ends_with(".local");
+            host = Some(value);
+        } else if name.eq_ignore_ascii_case("origin") {
+            origin = Some(value);
         } else if name.eq_ignore_ascii_case("if-none-match") {
             known = value;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
@@ -113,8 +117,31 @@ pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
         return refused("413 Content Too Large", input.len());
     }
     let body = input.get(start..len)?;
-    let content = if here { route(method, target, known, body) } else { Content::Elsewhere };
+    let content = match route(method, target, known, body) {
+        _ if !here => Content::Elsewhere,
+        Content::Packet(_) if !is_our_page(host, origin) => Content::Refused("403 Forbidden"),
+        content => content,
+    };
     Some(Request { content, len, keep })
+}
+
+/// Whether a packet comes from the page of this device. Any page in the browser can send requests here, and
+/// one with a name that suddenly leads to this address could also read the answers. Programs send no origin.
+fn is_our_page(host: Option<&str>, origin: Option<&str>) -> bool {
+    let same = origin.is_none_or(|o| host.is_some_and(|h| o.strip_prefix("http://") == Some(h)));
+    same && host.is_none_or(is_home_name)
+}
+
+/// An address, or a name that only a home network gives. Whoever owns a name on the internet can point it here.
+fn is_home_name(host: &str) -> bool {
+    const ENDS: [&str; 8] =
+        [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box", ".localhost"];
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name).trim_end_matches('.');
+    let ends = |end: &&str| {
+        let at = name.len().checked_sub(end.len());
+        at.and_then(|at| name.get(at..)).is_some_and(|last| last.eq_ignore_ascii_case(end))
+    };
+    !name.contains('.') || name.parse::<core::net::Ipv4Addr>().is_ok() || ENDS.iter().any(ends)
 }
 
 /// What a request asks for, no matter how it came here. `known` are the versions that the browser

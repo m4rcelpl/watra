@@ -6,5 +6,9 @@ publish.workspace = true
 license.workspace = true
 description = "Minimal IPv4 host for a microcontroller: ARP replies, ping, DHCP client, UDP"
 
+[dependencies]
+# Only the hash, for numbers that nobody can guess.
+watra-proto = { path = "../watra-proto" }
+
 [lints]
 workspace = true

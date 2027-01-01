@@ -1,8 +1,8 @@
 //! The web panel that a device serves by itself.
 //!
 //! Over HTTP goes only the page, which is no secret, and sealed packets, which HTTP cannot
-//! read. There are no cookies, and the PIN never leaves the browser, so a foreign page in the same browser
-//! has nothing to abuse. What a packet may do is decided by `watra-node`.
+//! read. There are no cookies, and the PIN never leaves the browser. A foreign page in the same browser may not
+//! send packets, or it could use up the tries for the PIN. What a packet may do is decided by `watra-node`.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -47,7 +47,7 @@ fn send(c: &mut Connection, r: Response, keep: bool) {
 pub fn poll(tcp: &mut Tcp, portal: bool) -> Vec<Packet> {
     let mut packets = Vec::new();
     // One request at a time: the next one waits until the previous answer has arrived.
-    for c in tcp.connections().filter(|c| c.is_idle()) {
+    for c in tcp.connections().filter(|c| c.is_idle() && !c.is_closing()) {
         let Some(Request { content, len, keep }) = http::parse(c.input(), portal) else {
             if c.input().len() == WINDOW {
                 send(c, Response::refusal("413 Content Too Large"), false);

@@ -369,6 +369,51 @@ fn http2_keeps_little_of_what_strangers_send() {
     assert!(greeted().receive(&burst).unwrap().is_empty());
 }
 
+#[test]
+fn http2_one_visitor_does_not_end_the_connection() {
+    let gone = |h2: &mut Http2| frames(&h2.output()).iter().filter(|f| f.0 == 3).map(|f| f.2).collect::<Vec<_>>();
+    let get = headers(&[(":method", "GET"), (":path", "/")]);
+    // Headers that are much too long, in as many frames as they need.
+    let long = "x".repeat(15_000);
+    let many = headers(&[(":path", "/"), ("a", &long), ("b", &long), ("c", &long), ("d", &long), ("e", &long)]);
+    let huge = [&headers(&[(":path", "/")])[..], &[0, 1, b'a', 127, 0xa1, 0x8c, 0x06], &[b'x'; 100_000]].concat();
+    for block in [many, huge] {
+        let mut h2 = greeted();
+        let last = block.chunks(16_000).count() - 1;
+        for (i, part) in block.chunks(16_000).enumerate() {
+            let (kind, flags) = (if i == 0 { 1 } else { 9 }, 1 | if i == last { 4 } else { 0 });
+            assert!(h2.receive(&frame(kind, flags, 1, part)).unwrap().is_empty());
+        }
+        assert_eq!(gone(&mut h2), [1]);
+        assert_eq!(h2.receive(&frame(1, 5, 3, &get)).unwrap()[0].path, "/");
+        // What came after the end of the first one, when it was on the way already.
+        assert!(h2.receive(&frame(1, 5, 1, &get)).unwrap().is_empty());
+    }
+    // Headers that end in the middle.
+    assert!(greeted().receive(&frame(1, 5, 1, &get[..get.len() - 1])).is_err());
+
+    // Visitors who never take their answers give way.
+    let mut h2 = greeted();
+    h2.receive(&frame(4, 0, 0, &[0, 4, 0, 0, 0, 10])).unwrap();
+    let control = headers(&[("cf-cloudflared-proxy-connection-upgrade", crate::CONTROL)]);
+    assert_eq!(h2.receive(&frame(1, 4, 1, &control)).unwrap().len(), 1);
+    h2.send(1, vec![0; 100], false);
+    for i in 1..32 {
+        assert_eq!(h2.receive(&frame(1, 5, 1 + 2 * i, &get)).unwrap().len(), 1);
+        h2.send(1 + 2 * i, vec![0; 100], true);
+    }
+    while !h2.output().is_empty() {}
+    for i in 32..40 {
+        assert_eq!(h2.receive(&frame(1, 5, 1 + 2 * i, &get)).unwrap().len(), 1);
+    }
+    assert_eq!(gone(&mut h2), (1..9).map(|i| 1 + 2 * i).collect::<Vec<_>>());
+
+    // Only the first control stream collects data.
+    assert_eq!(h2.receive(&frame(1, 4, 101, &control)).unwrap().len(), 1);
+    h2.receive(&[frame(0, 0, 1, b"one"), frame(0, 0, 101, b"two")].concat()).unwrap();
+    assert_eq!((h2.take(1), h2.take(101)), (b"one".to_vec(), Vec::new()));
+}
+
 fn answer(words: &[[u8; 8]]) -> Vec<u8> {
     [&[0; 4], &(words.len() as u32).to_le_bytes()[..], words.as_flattened()].concat()
 }
@@ -405,6 +450,17 @@ fn registration_answers() {
         assert_eq!(rpc::receive(&mut input), Ok(true));
         assert!(input.is_empty());
     }
+    // A long reason is cut, also in the middle of a letter.
+    let text: Vec<[u8; 8]> = vec![*b"a\xc5\xbc\xc5\xbca\xc5\xbc"; 100];
+    let mut long = REFUSED[..3].to_vec();
+    long.push([1, 0, 0, 0, 0x02, 0x19, 0, 0]);
+    long.extend(text);
+    let reason = rpc::receive(&mut response(0, &long)).unwrap_err();
+    assert!(reason.len() > 190 && reason.len() <= 200 && reason.starts_with("ażża"), "{reason}");
+    // Many segments together are not longer than one.
+    let mut segments: Vec<u8> = 15u32.to_le_bytes().to_vec();
+    (0..16).for_each(|_| segments.extend(2048u32.to_le_bytes()));
+    assert!(rpc::receive(&mut segments).is_err());
     // Pointers may lead anywhere.
     for good in [&refused, &accepted] {
         for i in 0..good.len() {

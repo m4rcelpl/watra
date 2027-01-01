@@ -16,6 +16,9 @@ pub const SIGNATURE: u8 = 10;
 pub const PERMISSIONS: u8 = 11;
 /// An empty item between the entries of a list.
 pub const SEPARATOR: u8 = 255;
+/// More than any message has, even the list of all pairings. Every item costs far more memory here than the
+/// two bytes it takes on the way, and strangers send them too.
+const MAX_ITEMS: usize = 64;
 
 pub struct Tlv(pub Vec<(u8, Vec<u8>)>);
 
@@ -25,8 +28,10 @@ impl Tlv {
         let mut continues = false;
         while let [kind, len, rest @ ..] = data {
             let (value, rest) = rest.split_at_checked(usize::from(*len)).ok_or(Rejected)?;
+            let full = items.len() == MAX_ITEMS;
             match items.last_mut() {
                 Some(last) if continues && last.0 == *kind => last.1.extend(value),
+                _ if full => return Err(Rejected),
                 _ => items.push((*kind, value.to_vec())),
             }
             continues = *len == 255;

@@ -431,10 +431,11 @@ function readControls(r) {
   return { controls, links };
 }
 
-/** Makes a key for one more person. The device learns only the public half. */
-async function share({ control, name }) {
+/** Makes a key for one more person. The device learns only the public half. A link without HTTPS can be read
+ *  on the way, so its key works only at home. */
+async function share({ control, name, home }) {
   const secret = random(32);
-  await session.ask(OP.share, join(await run("public", secret), [control], fields(name)));
+  await session.ask(OP.share, join(await run("public", secret), [control], fields(name), home ? [1] : []));
   return { key: hex(join(secret, key.subarray(32))).join("") };
 }
 

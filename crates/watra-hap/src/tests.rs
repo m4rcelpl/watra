@@ -527,7 +527,7 @@ fn strangers_cannot_keep_everybody_else_out() {
     for id in 10..100 {
         w.now += 1;
         assert!(w.s.open(id, w.now));
-        assert!(w.s.clients.iter().filter(|c| !c.closed).count() <= CLIENTS);
+        assert!(w.s.clients.iter().filter(|c| !c.closed).count() <= PLACES);
     }
     assert!(w.switch(1, &mut c, "true").starts_with("HTTP/1.1 204"), "a phone stays");
     w.now += STRANGER_MS;
@@ -537,6 +537,62 @@ fn strangers_cannot_keep_everybody_else_out() {
     w.s.close(99);
     w.s.open(100, w.now);
     assert_eq!(w.plain(100, &[b'x'; MAX_REQUEST]), None);
+}
+
+#[test]
+fn a_guest_cannot_hold_all_places() {
+    let (mut w, mut owner) = paired();
+    let guest = Phone::new("guest", 41);
+    w.lamp.pairings.push(guest.pairing(false));
+    let mut last = None;
+    for id in 2..12 {
+        last = Some(w.connect(id, &guest).unwrap());
+        assert!(w.s.clients.iter().filter(|c| !c.closed && c.secure.is_some()).count() <= CLIENTS);
+    }
+    assert!(w.switch(1, &mut owner, "true").starts_with("HTTP/1.1 204"), "the owner stays");
+    assert!(w.switch(11, &mut last.unwrap(), "false").starts_with("HTTP/1.1 204"), "the newest one counts");
+    // And comes in again, also when all places were taken before.
+    w.s.close(1);
+    w.connect(30, &guest).unwrap();
+    let mut again = w.connect(31, &Phone::new("owner", 40)).unwrap();
+    w.connect(32, &guest).unwrap();
+    assert!(w.switch(31, &mut again, "true").starts_with("HTTP/1.1 204"));
+}
+
+#[test]
+fn short_questions_do_not_cost_much_memory() {
+    // Every one of these parts would have an answer of more than 100 bytes.
+    let (mut w, mut c) = paired();
+    let get =
+        |n: usize| format!("GET /characteristics?meta=1&perms=1&id={} HTTP/1.1\r\n\r\n", vec!["1.5"; n].join(","));
+    assert!(w.ask(1, &mut c, get(16).as_bytes()).starts_with("HTTP/1.1 200"));
+    assert!(w.ask(1, &mut c, get(17).as_bytes()).starts_with("HTTP/1.1 400"));
+    let write = |n: usize| put("/characteristics", &format!("{{\"characteristics\":[{}]}}", vec!["0"; n].join(",")));
+    assert!(w.ask(1, &mut c, &write(16)).starts_with("HTTP/1.1 207"));
+    assert!(w.ask(1, &mut c, &write(17)).starts_with("HTTP/1.1 400"));
+
+    assert!(Tlv::parse(&[1, 0].repeat(64)).is_ok() && Tlv::parse(&[1, 0].repeat(65)).is_err());
+    w.s.open(2, 0);
+    w.s.receive(2, &[b'x'; STRANGER_INPUT]);
+    assert!(w.s.output(2).is_some());
+    w.s.receive(2, b"x");
+    assert!(w.s.output(2).is_none());
+}
+
+#[test]
+fn starting_again_gives_no_more_time_and_a_broken_proof_counts() {
+    let mut w = world();
+    w.s.open(1, 0);
+    for _ in 0..4 {
+        w.tlv(1, "/pair-setup", &[(tlv::STATE, &[1])]).get(tlv::SALT).unwrap();
+        w.now += SETUP_MS / 4;
+    }
+    w.s.poll(w.now, &mut w.lamp);
+    assert!(w.s.output(1).is_none());
+    w.s.open(2, w.now);
+    w.tlv(2, "/pair-setup", &[(tlv::STATE, &[1])]);
+    assert_eq!(w.error(2, "/pair-setup", &[(tlv::STATE, &[3])]), Error::Authentication as u8);
+    assert_eq!(w.s.failures, 1);
 }
 
 /// The computation for it holds up the relays, and nobody has proven anything before it.

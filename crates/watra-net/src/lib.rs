@@ -23,6 +23,7 @@ mod wire;
 use alloc::{string::String, vec::Vec};
 pub use dhcp::Lease;
 use tcp::Tcp;
+use watra_proto::crypto::{Key, sha256};
 use wire::{ARP, IPV4, TCP, UDP, be16, checksum, pseudo_sum};
 
 pub type Mac = [u8; 6];
@@ -141,16 +142,19 @@ impl Stack {
         self.service.as_ref().filter(|_| self.dhcp.lease().is_some_and(|l| l.is_near(ip)))
     }
 
-    /// Call when the Wi-Fi link comes up. `seed` makes the DHCP transaction hard to guess.
-    pub fn link_up(&mut self, now_ms: u64, seed: u32) {
-        self.dhcp.start(now_ms, seed);
-        self.tcp.start(seed.rotate_left(16));
-        self.streams.start(seed.rotate_left(8));
+    /// Call when the Wi-Fi link comes up. `seed` must be fresh random bytes. What is sent in the open, like the
+    /// number of the DHCP transaction, says nothing about the other numbers.
+    pub fn link_up(&mut self, now_ms: u64, seed: Key) {
+        let part = |name: &[u8]| sha256(&[name, &seed]);
+        let [a, b, c, d, ..] = part(b"dhcp");
+        self.dhcp.start(now_ms, u32::from_be_bytes([a, b, c, d]));
+        self.tcp.start(part(b"tcp"));
+        self.streams.start(part(b"streams"));
         self.next_announcement = 0;
     }
 
     /// Call instead of [`Stack::link_up`] when this device is the access point.
-    pub fn host_up(&mut self, seed: u32) {
+    pub fn host_up(&mut self, seed: Key) {
         self.host = Some(Default::default());
         self.tcp.start(seed);
         self.next_announcement = 0;

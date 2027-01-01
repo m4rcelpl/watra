@@ -37,14 +37,18 @@ pub use pair::PAIRINGS;
 pub const SERVICE: &str = "_hap";
 /// Any free one will do, because the announcement tells it.
 pub const PORT: u16 = 8481;
-/// As many as Apple asks for.
+/// Phones that are connected and have proven who they are. As many as Apple asks for.
 pub const CLIENTS: usize = 8;
+/// One more connection is for somebody who has yet to prove it, so that known phones cannot keep the others out.
+const PLACES: usize = CLIENTS + 1;
 /// After this many wrong codes the pairing is over until the next start.
 const TRIES: u8 = 100;
 /// Time for one pairing, with a person who types the code.
 const SETUP_MS: u64 = 120_000;
 /// How long somebody may stay connected without saying who they are.
 const STRANGER_MS: u64 = 30_000;
+/// What a stranger may send without waiting for an answer. The messages of a pairing are below 1 kB.
+const STRANGER_INPUT: usize = 2048;
 /// Between two phones that say who they are. The computation holds up everything else for a moment, and
 /// nobody has proven anything before it.
 const VERIFY_MS: u64 = 100;
@@ -214,7 +218,7 @@ impl Server {
 
     /// A new connection. Returns false when there is no room, and then it has to be closed.
     pub fn open(&mut self, id: u32, now: u64) -> bool {
-        if self.clients.iter().filter(|c| !c.closed).count() >= CLIENTS {
+        if self.clients.iter().filter(|c| !c.closed).count() >= PLACES {
             // Somebody in the network must not lock out the owner with empty connections.
             let pairs = |c: &Client| self.setup.as_ref().is_some_and(|s| s.0 == c.id);
             let strangers = self.clients.iter().filter(|c| !c.closed && c.secure.is_none() && !pairs(c));
@@ -236,6 +240,22 @@ impl Server {
         true
     }
 
+    /// Called when the connection `id` has proven who it is. When there are too many, the phone with the most of
+    /// them loses its oldest one. Otherwise one guest could hold all places.
+    fn share_places(&mut self, id: u32) {
+        let who = |c: &Client| c.secure.as_ref().filter(|_| !c.closed).map(|s| s.0.clone());
+        let proven: Vec<String> = self.clients.iter().filter_map(who).collect();
+        if proven.len() <= CLIENTS {
+            return;
+        }
+        let held = |c: &Client| who(c).map(|w| proven.iter().filter(|p| **p == w).count());
+        let others = self.clients.iter().filter(|c| c.id != id);
+        let most = others.filter_map(|c| Some((held(c)?, core::cmp::Reverse(c.since), c.id))).max();
+        if let Some((.., oldest)) = most {
+            self.close(oldest);
+        }
+    }
+
     /// Nothing more comes from this connection, and nothing more goes there.
     pub fn close(&mut self, id: u32) {
         if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
@@ -248,7 +268,8 @@ impl Server {
     pub fn receive(&mut self, id: u32, data: &[u8]) {
         if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
             // Nobody has a reason to send that much without waiting for an answer.
-            c.closed |= c.raw.len() + data.len() > 2 * MAX_REQUEST;
+            let most = if c.secure.is_some() { 2 * MAX_REQUEST } else { STRANGER_INPUT };
+            c.closed |= c.raw.len() + data.len() > most;
             if !c.closed {
                 c.raw.extend(data);
             }
@@ -344,6 +365,10 @@ impl Server {
             let c = &mut self.clients[at];
             c.send(response.encode());
             c.secure = secure;
+            if c.secure.is_some() {
+                let id = c.id;
+                self.share_places(id);
+            }
         }
         Ok(())
     }
@@ -410,7 +435,9 @@ impl Server {
             1 if self.setup.as_ref().is_some_and(|s| s.0 != id) => Some(failure(2, Error::Busy)),
             1 => {
                 let random = [device.random(), device.random()];
-                self.setup = Some((id, now, Box::new(Setup::new(&self.code, random))));
+                // Starting again and again does not give more time, or nobody else could ever pair.
+                let since = self.setup.as_ref().map_or(now, |s| s.1);
+                self.setup = Some((id, since, Box::new(Setup::new(&self.code, random))));
                 None
             }
             3 | 5 => {
@@ -423,6 +450,7 @@ impl Server {
                         *since = now;
                         return None;
                     }
+                    self.failures += 1;
                     self.setup = None;
                     return refused;
                 }
@@ -452,7 +480,7 @@ impl Server {
                 None => bad,
             },
             ("PUT", "/characteristics") => match body() {
-                Some(body) => {
+                Some(body) if accessory::is_short(&body) => {
                     let timed = c.timed.take();
                     let in_time = match body.get("pid") {
                         Json::Null => None,
@@ -463,7 +491,7 @@ impl Server {
                         Some(answer) => Response::json("207 Multi-Status", &answer),
                     }
                 }
-                None => bad,
+                _ => bad,
             },
             // The next write counts only for a short time, so that a gate does not move when a bad
             // network delivers it much later.

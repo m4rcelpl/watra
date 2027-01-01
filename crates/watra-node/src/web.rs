@@ -28,11 +28,18 @@ use watra_proto::{
     session::{Session, session_id},
 };
 
-use crate::{ANSWER_LEN, COMMAND_MS, HELLO_INTERVAL_MS, Node, Platform, config::PHONES, respond};
+use crate::{
+    ANSWER_LEN, COMMAND_MS, HELLO_INTERVAL_MS, Node, Platform,
+    config::PHONES,
+    respond,
+    tries::{self, Tries, WAYS},
+};
 
 pub const QUIET_MS: u64 = 10_000;
 /// Phones at the same time.
 const SESSIONS: usize = 8;
+/// Hellos of one place that wait for the first request.
+const PENDING: usize = 4;
 /// Logins at the same time, and how long one may take.
 const LOGINS: usize = 4;
 const LOGIN_MS: u64 = 10_000;
@@ -48,12 +55,17 @@ pub enum Place {
     Home = 0,
     Internet = 1,
     Bluetooth = 2,
+    /// The network that the device makes itself. It is open, so anybody near is there.
+    Setup = 3,
 }
+const PLACES: usize = 4;
 
 /// What a phone may do. It follows from the password that it knew.
 #[derive(Clone, Copy, PartialEq)]
 enum Rights {
-    /// The PIN: everything, from everywhere.
+    /// The PIN: everything. From everywhere, unless the phone logged in at home, see [`Config::at_home`].
+    ///
+    /// [`Config::at_home`]: crate::config::Config::at_home
     All,
     /// The password for Bluetooth: to use the device, over Bluetooth.
     Control,
@@ -65,7 +77,7 @@ enum Rights {
     Watch,
 }
 
-struct Phone {
+pub struct Phone {
     key: Key,
     place: Place,
     session: Session,
@@ -79,6 +91,16 @@ struct Login {
     device: login::Device,
 }
 
+/// Makes room for one more. Whoever has the most sessions loses the oldest one, so that nobody with a link
+/// can throw the others out.
+fn crowd_out(phones: &mut Vec<Phone>) {
+    let held = |p: &Phone| phones.iter().filter(|o| o.key == p.key).count();
+    let most = phones.iter().map(held).max();
+    if let Some(at) = phones.iter().position(|p| Some(held(p)) == most) {
+        phones.remove(at);
+    }
+}
+
 #[derive(Default)]
 struct Logins {
     next_at: u64,
@@ -87,19 +109,37 @@ struct Logins {
     closed_until: u64,
 }
 
-#[derive(Default)]
 pub struct Phones {
-    active: Vec<Phone>,
+    /// The most recently used one last.
+    pub active: Vec<Phone>,
     /// Answered, but the phone has not proven yet that it received the answer.
-    pending: Option<Phone>,
-    next_hello_at: [u64; 3],
-    logins: [Logins; 3],
+    pending: Vec<Phone>,
+    next_hello_at: [u64; PLACES],
+    logins: [Logins; PLACES],
     /// Phones that may set a new device up. The one that did it may watch until the network of the
     /// device ends, and then has to log in like any other. Their keys are never saved.
     pub guests: Vec<Key>,
+    /// Who proved something last.
+    latest: Key,
 }
 
 impl Phones {
+    /// `tries` are from before the start.
+    pub fn new(tries: [Tries; WAYS], now: u64) -> Self {
+        let mut logins: [Logins; PLACES] = Default::default();
+        for (l, t) in logins.iter_mut().zip(tries) {
+            (l.failures, l.closed_until) = (t.failures, now + t.pause_ms);
+        }
+        Self {
+            active: Vec::new(),
+            pending: Vec::new(),
+            next_hello_at: [0; PLACES],
+            logins,
+            guests: Vec::new(),
+            latest: [0; 32],
+        }
+    }
+
     /// Whoever is in the middle of a login has to start again. Needed whenever the passwords or
     /// the owner change.
     pub fn stop_logins(&mut self) {
@@ -112,11 +152,6 @@ fn numbered<const N: usize>(packet: &[u8]) -> Result<(u32, [u8; N]), Rejected> {
     let mut r = Reader(packet.get(1..).ok_or(Rejected)?);
     let parts = (r.u32()?, r.array()?);
     if r.0.is_empty() { Ok(parts) } else { Err(Rejected) }
-}
-
-/// Whether this answer goes only to somebody who proved to be a phone of the owner.
-pub fn is_proof(answer: &[u8]) -> bool {
-    matches!(answer.first(), Some(&(packet::DATA | packet::LOGIN_DONE)))
 }
 
 fn refused(ms: u64) -> Vec<u8> {
@@ -136,8 +171,8 @@ impl<P: Platform> Node<P> {
         self.sleep_at.is_none()
             && match place {
                 Place::Bluetooth => self.config.bluetooth.is_some(),
-                Place::Internet => self.has_panel(),
-                Place::Home => self.has_panel() || self.is_new(),
+                Place::Home | Place::Internet => self.has_panel(),
+                Place::Setup => self.wants_setup_network(),
             }
     }
 
@@ -148,13 +183,19 @@ impl<P: Platform> Node<P> {
 
     /// None for a phone that has to log in first.
     fn rights(&self, place: Place, key: &Key) -> Option<Rights> {
-        let guest = self.wants_setup_network() && self.phones.guests.contains(key);
+        // Also away from home a phone asks for the same page, and there somebody else may answer.
+        let away = !matches!(place, Place::Home | Place::Setup);
+        if away && self.config.at_home.contains(&device_id(key)) {
+            return None;
+        }
         let one = self.config.shares.iter().find(|s| s.key == *key).map(|s| Rights::One(s.control));
         match place {
             _ if self.config.phones.contains(key) => Some(Rights::All),
             _ if one.is_some() => one,
             Place::Bluetooth => self.config.bluetooth_phones.contains(key).then_some(Rights::Control),
-            Place::Home if guest => Some(if self.is_new() { Rights::Setup } else { Rights::Watch }),
+            Place::Setup if self.phones.guests.contains(key) => {
+                Some(if self.is_new() { Rights::Setup } else { Rights::Watch })
+            }
             _ => None,
         }
     }
@@ -174,11 +215,19 @@ impl<P: Platform> Node<P> {
         }
     }
 
+    /// Who proved to be a phone of the owner with the packet that got this answer.
+    pub fn proven_by(&self, answer: &[u8]) -> Option<[u8; 4]> {
+        let proof = matches!(answer.first(), Some(&(packet::DATA | packet::LOGIN_DONE)));
+        proof.then(|| device_id(&self.phones.latest))
+    }
+
     fn login(&mut self, place: Place, packet: &[u8]) -> Result<Vec<u8>, Rejected> {
         let password = match place {
             Place::Bluetooth => self.config.bluetooth,
-            Place::Home if self.is_new() => Some(login::verifier("")),
-            _ => self.config.pin,
+            Place::Setup if self.is_new() => Some(login::verifier("")),
+            // Once the device is set up, this network only shows how that ended.
+            Place::Setup => None,
+            Place::Home | Place::Internet => self.config.pin,
         }
         .ok_or(Rejected)?;
         let (number, point) = numbered(packet)?;
@@ -219,9 +268,12 @@ impl<P: Platform> Node<P> {
                 Some(n) => (FIRST_PAUSE_MS << n.min(10)).min(LONGEST_PAUSE_MS),
             };
             l.closed_until = now + pause;
+            self.keep_tries(0);
             return Ok(refused(pause));
         };
         l.failures = 0;
+        self.keep_tries(0);
+        self.phones.latest = phone;
         self.remember(place, phone);
         let mut out = vec![packet::LOGIN_DONE];
         out.extend(number.to_le_bytes());
@@ -229,8 +281,29 @@ impl<P: Platform> Node<P> {
         Ok(out)
     }
 
+    /// Before the device is away for `away_ms`, and whenever something changes, because nobody knows when it
+    /// crashes.
+    pub(crate) fn keep_tries(&mut self, away_ms: u64) {
+        let now = self.platform.now_ms() + away_ms;
+        let mut all = [Tries::default(); WAYS];
+        // After a reset there is another password, or none.
+        if !self.erased {
+            for (t, l) in all.iter_mut().zip(&self.phones.logins) {
+                *t = Tries { failures: l.failures, pause_ms: l.closed_until.saturating_sub(now) };
+            }
+        }
+        self.platform.keep_tries(tries::keep(all));
+    }
+
     fn remember(&mut self, place: Place, phone: Key) {
         let new = self.is_new();
+        if !new {
+            let id = device_id(&phone);
+            self.config.at_home.retain(|k| *k != id);
+            if place == Place::Home {
+                self.config.at_home.push(id);
+            }
+        }
         let (list, most) = match place {
             _ if new => (&mut self.phones.guests, LOGINS),
             Place::Bluetooth => (&mut self.config.bluetooth_phones, PHONES),
@@ -242,6 +315,7 @@ impl<P: Platform> Node<P> {
         }
         list.push(phone);
         if !new {
+            self.config.tidy();
             // If this fails, the phone has to log in again after a restart.
             let config = self.config.clone();
             self.save(&config, false);
@@ -250,16 +324,24 @@ impl<P: Platform> Node<P> {
 
     fn phone_hello(&mut self, place: Place, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
         let now = self.platform.now_ms();
-        let next_at = &mut self.phones.next_hello_at[place as usize];
-        if now < *next_at {
-            return Err(Rejected);
-        }
-        *next_at = now + HELLO_INTERVAL_MS;
         let (head, noise) = packet.split_first_chunk_mut::<9>().ok_or(Rejected)?;
         let [_, a, b, c, d, who @ ..] = *head;
         let known = [&self.config.phones, &self.config.bluetooth_phones, &self.phones.guests].into_iter().flatten();
         let mut all = known.chain(self.config.shares.iter().map(|s| &s.key));
         let phone = *all.find(|k| device_id(k) == who && self.rights(place, k).is_some()).ok_or(Rejected)?;
+        drop(all);
+        // Only now, so that strangers who make keys up do not use the turn of a phone.
+        let phones = &mut self.phones;
+        if now < phones.next_hello_at[place as usize] {
+            return Err(Rejected);
+        }
+        phones.next_hello_at[place as usize] = now + HELLO_INTERVAL_MS;
+        // One that is there already would end, and somebody else may have chosen its number on purpose.
+        let id = u32::from_le_bytes([a, b, c, d]);
+        phones.pending.retain(|p| now - p.last_rx < QUIET_MS);
+        if phones.active.iter().chain(&phones.pending).any(|p| p.session.id == id && p.place == place) {
+            return Err(Rejected);
+        }
         let (responder, _) = Responder::read(&self.keys, &phone, &PHONE_PROLOGUE, noise)?;
         // The clock comes along, so that the first request may already be a command.
         let clock = self.clock().to_le_bytes();
@@ -267,39 +349,45 @@ impl<P: Platform> Node<P> {
         out[0] = packet::ANSWER;
         out[1..5].copy_from_slice(&[a, b, c, d]);
         let (keys, _) = responder.answer(self.platform.random(), &clock, &mut out[5..])?;
-        let session = Session::new(u32::from_le_bytes([a, b, c, d]), keys);
-        self.phones.pending = Some(Phone { key: phone, place, session, newest_request: 0, last_rx: now });
+        let session = Session::new(id, keys);
+        let pending = &mut self.phones.pending;
+        let (mut here, mut all): (Vec<_>, Vec<_>) = take(pending).into_iter().partition(|p| p.place == place);
+        if here.len() == PENDING {
+            crowd_out(&mut here);
+        }
+        here.push(Phone { key: phone, place, session, newest_request: 0, last_rx: now });
+        all.append(&mut here);
+        *pending = all;
         Ok(out)
     }
 
     fn phone_data(&mut self, place: Place, packet: &mut [u8]) -> Result<Vec<u8>, Rejected> {
         let now = self.platform.now_ms();
         let id = session_id(packet).ok_or(Rejected)?;
-        let (mut active, pending) = (take(&mut self.phones.active), self.phones.pending.take());
+        let (mut active, mut pending) = (take(&mut self.phones.active), take(&mut self.phones.pending));
         let valid = |p: &Phone| now - p.last_rx < QUIET_MS && self.rights(p.place, &p.key).is_some();
         active.retain(valid);
-        let pending = pending.filter(valid);
+        pending.retain(valid);
         let phones = &mut self.phones;
         (phones.active, phones.pending) = (active, pending);
         // A session stays where it began, because its rights depend on that.
         let is_it = |p: &Phone| p.session.id == id && p.place == place;
-        let plain = match &mut phones.pending {
-            Some(p) if is_it(p) => {
-                let plain = p.session.open(packet)?;
-                // A second session with the same number would never be found.
-                phones.active.retain(|p| !is_it(p));
+        let plain = match phones.pending.iter().position(is_it) {
+            Some(at) => {
+                let plain = phones.pending[at].session.open(packet)?;
                 if phones.active.len() == SESSIONS {
-                    phones.active.remove(0);
+                    crowd_out(&mut phones.active);
                 }
-                phones.active.extend(phones.pending.take());
+                phones.active.push(phones.pending.remove(at));
                 plain
             }
-            _ => phones.active.iter_mut().find(|p| is_it(p)).ok_or(Rejected)?.session.open(packet)?,
+            None => phones.active.iter_mut().find(|p| is_it(p)).ok_or(Rejected)?.session.open(packet)?,
         };
         let at = phones.active.iter().position(is_it).ok_or(Rejected)?;
         // The most recently used one is the last to go.
         let mut phone = phones.active.remove(at);
         phone.last_rx = now;
+        phones.latest = phone.key;
         // An open panel keeps a saving device awake: its owner is looking at it.
         self.awake_until = self.awake_until.max(now + COMMAND_MS);
 

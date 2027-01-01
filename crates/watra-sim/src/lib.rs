@@ -7,6 +7,7 @@ use watra_node::{
     config::{Config, Tunnel, Wifi},
     history,
     release::Release,
+    tries,
 };
 use watra_proto::{
     Link,
@@ -69,6 +70,7 @@ pub struct Sim {
     scan: bool,
     log: history::Memory,
     last: Option<u32>,
+    tries: tries::Kept,
 }
 
 fn offline() -> Net {
@@ -105,6 +107,10 @@ impl Sim {
     }
 
     pub fn start(config: Config) -> Node<Sim> {
+        Self::start_with(config, Default::default())
+    }
+
+    fn start_with(config: Config, tries: tries::Kept) -> Node<Sim> {
         let mut sim = Sim {
             start: Instant::now(),
             out: Vec::new(),
@@ -122,6 +128,7 @@ impl Sim {
             scan: false,
             log: history::Memory::default(),
             last: None,
+            tries,
         };
         sim.wifi_apply(config.wifi.as_ref());
         Node::new(sim, config)
@@ -130,7 +137,7 @@ impl Sim {
     /// What a real device does after [`Platform::reboot`] or a power cut, with the same rules for new
     /// firmware.
     pub fn restart(self) -> Node<Sim> {
-        let mut node = Self::start(self.saved.expect("a device always has settings"));
+        let mut node = Self::start_with(self.saved.expect("a device always has settings"), self.tries);
         (node.platform.firmware, node.platform.older) = match (self.installed, self.older) {
             (Some(new), _) => (new.to_string(), Some(self.firmware)),
             (None, Some(older)) => (older, None),
@@ -195,6 +202,12 @@ impl Platform for Sim {
     }
     fn sleep(&mut self, seconds: u32) {
         self.asleep = Some(seconds);
+    }
+    fn tries(&mut self) -> tries::Kept {
+        self.tries
+    }
+    fn keep_tries(&mut self, tries: tries::Kept) {
+        self.tries = tries;
     }
     fn entities(&self) -> &'static [Entity<'static>] {
         ENTITIES

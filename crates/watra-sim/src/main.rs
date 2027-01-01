@@ -177,12 +177,17 @@ fn main() -> std::io::Result<()> {
             if online && node.receive(Link::Wifi, &mut buf[..n]) {
                 hub = Some(from);
             } else {
-                node.platform.out.truncate(before);
+                // The answer to a hello goes only to whoever sent it.
+                for (_, packet) in node.platform.out.split_off(before) {
+                    let _ = udp.send_to(&packet, from);
+                }
             }
         }
-        while let Ok((mut packet, answer)) = web_rx.try_recv() {
-            let reached = online || node.wants_setup_network();
-            let _ = answer.send(if reached { node.receive_web(Place::Home, &mut packet) } else { None });
+        while let Ok((packet, answer)) = web_rx.try_recv() {
+            // One address stands for both networks here, the one of the device and the one at home.
+            let mut answers = [(Place::Setup, node.wants_setup_network()), (Place::Home, online)].into_iter();
+            let found = answers.find_map(|(place, on)| on.then(|| node.receive_web(place, &mut packet.clone()))?);
+            let _ = answer.send(found);
         }
         let (settings, changed) = &mut node.platform.tunnel;
         if std::mem::take(changed) || !online {

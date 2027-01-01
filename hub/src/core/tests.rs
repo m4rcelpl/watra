@@ -175,6 +175,102 @@ fn requests_survive_the_loss_of_a_link() {
     assert_eq!(r.writes(), 4);
 }
 
+/// A hub with one device and nobody on the other end.
+fn alone(name: &str) -> (Hub, Keypair) {
+    let dir = std::env::temp_dir().join(format!("watra-core-{name}-{}", std::process::id()));
+    let hub = Hub::new(Store::open(&dir).unwrap()).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let device = Keypair::from_secret([5; 32]);
+    hub.lock().devices.push(Device::new(Saved { public: device.public, name: String::new(), ip: None }));
+    (hub, device)
+}
+
+fn session() -> Session {
+    Session::new(1, noise::Keys { send: [1; 32], recv: [2; 32], hash: [3; 32] })
+}
+
+#[test]
+fn another_peer_does_not_replace_the_real_device() {
+    let (hub, device) = alone("peers");
+    let (tx, rx) = channel();
+    hub.set_ble(Some(tx), "on");
+    let name = format!("Watra-{}", hex(&device_id(&device.public)));
+    let path = |hub: &Hub| hub.lock().devices[0].links[Link::Ble as usize].path.clone();
+    let (real, fake) = ([1; 16], [2; 16]);
+    hub.ble_found(real, &name);
+    hub.ble_found(fake, &name);
+    hub.ble_ready(real);
+    hub.lock().devices[0].links[Link::Ble as usize].session = Some(session());
+    let _ = rx.try_iter().count();
+    hub.ble_ready(fake);
+    assert!(path(&hub) == Some(Path::Ble(real)));
+    assert!(matches!(rx.try_recv(), Ok(BleCommand::Disconnect(p)) if p == fake));
+    hub.ble_found(fake, &name);
+    assert!(rx.try_recv().is_err(), "not even asked");
+    // Names of devices that went away are not kept.
+    hub.ble_gone(fake);
+    hub.ble_gone(real);
+    assert!(hub.lock().ble_names.is_empty() && path(&hub).is_none());
+}
+
+#[test]
+fn a_forged_answer_does_not_end_the_handshake() {
+    let (hub, device) = alone("forged");
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let ours = udp.local_addr().unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    {
+        let mut i = hub.lock();
+        i.udp = Some(UdpSocket::bind("127.0.0.1:0").unwrap());
+        i.devices[0].links[Link::Wifi as usize].path = Some(Path::Udp(ours));
+    }
+    hub.tick();
+    let mut hello = [0; MAX_PACKET];
+    let (n, _) = udp.recv_from(&mut hello).unwrap();
+    assert_eq!(hello[0], packet::HELLO);
+    let up = || hub.lock().devices[0].links[Link::Wifi as usize].session.is_some();
+    let mut forged = [&[packet::ANSWER], &hello[1..5], &[7; noise::OVERHEAD][..]].concat();
+    hub.receive(Path::Udp(ours), &mut forged);
+    assert!(!up());
+    let public = hub.lock().keys.public;
+    let (r, _) = noise::Responder::read(&device, &public, &Link::Wifi.prologue(), &mut hello[5..n].to_vec()).unwrap();
+    let mut answer = vec![0; 5 + noise::OVERHEAD];
+    answer[0] = packet::ANSWER;
+    answer[1..5].copy_from_slice(&hello[1..5]);
+    r.answer([9; 32], &[], &mut answer[5..]).unwrap();
+    hub.receive(Path::Udp(ours), &mut answer);
+    assert!(up());
+    // When the device is silent for too long, it may have another address.
+    hub.lock().devices[0].links[Link::Wifi as usize].last_rx = Some(Instant::now() - LINK_TIMEOUT);
+    hub.tick();
+    let i = hub.lock();
+    assert!(i.devices[0].links[Link::Wifi as usize].path.is_none());
+}
+
+#[test]
+fn a_request_that_waited_too_long_is_not_sent() {
+    let (hub, _) = alone("late");
+    let mut i = hub.lock();
+    let Inner { devices, clock, .. } = &mut *i;
+    let d = &mut devices[0];
+    d.links[Link::Wifi as usize].session = Some(session());
+    let (tx, rx) = channel();
+    let mut ask = |age: Duration, reply: Option<Sender<Result<Vec<u8>, String>>>| {
+        d.queue.push_back(Request { op: Op::Set, args: vec![1], reply, since: Instant::now() - age });
+    };
+    ask(PATIENCE + Duration::from_millis(1), Some(tx.clone()));
+    // What the hub wants by itself can wait.
+    ask(PATIENCE * 2, None);
+    ask(Duration::ZERO, Some(tx));
+    let none = Outputs { ports: &[], udp: &None, ble: &None };
+    d.requests(clock, &none);
+    assert_eq!(rx.try_recv(), Ok(Err("timeout".into())));
+    assert!(rx.try_recv().is_err() && d.in_flight.as_ref().unwrap().request.reply.is_none());
+    d.in_flight = None;
+    d.requests(clock, &none);
+    assert!(d.in_flight.as_ref().unwrap().request.reply.is_some() && d.queue.is_empty());
+}
+
 #[test]
 fn a_quick_restart_does_not_freeze_the_values() {
     let r = Rig::new("restart");
@@ -258,7 +354,7 @@ fn sets_the_pin_and_the_network_and_resets() {
     let net = |r: &Rig, key: &str| r.state().get("devices").list()[0].get("net").get(key) == &Json::Bool(true);
     assert_eq!(r.hub.texts(&id, Op::Pin, &["123456"]), Err("bad_request".into()));
     r.hub.texts(&id, Op::Pin, &["garaz7"]).unwrap();
-    r.hub.texts(&id, Op::Bluetooth, &["inne-haslo"]).unwrap();
+    r.hub.texts(&id, Op::Bluetooth, &["stara-brama"]).unwrap();
     r.until("panel and bluetooth on", |r| net(r, "web") && net(r, "bluetooth"));
     r.hub.texts(&id, Op::Pin, &[""]).unwrap();
     r.until("panel off", |r| !net(r, "web"));
@@ -298,6 +394,8 @@ fn makes_a_button_and_shares_it() {
 
     let link = r.hub.share(&id, gate, "Mama").unwrap();
     assert_eq!(hex(&watra_proto::crypto::device_id(link[32..].try_into().unwrap())), id);
+    // It leads to the address at home, so the key works only there.
+    assert_eq!(r.node.lock().unwrap().platform.saved.as_ref().unwrap().at_home.len(), 1);
     let known = r.hub.controls(&id).unwrap();
     let first = |key: &str| known.get(key).list()[0].clone();
     assert_eq!((first("controls").get("name").str(), first("controls").get("pulse").int()), (Some("Brama"), Some(300)));

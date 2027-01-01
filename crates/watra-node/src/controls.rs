@@ -219,17 +219,25 @@ impl<P: Platform> Node<P> {
             return Ok(self.adopt(config, true));
         }
         let new = Share::read(args)?;
+        let at_home = match args.0 {
+            [] | [0] => false,
+            [1] => true,
+            _ => return Err(Rejected),
+        };
         let known = self.config.controls.iter().any(|c| c.id == new.control);
         // A key that is here already may have other rights.
         let all = self.config.phones.iter().chain(&self.config.bluetooth_phones);
         let used = all.chain(self.config.shares.iter().map(|s| &s.key)).any(|k| device_id(k) == device_id(&new.key));
-        if !args.0.is_empty() || !known || used || !is_name(&new.name) {
+        if !known || used || !is_name(&new.name) {
             return Err(Rejected);
         }
         if self.config.shares.len() == SHARES {
             return Ok(Status::Failed);
         }
         let mut config = self.config.clone();
+        if at_home {
+            config.at_home.push(device_id(&new.key));
+        }
         config.shares.push(new);
         Ok(self.adopt(config, false))
     }

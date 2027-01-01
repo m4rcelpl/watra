@@ -7,10 +7,7 @@ use core::{
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
 };
-use esp_hal::{
-    peripherals::{BT, WIFI},
-    rng::Rng,
-};
+use esp_hal::peripherals::{BT, WIFI};
 use esp_radio::{
     ble::{self, controller::BleConnector},
     wifi::{
@@ -24,10 +21,16 @@ use esp_radio::{
 use watra_net::{Endpoint, Service, Stack};
 use watra_node::{AccessPoint, Net, config};
 use watra_panel::tunnel::{self, Line};
-use watra_proto::{UDP_PORT, crypto::Key, frag, msg::NetState, msg::UNKNOWN};
+use watra_proto::{
+    UDP_PORT,
+    crypto::{Key, Random},
+    frag,
+    msg::NetState,
+    msg::UNKNOWN,
+};
 use watra_tunnel::{Client, Credentials};
 
-use crate::platform::now_ms;
+use crate::platform::{now_ms, random_key};
 
 /// Shared by the connection task and the rest of the firmware.
 #[derive(Default)]
@@ -78,7 +81,8 @@ impl Side {
 /// A packet from a browser, and on which side it came.
 pub struct FromWeb {
     pub packet: watra_panel::Packet,
-    portal: bool,
+    /// In the network that the device makes itself.
+    pub portal: bool,
 }
 
 pub struct Wifi {
@@ -86,6 +90,7 @@ pub struct Wifi {
     home: Side,
     /// In the network that the device makes itself.
     own: Side,
+    random: Random,
     shared: Rc<RefCell<Shared>>,
     /// None until the radio starts.
     task: Option<Pin<Box<dyn Future<Output = ()>>>>,
@@ -106,8 +111,10 @@ fn transmit(port: &mut Interface, frame: &[u8]) -> bool {
 
 impl Wifi {
     /// Everything but the radio, so that the rest of the device does not depend on it.
-    pub fn new() -> Self {
+    /// `random` is for the numbers that the network needs.
+    pub fn new(random: Random) -> Self {
         Self {
+            random,
             home: Side::new(Interface::station()),
             own: Side::new(Interface::access_point()),
             shared: Default::default(),
@@ -147,18 +154,18 @@ impl Wifi {
         }
         s.own = on.then(|| name.into());
         if on {
-            self.own.stack.host_up(Rng::new().random());
+            self.own.stack.host_up(random_key(&mut self.random));
         } else {
             self.own.stack.link_down();
         }
     }
 
-    /// Serves the web panel and returns the packets of the browsers. Each of them needs
-    /// an answer before the next call.
-    pub fn poll_web(&mut self, on: bool) -> Vec<FromWeb> {
+    /// Serves the web panel, at home and in the network of the device, and returns the packets of the
+    /// browsers. Each of them needs an answer before the next call.
+    pub fn poll_web(&mut self, home: bool, setup: bool) -> Vec<FromWeb> {
         let hosting = self.shared.borrow().own.is_some();
-        let mut packets = self.home.poll_web(on, false);
-        packets.extend(self.own.poll_web(on && hosting, true));
+        let mut packets = self.home.poll_web(home, false);
+        packets.extend(self.own.poll_web(setup && hosting, true));
         packets
     }
 
@@ -266,7 +273,7 @@ impl Wifi {
         if linked != self.linked {
             self.linked = linked;
             if linked {
-                self.home.stack.link_up(now, Rng::new().random());
+                self.home.stack.link_up(now, random_key(&mut self.random));
             } else {
                 self.home.stack.link_down();
                 self.hub = None;
@@ -462,8 +469,8 @@ impl Ble {
     }
 
     /// Call after a packet that proved who sent it.
-    pub fn trust(&mut self, conn: u16) {
-        self.host.trust(conn, now_ms());
+    pub fn trust(&mut self, conn: u16, who: [u8; 4]) {
+        self.host.trust(conn, who, now_ms());
     }
 
     pub fn poll(&mut self, now: u64, on: bool, received: &mut dyn FnMut(u16, &[u8])) {

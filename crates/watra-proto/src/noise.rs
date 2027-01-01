@@ -36,6 +36,7 @@ pub struct Keys {
     pub hash: Key,
 }
 
+#[derive(Clone)]
 struct Symmetric {
     ck: Key,
     h: Key,
@@ -91,6 +92,7 @@ impl Symmetric {
 }
 
 /// The hub's side, waiting for the answer to its first message.
+#[derive(Clone)]
 pub struct Initiator {
     sym: Symmetric,
     s: Key,

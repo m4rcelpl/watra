@@ -11,7 +11,7 @@ const MAX_FRAME: usize = 1 << 14;
 /// Longest body of a request, a little more than a packet. The peer may not send more on one
 /// stream, so nobody on the internet can fill the memory.
 pub const MAX_BODY: usize = 1536;
-/// Headers of one request, packed.
+/// Headers of one request, as we ask for them. Also the most that waits on the control stream.
 const MAX_BLOCK: usize = 16 * 1024;
 const MAX_STREAMS: usize = 32;
 /// Requests that still wait for their end. Only they hold data of strangers, so this and the two
@@ -72,12 +72,20 @@ struct Stream {
     cut: bool,
 }
 
+/// Headers of which a part is still missing.
+struct Unfinished {
+    /// The request ends with them.
+    end: bool,
+    request: Request,
+    block: hpack::Block,
+}
+
 pub struct Http2 {
     input: Vec<u8>,
     greeted: bool,
     headers: hpack::Decoder,
     /// Headers that continue in the next frame.
-    block: Option<(u32, bool, Vec<u8>)>,
+    block: Option<Unfinished>,
     streams: Vec<Stream>,
     newest: u32,
     /// What the peer has room for: on the connection, and at first on every stream.
@@ -189,16 +197,16 @@ impl Http2 {
                 if flags & PRIORITY != 0 {
                     part = part.get(5..).ok_or("Http2Frame")?;
                 }
-                self.block = Some((id, flags & END_STREAM != 0, part.to_vec()));
-                return self.headers(flags);
+                let request = Request { stream: id, ..Default::default() };
+                let end = flags & END_STREAM != 0;
+                self.block = Some(Unfinished { end, request, block: Default::default() });
+                return self.headers(flags, part);
             }
             CONTINUATION => {
-                let Some((stream, _, block)) = &mut self.block else { return Err("Http2Headers".into()) };
-                if *stream != id || block.len() + body.len() > MAX_BLOCK {
+                if self.block.as_ref().is_none_or(|b| b.request.stream != id) {
                     return Err("Http2Headers".into());
                 }
-                block.extend(body);
-                return self.headers(flags);
+                return self.headers(flags, body);
             }
             DATA => return self.data(flags, id, body),
             RST_STREAM if self.stream(id).is_some_and(|s| s.raw.is_some()) => return Err("ControlStream".into()),
@@ -233,12 +241,8 @@ impl Http2 {
         Ok(None)
     }
 
-    fn headers(&mut self, flags: u8) -> Result<Option<Request>, Failure> {
-        if flags & END_HEADERS == 0 {
-            return Ok(None);
-        }
-        let Some((id, end, block)) = self.block.take() else { return Ok(None) };
-        let mut request = Request { stream: id, ..Default::default() };
+    fn headers(&mut self, flags: u8, part: &[u8]) -> Result<Option<Request>, Failure> {
+        let Some(Unfinished { end, mut request, mut block }) = self.block.take() else { return Ok(None) };
         let take = |name: String, value: String| {
             let value = if value.len() > MAX_VALUE { String::new() } else { value };
             match name.as_str() {
@@ -249,19 +253,39 @@ impl Http2 {
                 _ => (),
             }
         };
-        self.headers.decode(&block, take).map_err(|_| "Http2Headers")?;
+        self.headers.decode(&mut block, part, take).map_err(|_| "Http2Headers")?;
+        if flags & END_HEADERS == 0 {
+            self.block = Some(Unfinished { end, request, block });
+            return Ok(None);
+        }
+        if !block.is_complete() {
+            return Err("Http2Headers".into());
+        }
+        let id = request.stream;
         if let Some(s) = self.stream(id) {
             // Headers after the body. We do not need them, only the end that they bring.
             return Ok(s.request.take_if(|_| end));
         }
-        if id <= self.newest || id % 2 == 0 {
+        if id % 2 == 0 {
             return Err("Http2Stream".into());
         }
+        if id <= self.newest {
+            // The stream has ended in the meantime, and these headers were already on the way.
+            return Ok(None);
+        }
         self.newest = id;
+        if block.is_too_large() {
+            // Only this one. Anybody on the internet can send it, and the others must go on.
+            self.frame(RST_STREAM, 0, id, &CANCEL.to_be_bytes());
+            return Ok(None);
+        }
         let unfinished = self.streams.iter().filter(|s| s.request.is_some()).count();
         if self.streams.len() >= MAX_STREAMS || unfinished >= MAX_UNFINISHED {
-            // Whoever starts requests and never ends them must not keep the others out.
-            let Some(stuck) = self.streams.iter().position(|s| s.request.is_some()) else {
+            // Whoever starts requests and never ends them, or never takes the answers, must not
+            // keep the others out.
+            let idle = |s: &Stream| s.raw.is_none() && !s.out.is_empty() && s.window <= 0;
+            let all = || self.streams.iter();
+            let Some(stuck) = all().position(|s| s.request.is_some()).or_else(|| all().position(idle)) else {
                 self.frame(RST_STREAM, 0, id, &REFUSED_STREAM.to_be_bytes());
                 return Ok(None);
             };
@@ -269,7 +293,8 @@ impl Http2 {
             self.frame(RST_STREAM, 0, stuck, &CANCEL.to_be_bytes());
         }
         // Both sides talk on such a stream, so it does not wait for an end.
-        let raw = request.upgrade.as_deref() == Some(crate::CONTROL);
+        // There is one, and a second one would only collect data that nobody reads.
+        let raw = request.upgrade.as_deref() == Some(crate::CONTROL) && self.streams.iter().all(|s| s.raw.is_none());
         // Others of this kind, like a WebSocket, have no end either. Only this one has a body.
         let whole = end || request.upgrade.as_deref().is_some_and(|u| u != crate::CONFIGURATION);
         self.streams.push(Stream {
