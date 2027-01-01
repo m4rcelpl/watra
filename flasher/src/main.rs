@@ -52,7 +52,6 @@ impl State {
         self.scan_error = error;
         if self.selected.as_ref().is_some_and(|p| !list.contains(p)) {
             self.selected = None;
-            self.status.clear();
         }
         self.ports = list;
         true

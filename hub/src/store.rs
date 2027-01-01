@@ -132,6 +132,8 @@ impl Store {
         let mut f = options.write(true).create(true).truncate(true).open(&temp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
+        // Windows does not rename an open file.
+        drop(f);
         fs::rename(temp, self.path(name))
     }
 }

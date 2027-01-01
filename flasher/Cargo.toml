@@ -8,7 +8,7 @@ publish = false
 license = "BSD-3-Clause"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2", default-features = false, features = ["desktop-shell", "native-file-dialog", "cpu-boot", "embedded-fonts", "text-full", "text-edit", "svg", "headless", "x11", "metal-backend", "dx12-backend", "wgsl-compiler"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2", default-features = false, features = ["desktop-shell", "native-file-dialog", "cpu-boot", "embedded-fonts", "text-full", "text-edit", "svg", "png", "headless", "x11", "metal-backend", "dx12-backend", "wgsl-compiler"] }
 espflash = { version = "=4.7.0", default-features = false, features = ["serialport"] }
 serialport = { version = "4.10", default-features = false }
 watra-json = { path = "../crates/watra-json" }

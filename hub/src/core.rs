@@ -1362,5 +1362,6 @@ impl Device {
 }
 
 #[cfg(test)]
+// Without the path, formatting Watra Flash looks for this file next to core.rs.
 #[path = "core/tests.rs"]
 mod tests;

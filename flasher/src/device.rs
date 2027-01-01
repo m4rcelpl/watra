@@ -28,7 +28,10 @@ use watra_node::release::{KEY, Release};
 use watra_proto::{
     MAX_PACKET, UDP_PORT, cobs,
     crypto::device_id,
-    msg::{is_good_password, update::HEAD},
+    msg::{
+        is_good_password,
+        update::{HEAD, Refusal},
+    },
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -60,7 +63,8 @@ type Stage<'a> = &'a dyn Fn(&'static str, Option<usize>);
 
 fn release(bytes: &[u8], model: &str) -> Result<u32, String> {
     let (head, image) = bytes.split_first_chunk::<HEAD>().ok_or("file")?;
-    let signed = Release::open(head, KEY, model, 0).map_err(|_| "signature")?;
+    let signed = Release::open(head, KEY, model, 0)
+        .map_err(|e| if e == Refusal::OtherModel { "other_model" } else { "signature" })?;
     if image.is_empty() || image.len() > 0x1f0000 || Release::new(signed.number, image).map_err(|_| "file")? != signed {
         return Err("file".into());
     }
@@ -165,6 +169,8 @@ fn pump(hub: &Hub, port: &Port, stop: &AtomicBool) {
                 Err(_) => break,
             }
         }
+        // Closing waits until the device has read everything, and one without our firmware never does.
+        let _ = io.clear(serialport::ClearBuffer::Output);
         hub.port_closed(id);
     }
 }
@@ -267,8 +273,12 @@ fn update_at(hub: &Hub, bytes: &[u8], stage: Stage) -> Result<Option<Result<(), 
         let mut buf = [0; MAX_PACKET + 1];
         while !stop.load(Ordering::Relaxed) {
             hub.tick();
-            if let Ok((n @ ..=MAX_PACKET, from)) = socket.recv_from(&mut buf) {
-                hub.receive(Path::Udp(from), &mut buf[..n]);
+            match socket.recv_from(&mut buf) {
+                Ok((n @ ..=MAX_PACKET, from)) => hub.receive(Path::Udp(from), &mut buf[..n]),
+                Ok(_) => (),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => (),
+                // Windows says at once that nobody listens at the address.
+                Err(_) => thread::sleep(Duration::from_millis(20)),
             }
         }
     };
