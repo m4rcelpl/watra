@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watra: dom w Twoich rękach</title>
+<meta name="description" content="Niezależne oprogramowanie smart home na ESP32-C6. Telefon łączy się bezpośrednio ze sterownikiem. Bez chmury, bramek i abonamentu. Open source z Europy.">
+<meta property="og:title" content="Watra: dom w Twoich rękach">
+<meta property="og:description" content="Niezależne oprogramowanie smart home na ESP32-C6. Bez chmury, bramek i abonamentu.">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171613" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+<script src="house.js" defer></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><symbol id="eu" viewBox="0 0 54 36"><path fill="#039" d="M0 0h54v36H0z"/><path fill="#fc0" d="M27.00 4.00L27.45 5.38L28.90 5.38L27.73 6.24L28.18 7.62L27.00 6.76L25.82 7.62L26.27 6.24L25.10 5.38L26.55 5.38zM33.00 5.61L33.45 6.99L34.90 6.99L33.73 7.84L34.18 9.23L33.00 8.37L31.82 9.23L32.27 7.84L31.10 6.99L32.55 6.99zM37.39 10.00L37.84 11.38L39.29 11.38L38.12 12.24L38.57 13.62L37.39 12.76L36.22 13.62L36.67 12.24L35.49 11.38L36.94 11.38zM39.00 16.00L39.45 17.38L40.90 17.38L39.73 18.24L40.18 19.62L39.00 18.76L37.82 19.62L38.27 18.24L37.10 17.38L38.55 17.38zM37.39 22.00L37.84 23.38L39.29 23.38L38.12 24.24L38.57 25.62L37.39 24.76L36.22 25.62L36.67 24.24L35.49 23.38L36.94 23.38zM33.00 26.39L33.45 27.77L34.90 27.77L33.73 28.63L34.18 30.01L33.00 29.16L31.82 30.01L32.27 28.63L31.10 27.77L32.55 27.77zM27.00 28.00L27.45 29.38L28.90 29.38L27.73 30.24L28.18 31.62L27.00 30.76L25.82 31.62L26.27 30.24L25.10 29.38L26.55 29.38zM21.00 26.39L21.45 27.77L22.90 27.77L21.73 28.63L22.18 30.01L21.00 29.16L19.82 30.01L20.27 28.63L19.10 27.77L20.55 27.77zM16.61 22.00L17.06 23.38L18.51 23.38L17.33 24.24L17.78 25.62L16.61 24.76L15.43 25.62L15.88 24.24L14.71 23.38L16.16 23.38zM15.00 16.00L15.45 17.38L16.90 17.38L15.73 18.24L16.18 19.62L15.00 18.76L13.82 19.62L14.27 18.24L13.10 17.38L14.55 17.38zM16.61 10.00L17.06 11.38L18.51 11.38L17.33 12.24L17.78 13.62L16.61 12.76L15.43 13.62L15.88 12.24L14.71 11.38L16.16 11.38zM21.00 5.61L21.45 6.99L22.90 6.99L21.73 7.84L22.18 9.23L21.00 8.37L19.82 9.23L20.27 7.84L19.10 6.99L20.55 6.99z"/></symbol></svg>
+<main>
+<div class="first">
+<header>
+<div class="brand"><svg aria-hidden="true" class="flame" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#e8683a" d="M17 2c1 5-7 8-7 16a6.500 6.500 0 0 0 3 5.500C12.500 20 15 18 16 15c2 2 3.500 4.500 3 8.500a6.500 6.500 0 0 0 4-6C23 11 18 8 17 2Z"/><path stroke="#a8542f" stroke-width="3" stroke-linecap="round" d="m6 24 20 5M26 24 6 29"/></svg> Watra</div>
+<div class="origin"><svg class="flag" role="img" aria-label="Flaga Unii Europejskiej"><use href="#eu"/></svg> Zbudowane w&nbsp;Europie</div>
+<button id="theme" type="button" aria-label="Tryb ciemny" hidden>
+<svg aria-hidden="true" viewBox="0 0 24 24" class="icon moon"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500Z"/></svg>
+<svg aria-hidden="true" viewBox="0 0 24 24" class="icon sun"><circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M5 5l1.700 1.700M17.300 17.300 19 19M5 19l1.700-1.700M17.300 6.700 19 5"/></svg>
+</button>
+</header>
+<section class="say">
+<div class="eyebrow">Niezależne oprogramowanie na ESP32-C6</div>
+<h1>Dom w&nbsp;Twoich<br><span>rękach.</span></h1>
+<p>Telefon łączy się bezpośrednio ze sterownikiem. <strong>Twoje dane zostają w&nbsp;domu.</strong></p>
+</section>
+<figure>
+<svg viewBox="22 0 756 520" role="img" aria-label="Dom i telefon z dwoma przyciskami: światło i brama garażowa">
+<defs>
+<linearGradient id="stone" x2="0.8" y2="1"><stop stop-color="#f8f6ee"/><stop offset="1" stop-color="#d5d1c2"/></linearGradient>
+<linearGradient id="wall" x2="0.3" y2="1"><stop stop-color="#ded8cd"/><stop offset="1" stop-color="#fffdf8"/></linearGradient>
+<linearGradient id="roof" x2=".6" y2="1"><stop stop-color="#ff9957"/><stop offset="1" stop-color="#db4920"/></linearGradient>
+<linearGradient id="lit" x2="0" y2="1"><stop stop-color="#cf6a28"/><stop offset=".45" stop-color="#ffb041"/><stop offset="1" stop-color="#fff3ba"/></linearGradient>
+<linearGradient id="dusk" x2=".7" y2="1"><stop stop-color="#364149"/><stop offset="1" stop-color="#788688"/></linearGradient>
+<linearGradient id="leaf" x2="1" y2=".3"><stop stop-color="#b4b987"/><stop offset=".53" stop-color="#848958"/><stop offset="1" stop-color="#454d32"/></linearGradient>
+<linearGradient id="phone" x2=".85" y2="1"><stop stop-color="#61625d"/><stop offset=".47" stop-color="#181915"/><stop offset=".52" stop-color="#555650"/><stop offset=".9" stop-color="#22231f"/><stop offset="1" stop-color="#787977"/></linearGradient>
+<filter id="shadow" x="-60%" y="-70%" width="230%" height="260%"><feGaussianBlur stdDeviation="13"/></filter>
+<g id="tree"><ellipse rx="39" ry="12" cx="12" fill="#534d35" opacity=".22"/><path d="M0 0V-55" stroke="#725135" stroke-width="8"/><path fill="url(#leaf)" d="M0-17C-59-16-16-157 0-158S61-17 0-17"/></g>
+<g id="bush"><ellipse rx="29" ry="12" cy="2" fill="#695e38" opacity=".26"/><circle cy="-12" r="22" fill="url(#leaf)"/></g>
+<radialGradient id="glow"><stop stop-color="#ffb650" stop-opacity=".62"/><stop offset="1" stop-color="#ffb650" stop-opacity="0"/></radialGradient>
+<clipPath id="panels"><path d="M11.6 13.7h12.8v29.6h-12.8zM27.2 13.7h12.8v29.6h-12.8zM42.8 13.7h12.8v29.6h-12.8zM58.4 13.7h12.8v29.6h-12.8zM74 13.7h12.8v29.6h-12.8zM11.6 47.7h12.8v29.6h-12.8zM27.2 47.7h12.8v29.6h-12.8zM42.8 47.7h12.8v29.6h-12.8zM58.4 47.7h12.8v29.6h-12.8zM74 47.7h12.8v29.6h-12.8z"/></clipPath>
+<clipPath id="doorway"><path d="M14 14h96v74H14z"/></clipPath>
+<linearGradient id="silver" x2=".3" y2="1"><stop stop-color="#aab3b9"/><stop offset="1" stop-color="#f6f8f9"/></linearGradient>
+<linearGradient id="silver-front" x2="0" y2="1"><stop stop-color="#e9edef"/><stop offset="1" stop-color="#99a3aa"/></linearGradient>
+<linearGradient id="cell" x2="1" y2="1"><stop stop-color="#3d5f92"/><stop offset=".55" stop-color="#1f3559"/><stop offset="1" stop-color="#14233d"/></linearGradient>
+</defs>
+<g class="stars"><circle cx="52" cy="96" r="2"/><circle cx="118" cy="34" r="2.600"/><circle cx="176" cy="118" r="1.800"/><circle cx="246" cy="52" r="2"/><circle cx="322" cy="20" r="1.800"/><circle cx="560" cy="42" r="2.400"/><circle cx="628" cy="112" r="2"/><circle cx="660" cy="30" r="1.800"/></g>
+<path d="M51 338 459 130 755 276 351 492Z" class="ground-shadow" fill="#6a4d34" opacity=".26" filter="url(#shadow)"/>
+<path d="M47 323 460 115 763 264v19q0 8-10 13L368 493q-16 9-35 0L58 355Q47 350 47 342Z" class="side-right"/>
+<path d="M47 323 350 462v34q-10 0-19-4L58 355Q47 350 47 342Z" class="side-left"/>
+<path d="M55 315 444 118q16-8 32 0l279 140q17 9 0 18L368 471q-16 9-34 0L56 332q-18-9-1-17" fill="url(#stone)" class="rim" stroke-width="2"/>
+<path d="M74 322 460 127 728 263 350 456Z" class="lawn"/>
+<path d="M254 409.400 350 456 728 263 638 217.700Z" class="path"/>
+<g class="sway"><use href="#tree" transform="translate(152 300) scale(.8)"/></g>
+<g class="sway"><use href="#tree" transform="translate(199 278) scale(1.15)"/></g>
+<g class="sway"><use href="#tree" transform="translate(618 208) scale(1.050)"/></g>
+<ellipse class="glow" cx="330" cy="400" rx="250" ry="92" fill="url(#glow)"/>
+<path d="M164 331 400 438 725 275 560 190 412 224Z" fill="#5c4836" opacity=".35" filter="url(#shadow)"/>
+<g class="garage">
+<path class="flat-roof" d="M464 183 592 118 687 166 559 231Z"/>
+<path class="wall-side" d="M555 321V233L681 169.400V257.400Z"/>
+<path d="M555 317 681 254" stroke="#887863" stroke-width="7"/>
+<path class="drive" d="M573 312 669 263.400 723 290.400 627 339Z"/>
+<path class="spill" d="M573 312 669 263.400 723 290.400 627 339Z" fill="url(#lit)"/>
+<g transform="matrix(1 -.505 0 1 559 231)">
+<path d="M10 10h104v78H10z" fill="#48443c"/>
+<g clip-path="url(#doorway)">
+<path d="M14 14h96v74H14z" fill="#8d7c66"/><path d="M110 88 50 28V-46l60 60Z" fill="#c9b596"/><path d="M14 88h96L50 28H-46Z" fill="#6d6152"/>
+<path d="M27 82h66l-8-9H19Z" fill="#2b2621" opacity=".55"/>
+<path d="M25 52 3 30v28l22 22Z" fill="#7d868c"/>
+<path d="M25 53 5 33q-2-3 2-3h58q4 0 7 3l20 20Z" fill="url(#silver)"/>
+<path d="M12 31 6 14-2-4h56l8 18 7 17Z" fill="#2f3b44"/><path d="M34 31 24 2h9l12 29Z" fill="#fff" opacity=".22"/>
+<path d="M12 31 0-2M69 31 55-2" stroke="#dfe4e7" stroke-width="3"/>
+<path d="M27 74h12v8H27zM79 74h12v8H79z" fill="#1d1d1b"/>
+<path d="M23 58q0-6 5-6h62q5 0 5 6v13q0 5-5 5H28q-5 0-5-5Z" fill="url(#silver-front)"/>
+<path d="M44 57h30v6H44zM30 70h58v4H30z" fill="#2c3338"/><path d="M50 65h18v5H50z" fill="#fff"/>
+<path class="headlight" d="M26 56h13l-2 6H26zM92 56H79l2 6h11z"/>
+<g class="gate"><path d="M14 14h96v74H14z" fill="#8a4d2d"/><path d="M14 28h96M14 43h96M14 58h96M14 73h96" stroke="#5f3019" stroke-width="2"/><path d="M14 28h96M14 43h96M14 58h96M14 73h96" stroke="#c98a66" transform="translate(0 1.500)"/><path d="M54 81h16" stroke="#2c2622" stroke-width="3"/></g>
+</g>
+<rect x="2" y="36" width="7" height="13" rx="1.500" fill="#2c2b27"/><circle class="led" cx="5.500" cy="42" r="2"/>
+</g>
+<path d="M555 233 687 166.500V175L555 242Z" fill="#a83c22"/>
+</g>
+<path d="M200 323 375 412 559 319V180L375 269 200 179Z" class="wall-side"/>
+<path d="M200 323 375 412V279L275 112 200 184Z" fill="url(#wall)"/>
+<path d="M200 320 375 409 559 316" stroke="#887863" stroke-width="7" fill="none"/>
+<g transform="matrix(1 .5 0 1 211 220)">
+<rect width="99" height="96" fill="#48443c"/><rect class="glass" x="6" y="6" width="89" height="87"/><rect class="lit" x="6" y="6" width="89" height="87"/>
+<path d="M36 5V94M66 5V94M6 39H95" stroke="#50423b" stroke-width="4"/>
+<path d="M11 8V89M16 8V89M89 8V90" stroke="white" opacity=".3" stroke-width="5"/>
+<rect x="110" width="44" height="96" fill="#734025"/>
+<path d="M114 4v91" stroke="#bb7350" stroke-width="3"/><path d="M118.4 4v91" stroke="#bb7350" stroke-width="3"/><path d="M122.8 4v91" stroke="#bb7350" stroke-width="3"/><path d="M127.2 4v91" stroke="#bb7350" stroke-width="3"/><path d="M131.6 4v91" stroke="#bb7350" stroke-width="3"/><path d="M136 4v91" stroke="#bb7350" stroke-width="3"/><path d="M140.4 4v91" stroke="#bb7350" stroke-width="3"/><path d="M144.8 4v91" stroke="#bb7350" stroke-width="3"/><path d="M149.2 4v91" stroke="#bb7350" stroke-width="3"/>
+<path d="M119 44v20" stroke="#292727" stroke-width="3"/>
+<rect x="156" y="34" width="7" height="13" rx="1.500" fill="#2c2b27"/><circle class="led" cx="159.500" cy="40" r="2"/>
+<path d="M27-14 76-83 124-14Z" fill="#443d35"/><path d="M35-18 76-74 116-18Z" class="glass"/><path d="M35-18 76-74 116-18Z" class="lit second"/>
+<path d="M76-76V-16" stroke="#443d35" stroke-width="4"/>
+</g>
+<g transform="matrix(1 -.505 0 1 391 275)">
+<rect width="151" height="113" fill="#4a423b"/><rect x="7" y="9" width="139" height="100" class="glass"/><rect x="7" y="9" width="139" height="100" class="lit third"/>
+<g class="cat" transform="translate(95 109)"><path class="tail" d="M10-3C20-2 23-10 18-17"/><path d="M-13 0C-15-14-9-22-7-25-11-29-11-35-9-42L-4-37Q0-38.500 4-37L9-42C11-35 11-29 7-25 9-22 15-14 13 0Z"/><path class="eyes" d="M-4-31h.01M4-31h.01"/></g>
+<path d="M41 6V110M78 6V110M113 6V110M5 38H148" stroke="#4a423b" stroke-width="5"/>
+<path d="M17 11V108M26 11V108M132 11V108" stroke="#fff" opacity=".24" stroke-width="8"/>
+</g>
+<path class="eaves" d="M200 190 275 120 375 281V300L275 138 200 208ZM375 284 559 192V210L375 308Z"/>
+<path d="M179 200 275 109 470 12 576 182 381 282 277 129 179 219Z" fill="#ae381d"/>
+<path d="M275 109 470 12 576 182 381 282Z" fill="url(#roof)"/>
+<path d="m281 106 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m280 106 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m293 100.03 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m292 100.03 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m305 94.06 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m304 94.06 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m317 88.09 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m316 88.09 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m329 82.12 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m328 82.12 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m341 76.15 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m340 76.15 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m353 70.18 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m352 70.18 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m365 64.21000000000001 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m364 64.21000000000001 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m377 58.24 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m376 58.24 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m389 52.27 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m388 52.27 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m401 46.300000000000004 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m400 46.300000000000004 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m413 40.33 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m412 40.33 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m425 34.36 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m424 34.36 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m437 28.39 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m436 28.39 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m449 22.42 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m448 22.42 106 172" stroke="#ffac68" stroke-width="1.7"/><path d="m461 16.450000000000003 106 172" stroke="#b53f1d" stroke-width="3" opacity=".65"/><path d="m460 16.450000000000003 106 172" stroke="#ffac68" stroke-width="1.7"/>
+<path d="m179 200 96-91 106 173 195-100v13l-195 100-106-170-96 90Z" fill="#a83c22"/>
+<path d="m179 200 96-91 106 173v13l-106-170-96 90Z" fill="#ed6737"/>
+<g transform="matrix(1.950 -.970 1.060 1.730 275 109)">
+<path d="M11 13h14v31h-14zM26.6 13h14v31h-14zM42.2 13h14v31h-14zM57.8 13h14v31h-14zM73.4 13h14v31h-14zM11 47h14v31h-14zM26.6 47h14v31h-14zM42.2 47h14v31h-14zM57.8 47h14v31h-14zM73.4 47h14v31h-14z" transform="translate(1 2.500)" fill="#4a1508" opacity=".4"/>
+<path d="M11 13h14v31h-14zM26.6 13h14v31h-14zM42.2 13h14v31h-14zM57.8 13h14v31h-14zM73.4 13h14v31h-14zM11 47h14v31h-14zM26.6 47h14v31h-14zM42.2 47h14v31h-14zM57.8 47h14v31h-14zM73.4 47h14v31h-14z" fill="#c5ccd2"/><path d="M11.6 13.7h12.8v29.6h-12.8zM27.2 13.7h12.8v29.6h-12.8zM42.8 13.7h12.8v29.6h-12.8zM58.4 13.7h12.8v29.6h-12.8zM74 13.7h12.8v29.6h-12.8zM11.6 47.7h12.8v29.6h-12.8zM27.2 47.7h12.8v29.6h-12.8zM42.8 47.7h12.8v29.6h-12.8zM58.4 47.7h12.8v29.6h-12.8zM74 47.7h12.8v29.6h-12.8z" fill="url(#cell)"/><path class="cells" d="M15.67 13.7v29.6M20.33 13.7v29.6M11.6 19.2h12.8M11.6 25.4h12.8M11.6 31.6h12.8M11.6 37.8h12.8M31.27 13.7v29.6M35.93 13.7v29.6M27.2 19.2h12.8M27.2 25.4h12.8M27.2 31.6h12.8M27.2 37.8h12.8M46.87 13.7v29.6M51.53 13.7v29.6M42.8 19.2h12.8M42.8 25.4h12.8M42.8 31.6h12.8M42.8 37.8h12.8M62.47 13.7v29.6M67.13 13.7v29.6M58.4 19.2h12.8M58.4 25.4h12.8M58.4 31.6h12.8M58.4 37.8h12.8M78.07 13.7v29.6M82.73 13.7v29.6M74 19.2h12.8M74 25.4h12.8M74 31.6h12.8M74 37.8h12.8M15.67 47.7v29.6M20.33 47.7v29.6M11.6 53.2h12.8M11.6 59.4h12.8M11.6 65.6h12.8M11.6 71.8h12.8M31.27 47.7v29.6M35.93 47.7v29.6M27.2 53.2h12.8M27.2 59.4h12.8M27.2 65.6h12.8M27.2 71.8h12.8M46.87 47.7v29.6M51.53 47.7v29.6M42.8 53.2h12.8M42.8 59.4h12.8M42.8 65.6h12.8M42.8 71.8h12.8M62.47 47.7v29.6M67.13 47.7v29.6M58.4 53.2h12.8M58.4 59.4h12.8M58.4 65.6h12.8M58.4 71.8h12.8M78.07 47.7v29.6M82.73 47.7v29.6M74 53.2h12.8M74 59.4h12.8M74 65.6h12.8M74 71.8h12.8"/>
+<g clip-path="url(#panels)"><path class="glint" d="M0 0h10l-8 100h-10z"/></g>
+</g>
+<path class="paving" d="M313 375l42 21-14 7-42-21ZM291 386l42 21-14 7-42-21ZM269 397l42 21-14 7-42-21ZM247 408l42 21-14 7-42-21Z"/>
+<use href="#bush" transform="translate(240 358) scale(1.1)"/><use href="#bush" transform="translate(261 372) scale(.73)"/>
+<use href="#bush" transform="translate(530 367)"/><use href="#bush" transform="translate(502 381) scale(.76)"/>
+<g class="sway"><use href="#tree" transform="translate(708 254) scale(.66)"/></g>
+<ellipse cx="145" cy="483" rx="100" ry="17" opacity=".33" fill="#49382a" filter="url(#shadow)"/>
+<g transform="translate(47 194) rotate(-8 80 152)">
+<rect width="158" height="297" x="6" y="3" rx="29" fill="url(#phone)"/>
+<rect width="158" height="297" rx="29" fill="#252522" stroke="#74736c" stroke-width="2"/>
+<rect width="144" height="282" x="7" y="7" rx="22" class="screen"/>
+<rect width="42" height="7" x="58" y="14" rx="4" fill="#252522"/>
+<circle class="hint" cx="79" cy="68" r="32"/>
+<g class="lines light-icon">
+<path class="bulb" d="M67 98C67 84 54 85 54 66a25 25 0 1 1 50 0c0 19-13 18-13 32Z"/><path d="M69 107H89M74 115H84"/><path class="filament" d="M79 98V75m-8-7 8 7 8-7"/>
+</g>
+<rect class="rail" x="48" y="140" width="62" height="36" rx="18" fill="#696963"/>
+<circle class="knob" cx="66" cy="158" r="14" fill="white"/>
+<g class="garage-icon"><rect class="tile" x="45" y="200" width="68" height="58" rx="18"/><path d="M61 246V225L79 212 97 225V246M70 246V232H88V246M70 239H88"/></g>
+<rect width="49" height="4" x="55" y="276" rx="2" class="home"/>
+</g>
+<g class="signal" id="to-light"><path pathLength="100" d="M128 262Q262 196 370 338"/><path pathLength="100" d="M128 262Q262 196 370 338"/><circle cx="370.500" cy="340" r="14"/></g>
+<g class="signal" id="to-garage"><path pathLength="100" d="M150 418Q400 530 564 272"/><path pathLength="100" d="M150 418Q400 530 564 272"/><circle cx="564.500" cy="270" r="14"/></g>
+</svg>
+<label for="light"></label>
+<div class="remote">
+<input type="checkbox" id="light" checked aria-label="Światło w domu">
+<button type="button" id="garage" aria-label="Otwórz bramę garażową"></button>
+</div>
+</figure>
+<div class="actions">
+<a class="button" href="https://github.com/m4rcelpl/watra" target="_blank" rel="noopener">Kod na GitHubie <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17 17 3M4 3H17V16"/></svg></a>
+<a class="more" href="#szczegoly">Szczegóły <svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M12 5v14M6 13l6 6 6-6"/></svg></a>
+</div>
+<ul class="facts">
+<li><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 16a5 5 0 0 1 1-9 7 7 0 0 1 13 3 4 4 0 0 1 0 8H9M3 3l18 18"/></svg>Bez chmury</li>
+<li><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 3l18 18M4 12v7h11m4-4v-3m-7 0V9M6 6Q12 1 18 6M9 9Q12 6 15 9M6 16h1"/></svg>Bez bramek</li>
+<li><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/></svg>Bez abonamentu</li>
+<li><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="m7 7-5 5 5 5m10 0 5-5-5-5M14 4l-4 16"/></svg>Open source</li>
+</ul>
+</div>
+
+<section class="data">
+<div class="wrap">
+<h2>Nic nie wysyłamy. Nic&nbsp;nie&nbsp;przechowujemy.</h2>
+<div class="direct" role="img" aria-label="Telefon łączy się bezpośrednio ze sterownikiem, połączenie jest szyfrowane">
+<div><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18.500h2"/></svg>Telefon</div>
+<i><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><rect x="5" y="10.500" width="14" height="10" rx="2.500"/><path d="M8 10.500V7a4 4 0 0 1 8 0v3.500"/></svg></i>
+<div><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.500 2.500V6M14.500 2.500V6M9.500 18v3.500M14.500 18v3.500M2.500 9.500H6M2.500 14.500H6M18 9.500h3.500M18 14.500h3.500"/></svg>Sterownik</div>
+</div>
+<p>Zaszyfrowane polecenie idzie prosto do sterownika. Bez internetu, bez konta, bez serwera po drodze.</p>
+</div>
+</section>
+
+<section class="wrap details" id="szczegoly">
+<h2>Dla dociekliwych</h2>
+<div>
+<details>
+<summary>Obsługiwane płytki</summary>
+<div>
+<ul class="boards">
+<li><svg aria-hidden="true" viewBox="9 0 90 150"><rect x="10" y="6" width="70" height="136" rx="6"/><path d="M26 22v-9h9v7h9v-7h9v7h9v-7"/><rect x="25" y="26" width="40" height="44" rx="2"/><rect class="hot" x="39" y="84" width="12" height="12" rx="2"/><rect x="33" y="126" width="24" height="18" rx="3"/><path class="pins" d="M17 32h.01M17 40h.01M17 48h.01M17 56h.01M17 64h.01M17 72h.01M17 80h.01M17 88h.01M17 96h.01M17 104h.01M17 112h.01M17 120h.01M17 128h.01M73 32h.01M73 40h.01M73 48h.01M73 56h.01M73 64h.01M73 72h.01M73 80h.01M73 88h.01M73 96h.01M73 104h.01M73 112h.01M73 120h.01M73 128h.01"/></svg>
+<div><h3>ESP32-C6</h3><p>Standardowa płytka. 17 pinów do użycia i&nbsp;dioda RGB na GPIO15.</p></div></li>
+<li><svg aria-hidden="true" viewBox="24 0 90 150"><rect x="25" y="42" width="40" height="72" rx="7"/><rect x="34" y="36" width="22" height="16" rx="3"/><rect class="hot" x="40" y="66" width="10" height="10" rx="2"/><path d="M31 114V92h28v22M38 100v6M43 100v6M48 100v6M53 100v6"/></svg>
+<div><h3>M5Stack NanoC6</h3><p>Miniaturowa. 2 piny w&nbsp;złączu Grove, dioda RGB i&nbsp;niebieska dioda.</p></div></li>
+</ul>
+<p>W&nbsp;planach: kolejne płytki z&nbsp;rodziny ESP32.</p>
+</div>
+</details>
+<details>
+<summary>Co potrafi</summary>
+<div>
+<ul>
+<li><strong>Brama i&nbsp;domofon:</strong> krótki impuls na przekaźnik, który kończy sam sterownik.</li>
+<li><strong>Światło:</strong> zwykły przełącznik.</li>
+<li><strong>Link dla domownika:</strong> jeden przycisk, bez PIN-u. Cofniesz go w&nbsp;każdej chwili.</li>
+<li><strong>Apple Home:</strong> jeden wybrany przycisk w&nbsp;aplikacji Dom. Bez certyfikatu Apple.</li>
+<li><strong>Wiele sterowników:</strong> opcjonalny hub na komputerze zbiera je w&nbsp;jednym miejscu.</li>
+</ul>
+</div>
+</details>
+<details>
+<summary>Jak telefon łączy się ze sterownikiem</summary>
+<div>
+<p>Sterownik sam podaje panel w&nbsp;Twojej sieci Wi-Fi. Otwierasz go w&nbsp;przeglądarce i&nbsp;raz wpisujesz PIN. Nie instalujesz aplikacji.</p>
+<p>Każde polecenie jest szyfrowane między telefonem a&nbsp;sterownikiem (Noise, ChaCha20-Poly1305). PIN nie jest wysyłany, telefon tylko udowadnia, że go zna.</p>
+<p>Sterownik działa też przez kabel USB i&nbsp;Bluetooth. iPhone łączy się przez Wi-Fi.</p>
+</div>
+</details>
+<details>
+<summary>Co dzieje się z&nbsp;danymi</summary>
+<div>
+<ul>
+<li>Nie mamy serwera, na który sterownik mógłby coś wysłać.</li>
+<li>Nie zakładasz konta. Nie zbieramy statystyk.</li>
+<li>Ustawienia zostają w&nbsp;sterowniku. Kasujesz je przyciskiem na płytce.</li>
+<li>Dostęp spoza domu jest wyłączony, dopóki go nie włączysz. Wtedy przez internet idą wyłącznie zaszyfrowane pakiety.</li>
+<li>Ta strona nie używa ciasteczek ani skryptów śledzących.</li>
+</ul>
+</div>
+</details>
+<details>
+<summary>Jak zacząć</summary>
+<div>
+<ol>
+<li>Podłącz płytkę kablem USB do komputera i&nbsp;zainstaluj na niej Watrę.</li>
+<li>Podaj sieć Wi-Fi i&nbsp;PIN.</li>
+<li>Otwórz adres sterownika w&nbsp;telefonie. Gotowe.</li>
+</ol>
+<p>Dokładna instrukcja jest w <a href="https://github.com/m4rcelpl/watra#readme" target="_blank" rel="noopener">repozytorium</a>.</p>
+</div>
+</details>
+<details>
+<summary>Kod i&nbsp;licencja</summary>
+<div>
+<p>Licencja BSD-3-Clause: możesz używać, zmieniać i&nbsp;sprzedawać, także w&nbsp;zamkniętych produktach.</p>
+<p>Własny firmware w&nbsp;języku Rust, bez cudzej platformy smart home. Jedyny zamknięty element to sterownik radia od producenta układu, firmy Espressif.</p>
+</div>
+</details>
+</div>
+</section>
+</main>
+<footer>
+<div class="wrap">
+<svg class="flag" aria-hidden="true"><use href="#eu"/></svg>
+<p><strong>Zbudowane w&nbsp;Europie</strong><br>Projekt niezależny. Nie jest powiązany z&nbsp;Unią Europejską, Espressif, M5Stack ani Apple.</p>
+<a href="https://github.com/m4rcelpl/watra" target="_blank" rel="noopener">GitHub</a>
+</div>
+</footer>
+</body>
+</html>
