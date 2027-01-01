@@ -4,6 +4,7 @@
 // The part of the address after # never leaves the phone. It holds the key of this link, and
 // stays in the address, so that a bookmark or an icon on the home screen keeps working.
 
+import { translate } from "./language.js";
 import { OP, Press, Session, http, keepPage, line, readInfo, sleep, unbase64 } from "./protocol.js";
 
 const BUTTON = 5;
@@ -52,7 +53,7 @@ function draw() {
   button.disabled = busy || (!link.pulse && value === null);
   if (link.pulse) button.removeAttribute("aria-pressed");
   else button.ariaPressed = String(on);
-  button.textContent = busy ? "Wysyłam…" : link.pulse ? "Naciśnij" : value === null ? "Łączenie…" : on ? "Wyłącz" : "Włącz";
+  button.textContent = busy ? translate("Wysyłam…") : link.pulse ? translate("Naciśnij") : value === null ? translate("Łączenie…") : on ? translate("Wyłącz") : translate("Włącz");
 }
 
 async function open() {
@@ -80,7 +81,7 @@ async function look() {
       return session.state();
     });
     if (mine !== generation) return;
-    connected("good", "Połączono");
+    connected("good", translate("Połączono"));
     // By itself, so that a press can go first.
     if (state.revision !== revision) await exclusive(async () => (await open(), await describe()));
     if (mine !== generation) return;
@@ -96,11 +97,11 @@ async function look() {
     if (e.code === "refused") refusals++;
     // The device also refuses when many call at once, so only several in a row mean anything.
     if (refusals >= 4) {
-      connected("bad", "Link nie działa");
-      say("bad", "Sterownik nie przyjmuje tego linku. Poproś właściciela o nowy.");
+      connected("bad", translate("Link nie działa"));
+      say("bad", translate("Sterownik nie przyjmuje tego linku. Poproś właściciela o nowy."));
       pause = 15000;
     } else {
-      connected("bad", "Brak połączenia, próbuję dalej");
+      connected("bad", translate("Brak połączenia, próbuję dalej"));
       pause = 600;
     }
   }
@@ -130,13 +131,13 @@ async function send(what, press) {
 }
 
 const RESULT = {
-  done: ["good", "Gotowe, sterownik potwierdził."],
-  unknown: ["warn", "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim naciśniesz znowu."],
-  expired: ["bad", "Nie wysłano, więc nic się nie stało. Naciśnij ponownie."],
-  stale: ["bad", "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie."],
-  failed: ["bad", "Sterownik nie mógł tego wykonać."],
-  refused: ["bad", "Nie wysłano. Sterownik nie przyjmuje tego linku. Poproś właściciela o nowy."],
-  bad_request: ["bad", "Właściciel zmienił ten przycisk. Nic się nie stało, naciśnij ponownie."],
+  done: ["good", translate("Gotowe, sterownik potwierdził.")],
+  unknown: ["warn", translate("Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim naciśniesz znowu.")],
+  expired: ["bad", translate("Nie wysłano, więc nic się nie stało. Naciśnij ponownie.")],
+  stale: ["bad", translate("Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie.")],
+  failed: ["bad", translate("Sterownik nie mógł tego wykonać.")],
+  refused: ["bad", translate("Nie wysłano. Sterownik nie przyjmuje tego linku. Poproś właściciela o nowy.")],
+  bad_request: ["bad", translate("Właściciel zmienił ten przycisk. Nic się nie stało, naciśnij ponownie.")],
 };
 
 button.addEventListener("click", async () => {
@@ -160,8 +161,8 @@ function start() {
   try {
     link = read(location.hash.slice(1));
   } catch {
-    connected("bad", "Link jest niepełny");
-    say("bad", "Otwórz cały link, który przysłał Ci właściciel.");
+    connected("bad", translate("Link jest niepełny"));
+    say("bad", translate("Otwórz cały link, który przysłał Ci właściciel."));
     return;
   }
   session = new Session(http, link.key);

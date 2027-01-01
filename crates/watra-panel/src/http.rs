@@ -27,11 +27,12 @@ const HTML: &str = "text/html; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
 /// Packed with gzip, which every browser understands. The look is shared with the front end of the hub, only the connection is different.
-static FILES: [File; 13] = [
+static FILES: [File; 14] = [
     file("/", HTML, packed!("index.html")),
     // One button for one person, opened with a link from the owner.
     file("/przycisk", HTML, packed!("button.html")),
     file("/style.css", "text/css; charset=utf-8", packed!("style.css")),
+    file("/language.js", SCRIPT, packed!("language.js")),
     file("/app.js", SCRIPT, packed!("app.js")),
     file("/chart.js", SCRIPT, packed!("chart.js")),
     file("/qr.js", SCRIPT, packed!("qr.js")),

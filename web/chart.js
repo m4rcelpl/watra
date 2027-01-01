@@ -1,5 +1,7 @@
 // One line over the selected interval, with a crosshair and a table of the same data.
 
+import { locale, translate } from "./language.js";
+
 const NS = "http://www.w3.org/2000/svg";
 const HEIGHT = 160;
 const PAD = { top: 10, right: 12, bottom: 22, left: 40 };
@@ -12,8 +14,8 @@ function svg(name, attributes = {}, text) {
   return e;
 }
 
-const clock = new Intl.DateTimeFormat("pl", { hour: "2-digit", minute: "2-digit" });
-const exact = new Intl.DateTimeFormat("pl", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
+const exact = new Intl.DateTimeFormat(locale, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 export class Chart {
   /** `format` turns a value into text with its unit. */
@@ -33,9 +35,9 @@ export class Chart {
     this.table = document.createElement("table");
     const details = document.createElement("details");
     const summary = document.createElement("summary");
-    summary.textContent = "Dane w tabeli";
+    summary.textContent = translate("Dane w tabeli");
     this.more = document.createElement("button");
-    this.more.textContent = "Pokaż starsze pomiary";
+    this.more.textContent = translate("Pokaż starsze pomiary");
     this.more.hidden = true;
     details.append(summary, this.table, this.more);
     details.addEventListener("toggle", () => this.fillTable(details.open));
@@ -74,7 +76,7 @@ export class Chart {
     this.svg.replaceChildren();
     if (!width) return;
     if (this.points.length < 2) {
-      this.svg.append(svg("text", { x: PAD.left, y: HEIGHT / 2 }, "Wykres pojawi się po kilku pomiarach."));
+      this.svg.append(svg("text", { x: PAD.left, y: HEIGHT / 2 }, translate("Wykres pojawi się po kilku pomiarach.")));
       return;
     }
     const values = this.points.map((p) => p[1]);
@@ -148,7 +150,7 @@ export class Chart {
     this.more.hidden = true;
     if (!open) return;
     const row = this.table.createTHead().insertRow();
-    for (const name of ["Data i godzina", "Wartość"]) row.append(Object.assign(document.createElement("th"), { textContent: name }));
+    for (const name of [translate("Data i godzina"), translate("Wartość")]) row.append(Object.assign(document.createElement("th"), { textContent: name }));
     const body = this.table.createTBody();
     const points = this.points.toReversed();
     let i = 0;

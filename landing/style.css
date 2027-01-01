@@ -330,3 +330,13 @@ footer a { grid-column: 2; justify-self: start; display: flex; align-items: cent
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+html:lang(en) .say h1 { font-size: min(11.5vw, 64px); }
+@media (min-width: 850px) {
+  html:lang(en) .say h1 { font-size: min(5.56vw, 81px); }
+}
+.language { display: grid; place-items: center; min-width: 44px; min-height: 44px; margin-left: 8px; color: var(--accent); font-weight: 550; text-decoration: none; }
+.language:hover { text-decoration: underline; }
+@media (max-width: 440px) {
+  header .origin { display: none; }
+}

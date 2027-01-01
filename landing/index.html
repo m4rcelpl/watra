@@ -9,6 +9,8 @@
 <meta property="og:description" content="Niezależne oprogramowanie smart home na ESP32-C6. Bez chmury, bramek i abonamentu.">
 <meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#171613" media="(prefers-color-scheme: dark)">
+<link rel="alternate" hreflang="pl" href="/">
+<link rel="alternate" hreflang="en" href="/en/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <script src="theme.js"></script>
@@ -25,6 +27,7 @@
 <path d="M106 3L115 0V12H124V20H115V32Q115 38 124 36V44Q106 48 106 33V20H101V12H106Z M130 12H139V18Q142 11 152 11V20Q139 19 139 31V44H130Z"/>
 <path transform="translate(154 11)" d="M16 0C-6 0-6 34 16 34Q23 34 26 29V33H35V1H26V5Q22 0 16 0M18 8C30 8 30 26 18 26S6 8 18 8"/></g></g></svg></div>
 <div class="origin"><svg class="flag" role="img" aria-label="Flaga Unii Europejskiej"><use href="#eu"/></svg> Zbudowane w&nbsp;Europie</div>
+<a class="language" lang="en" hreflang="en" href="/en/" aria-label="English">EN</a>
 <button id="theme" type="button" aria-label="Tryb ciemny" hidden>
 <svg aria-hidden="true" viewBox="0 0 24 24" class="icon moon"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500Z"/></svg>
 <svg aria-hidden="true" viewBox="0 0 24 24" class="icon sun"><circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M5 5l1.700 1.700M17.300 17.300 19 19M5 19l1.700-1.700M17.300 6.700 19 5"/></svg>
@@ -182,7 +185,7 @@
 
 <section class="data">
 <div class="wrap">
-<h2>Nic nie wysyłamy. Nic&nbsp;nie&nbsp;przechowujemy.</h2>
+<h2>Steruj lokalnie, nawet bez internetu.</h2>
 <div class="direct" role="img" aria-label="Telefon łączy się bezpośrednio ze sterownikiem, połączenie jest szyfrowane">
 <div><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18.500h2"/></svg>Telefon</div>
 <i><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><rect x="5" y="10.500" width="14" height="10" rx="2.500"/><path d="M8 10.500V7a4 4 0 0 1 8 0v3.500"/></svg></i>
@@ -223,7 +226,7 @@
 <summary>Jak telefon łączy się ze sterownikiem</summary>
 <div>
 <p>Sterownik sam podaje panel w&nbsp;Twojej sieci Wi-Fi. Otwierasz go w&nbsp;przeglądarce i&nbsp;raz wpisujesz PIN. Nie instalujesz aplikacji.</p>
-<p>Każde polecenie jest szyfrowane między telefonem a&nbsp;sterownikiem (Noise, ChaCha20-Poly1305). PIN nie jest wysyłany, telefon tylko udowadnia, że go zna.</p>
+<p>Każde polecenie jest szyfrowane między telefonem a&nbsp;sterownikiem (Noise, ChaCha20-Poly1305). Przy logowaniu telefon potwierdza znajomość PIN-u bez jego wysyłania.</p>
 <p>Sterownik działa też przez kabel USB i&nbsp;Bluetooth. iPhone łączy się przez Wi-Fi.</p>
 </div>
 </details>
@@ -231,11 +234,11 @@
 <summary>Co dzieje się z&nbsp;danymi</summary>
 <div>
 <ul>
-<li>Nie mamy serwera, na który sterownik mógłby coś wysłać.</li>
+<li>Do sterowania w domu nie potrzebujesz serwera Watry.</li>
 <li>Nie zakładasz konta. Nie zbieramy statystyk.</li>
-<li>Ustawienia zostają w&nbsp;sterowniku. Kasujesz je przyciskiem na płytce.</li>
-<li>Dostęp spoza domu jest wyłączony, dopóki go nie włączysz. Wtedy polecenia i&nbsp;stan urządzeń idą przez internet zaszyfrowane, a&nbsp;pośrednik widzi tylko pliki panelu, adresy i&nbsp;czas ruchu.</li>
-<li>Ta strona nie używa ciasteczek ani skryptów śledzących.</li>
+<li>Sterownik zapisuje ustawienia i historię temperatury układu. Przeglądarka może zapamiętać dostęp do panelu.</li>
+<li>Opcjonalny Cloudflare Tunnel przekazuje zaszyfrowane polecenia i stan. Cloudflare dostarcza stronę panelu, więc musisz mu ufać.</li>
+<li>Ta strona zapamiętuje motyw w przeglądarce. Nie dodajemy skryptów śledzących. Hosting zapewnia Cloudflare Pages.</li>
 </ul>
 </div>
 </details>
@@ -243,18 +246,27 @@
 <summary>Jak zacząć</summary>
 <div>
 <ol>
-<li>Podłącz płytkę kablem USB do komputera i&nbsp;zainstaluj na niej Watrę.</li>
-<li>Podaj sieć Wi-Fi i&nbsp;PIN.</li>
+<li>Zbuduj firmware i uruchom hub na komputerze. Podłącz płytkę przez USB i wybierz właściwy model. Instalacja nadpisuje firmware.</li>
+<li>Ustaw sieć Wi-Fi 2,4 GHz i PIN przez USB.</li>
 <li>Otwórz adres sterownika w&nbsp;telefonie. Gotowe.</li>
 </ol>
-<p>Dokładna instrukcja jest w <a href="https://github.com/m4rcelpl/watra#readme" target="_blank" rel="noopener">repozytorium</a>.</p>
+<p>Dokładna instrukcja jest w <a href="https://github.com/m4rcelpl/watra/blob/main/docs/guide.pl.md" target="_blank" rel="noopener">repozytorium</a>.</p>
+</div>
+</details>
+<details>
+<summary>Bezpieczeństwo</summary>
+<div>
+<p>Projekt jest w rozwoju i nie przeszedł niezależnego audytu. Lokalny panel jest dostarczany przez HTTP. Używaj zaufanej sieci. Osoba z dostępem do płytki może odczytać klucze z pamięci.</p>
+<p><a href="https://github.com/m4rcelpl/watra/blob/main/docs/protocol.md">Model zagrożeń</a> · <a href="https://github.com/m4rcelpl/watra/blob/main/SECURITY.md">Zgłoś lukę prywatnie</a></p>
 </div>
 </details>
 <details>
 <summary>Kod i&nbsp;licencja</summary>
 <div>
-<p>Licencja BSD-3-Clause: możesz używać, zmieniać i&nbsp;sprzedawać, także w&nbsp;zamkniętych produktach.</p>
-<p>Własny firmware w&nbsp;języku Rust, bez cudzej platformy smart home. Jedyny zamknięty element to sterownik radia od producenta układu, firmy Espressif.</p>
+<p>Kod Watry jest dostępny na <a href="https://github.com/m4rcelpl/watra/blob/main/LICENSE.md">BSD-3-Clause</a>. Możesz go zmieniać i sprzedawać z zachowaniem warunków licencji. <a href="https://github.com/m4rcelpl/watra/blob/main/DOCUMENTATION-LICENSE.md">Dokumentacja w repozytorium (CC BY 4.0)</a> ma osobne zasady.</p>
+<p><a href="https://github.com/m4rcelpl/watra/blob/main/THIRD_PARTY.md">Biblioteki i licencje</a> · <a href="https://github.com/m4rcelpl/watra/blob/main/TRADEMARKS.md">Nazwa i logo</a> · <a href="https://github.com/m4rcelpl/watra/blob/main/COMMERCIAL.md">Użycie komercyjne</a></p>
+<p>Własny firmware w&nbsp;języku Rust, bez cudzej platformy smart home. Zawiera binarne sterowniki radiowe Espressif.</p>
+<p><a href="https://github.com/m4rcelpl/watra/issues">Zgłoś błąd</a> · <a href="https://github.com/m4rcelpl/watra/blob/main/CONTRIBUTING.md">Jak pomóc</a></p>
 </div>
 </details>
 </div>
@@ -263,7 +275,7 @@
 <footer>
 <div class="wrap">
 <svg class="flag" aria-hidden="true"><use href="#eu"/></svg>
-<p><strong>Zbudowane w&nbsp;Europie</strong><br>Projekt niezależny. Nie jest powiązany z&nbsp;Unią Europejską, Espressif, M5Stack ani Apple.</p>
+<p><strong>Zbudowane w&nbsp;Europie</strong><br>© 2026 Babui Marcel Garbarczyk (Watra). Projekt niezależny. Nie jest powiązany z&nbsp;Unią Europejską, Cloudflare, Espressif, M5Stack ani Apple.</p>
 <a href="https://github.com/m4rcelpl/watra" target="_blank" rel="noopener">GitHub</a>
 </div>
 </footer>

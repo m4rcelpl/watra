@@ -3,11 +3,13 @@
 // A device can serve the same front end by itself. It then replaces this file with
 // crates/watra-panel/web/connection.js, which has the same exports.
 
+import { translate } from "./language.js";
+
 /** The hub knows several devices and the links to them. A device alone knows itself. */
 export const hub = true;
 export const canBluetooth = false;
 /** For "Brak połączenia …". */
-export const PEER = "z hubem";
+export const PEER = translate("z hubem");
 
 /** Sends a command. An error has a `code`. */
 export async function request(path, body) {

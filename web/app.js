@@ -5,6 +5,7 @@
 //
 // The hub serves this page, and so does a device alone. They differ in connection.js.
 
+import { english, locale, translate } from "./language.js";
 import { Chart } from "./chart.js";
 import * as connection from "./connection.js";
 
@@ -20,80 +21,80 @@ const POWER_SAVE = 7;
 const CONTROLS = 200;
 
 const ENTITY = {
-  chip_temperature: "Temperatura układu",
-  rgb: "Dioda RGB",
-  led: "Dioda na płytce",
-  boot_button: "Przycisk BOOT",
-  wifi_rssi: "Sygnał Wi-Fi",
-  heap_free: "Wolna pamięć",
-  uptime: "Czas pracy",
-  power_save: "Oszczędzanie energii",
+  chip_temperature: translate("Temperatura układu"),
+  rgb: translate("Dioda RGB"),
+  led: translate("Dioda na płytce"),
+  boot_button: translate("Przycisk BOOT"),
+  wifi_rssi: translate("Sygnał Wi-Fi"),
+  heap_free: translate("Wolna pamięć"),
+  uptime: translate("Czas pracy"),
+  power_save: translate("Oszczędzanie energii"),
 };
 const LINK = { usb: "USB", wifi: "Wi-Fi", ble: "Bluetooth" };
 const BLUETOOTH = {
-  on: "Bluetooth włączony",
-  off: "Bluetooth wyłączony",
-  unauthorized: "Bluetooth bez zgody systemu",
-  unsupported: "Bluetooth niedostępny",
-  not_built: "Bluetooth nieskonfigurowany",
-  starting: "Bluetooth czeka na zgodę systemu",
+  on: translate("Bluetooth włączony"),
+  off: translate("Bluetooth wyłączony"),
+  unauthorized: translate("Bluetooth bez zgody systemu"),
+  unsupported: translate("Bluetooth niedostępny"),
+  not_built: translate("Bluetooth nieskonfigurowany"),
+  starting: translate("Bluetooth czeka na zgodę systemu"),
 };
 const ERROR = {
-  offline: "Sterownik jest niedostępny.",
-  asleep: "Sterownik śpi. Spróbuj po wybudzeniu.",
-  timeout: "Sterownik nie odpowiedział na czas.",
-  bad_request: "Sterownik odrzucił te dane.",
-  unsupported: "Ten sterownik tego nie potrafi.",
-  wrong_key: "Klucz jest nieprawidłowy.",
-  refused: "Sterownik nie przyjmuje teraz logowania. Jeśli nie ma jeszcze PIN-u, ustaw go w hubie.",
-  impostor: "To nie jest Twój sterownik. Nie podawaj tu żadnych haseł.",
-  silent: "Sterownik nie odpowiada przez Bluetooth. Czy Bluetooth dla telefonów jest włączony?",
-  late: `Brak połączenia ${connection.PEER}.`,
-  unreachable: "Cloudflare nie ma teraz połączenia ze sterownikiem.",
-  unsure: "Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim spróbujesz znowu.",
-  expired: "Nie wysłano, więc nic się nie stało. Spróbuj ponownie.",
-  stale: "Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie.",
-  failed: "Sterownik nie mógł tego wykonać ani zapisać. Nic się nie zmieniło, spróbuj ponownie.",
-  no_tool: "Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash.",
-  no_firmware: "Brakuje plików instalatora. Uruchom tools/build-installer.sh na komputerze z hubem.",
-  probe_failed: "Nie udało się rozpoznać układu. Odłącz i podłącz płytkę ponownie, trzymając przycisk BOOT.",
-  wrong_chip: "Watra wymaga ESP32-C6 z co najmniej 4 MB pamięci flash.",
-  boot_failed: "Oprogramowanie wgrane, ale Watra nie odpowiedziała. Podłącz płytkę ponownie i sprawdź stan w panelu.",
-  flash_failed: "Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie.",
-  wrong_token: "To nie jest token tunelu Cloudflare.",
-  already_paired: "Sterownik jest już sparowany z innym hubem.",
-  not_signed: "To nie jest wydanie podpisane Twoim kluczem, albo plik jest uszkodzony.",
-  other_model: "To wydanie jest dla innego sterownika.",
-  old_release: "To wydanie nie jest nowsze od tego, które działa.",
-  too_big: "To wydanie nie mieści się w pamięci sterownika.",
-  busy: "Sterownik jest teraz zajęty. Spróbuj za chwilę.",
-  on_trial: "Poprzednia aktualizacja czeka jeszcze na potwierdzenie.",
-  out_of_turn: "Na sterowniku działa już inna wersja.",
-  damaged: "Wydanie dotarło uszkodzone. Działa poprzednia wersja, spróbuj ponownie.",
-  went_back: "Nowa wersja się nie sprawdziła, więc wróciła poprzednia.",
-  lost: "Sterownik przestał odpowiadać. Jeśli nowa wersja nie działa, w ciągu 10 minut wróci poprzednia.",
-  updating: "Trwa już inna aktualizacja. Zaczekaj, aż się skończy.",
-  no_release: "Nie ma nowszego wydania dla tego sterownika.",
+  offline: translate("Sterownik jest niedostępny."),
+  asleep: translate("Sterownik śpi. Spróbuj po wybudzeniu."),
+  timeout: translate("Sterownik nie odpowiedział na czas."),
+  bad_request: translate("Sterownik odrzucił te dane."),
+  unsupported: translate("Ten sterownik tego nie potrafi."),
+  wrong_key: translate("Klucz jest nieprawidłowy."),
+  refused: translate("Sterownik nie przyjmuje teraz logowania. Jeśli nie ma jeszcze PIN-u, ustaw go w hubie."),
+  impostor: translate("To nie jest Twój sterownik. Nie podawaj tu żadnych haseł."),
+  silent: translate("Sterownik nie odpowiada przez Bluetooth. Czy Bluetooth dla telefonów jest włączony?"),
+  late: (english ? `No connection to the ${connection.PEER}.` : `Brak połączenia ${connection.PEER}.`),
+  unreachable: translate("Cloudflare nie ma teraz połączenia ze sterownikiem."),
+  unsure: translate("Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim spróbujesz znowu."),
+  expired: translate("Nie wysłano, więc nic się nie stało. Spróbuj ponownie."),
+  stale: translate("Nie wykonano: połączenie było zbyt wolne. Spróbuj ponownie."),
+  failed: translate("Sterownik nie mógł tego wykonać ani zapisać. Nic się nie zmieniło, spróbuj ponownie."),
+  no_tool: translate("Brakuje programu espflash. Zainstaluj go poleceniem: cargo install espflash."),
+  no_firmware: translate("Brakuje plików instalatora. Uruchom tools/build-installer.sh na komputerze z hubem."),
+  probe_failed: translate("Nie udało się rozpoznać układu. Odłącz i podłącz płytkę ponownie, trzymając przycisk BOOT."),
+  wrong_chip: translate("Watra wymaga ESP32-C6 z co najmniej 4 MB pamięci flash."),
+  boot_failed: translate("Oprogramowanie wgrane, ale Watra nie odpowiedziała. Podłącz płytkę ponownie i sprawdź stan w panelu."),
+  flash_failed: translate("Nie udało się wgrać. Przytrzymaj BOOT, naciśnij RESET, puść BOOT i spróbuj ponownie."),
+  wrong_token: translate("To nie jest token tunelu Cloudflare."),
+  already_paired: translate("Sterownik jest już sparowany z innym hubem."),
+  not_signed: translate("To nie jest wydanie podpisane Twoim kluczem, albo plik jest uszkodzony."),
+  other_model: translate("To wydanie jest dla innego sterownika."),
+  old_release: translate("To wydanie nie jest nowsze od tego, które działa."),
+  too_big: translate("To wydanie nie mieści się w pamięci sterownika."),
+  busy: translate("Sterownik jest teraz zajęty. Spróbuj za chwilę."),
+  on_trial: translate("Poprzednia aktualizacja czeka jeszcze na potwierdzenie."),
+  out_of_turn: translate("Na sterowniku działa już inna wersja."),
+  damaged: translate("Wydanie dotarło uszkodzone. Działa poprzednia wersja, spróbuj ponownie."),
+  went_back: translate("Nowa wersja się nie sprawdziła, więc wróciła poprzednia."),
+  lost: translate("Sterownik przestał odpowiadać. Jeśli nowa wersja nie działa, w ciągu 10 minut wróci poprzednia."),
+  updating: translate("Trwa już inna aktualizacja. Zaczekaj, aż się skończy."),
+  no_release: translate("Nie ma nowszego wydania dla tego sterownika."),
 };
 const WIFI_FAILURE = {
-  NoAccessPointFound: "nie znaleziono sieci",
-  AuthenticationExpired: "złe hasło lub słaby sygnał",
-  FourWayHandshakeTimeout: "złe hasło",
-  HandshakeTimeout: "złe hasło",
-  Timeout: "przekroczono czas",
-  NoAddress: "sieć nie przydzieliła adresu",
-  RadioFailed: "Wi-Fi w sterowniku nie uruchomiło się",
-  NotSaved: "sterownik nie mógł zapisać ustawień",
+  NoAccessPointFound: translate("nie znaleziono sieci"),
+  AuthenticationExpired: translate("złe hasło lub słaby sygnał"),
+  FourWayHandshakeTimeout: translate("złe hasło"),
+  HandshakeTimeout: translate("złe hasło"),
+  Timeout: translate("przekroczono czas"),
+  NoAddress: translate("sieć nie przydzieliła adresu"),
+  RadioFailed: translate("Wi-Fi w sterowniku nie uruchomiło się"),
+  NotSaved: translate("sterownik nie mógł zapisać ustawień"),
 };
 
 const TUNNEL_FAILURE = {
-  NoConnection: "brak połączenia z Cloudflare",
-  Timeout: "Cloudflare nie odpowiada",
-  Lost: "połączenie zostało przerwane",
-  TlsClosed: "Cloudflare zakończył połączenie",
-  Http2GoAway: "Cloudflare zakończył połączenie",
-  TlsCertificate: "to nie jest serwer Cloudflare",
-  TlsSignature: "to nie jest serwer Cloudflare",
+  NoConnection: translate("brak połączenia z Cloudflare"),
+  Timeout: translate("Cloudflare nie odpowiada"),
+  Lost: translate("połączenie zostało przerwane"),
+  TlsClosed: translate("Cloudflare zakończył połączenie"),
+  Http2GoAway: translate("Cloudflare zakończył połączenie"),
+  TlsCertificate: translate("to nie jest serwer Cloudflare"),
+  TlsSignature: translate("to nie jest serwer Cloudflare"),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -124,9 +125,9 @@ function toast(text) {
 /** The text of an error for people. */
 function explain(e) {
   // A request that did not get through has no code.
-  if (e instanceof TypeError || e.name === "TimeoutError") return `Brak połączenia ${connection.PEER}.`;
-  if (e.code === "wrong_pin") return e.seconds ? `Za dużo błędnych prób. Spróbuj za ${duration(e.seconds)}.` : "To nie jest właściwe hasło.";
-  return "code" in e ? ERROR[e.code] ?? "Coś poszło nie tak. Spróbuj ponownie." : e.message;
+  if (e instanceof TypeError || e.name === "TimeoutError") return (english ? `No connection to the ${connection.PEER}.` : `Brak połączenia ${connection.PEER}.`);
+  if (e.code === "wrong_pin") return e.seconds ? (english ? `Too many failed attempts. Try again in ${duration(e.seconds)}.` : `Za dużo błędnych prób. Spróbuj za ${duration(e.seconds)}.`) : translate("To nie jest właściwe hasło.");
+  return "code" in e ? ERROR[e.code] ?? translate("Coś poszło nie tak. Spróbuj ponownie.") : e.message;
 }
 async function post(path, body = {}) {
   try {
@@ -170,16 +171,16 @@ function confirm(title, text, yes) {
 function checkPassword(text, what) {
   const steps = [...text].slice(1).map((c, i) => c.charCodeAt(0) - text.charCodeAt(i));
   const pattern = Math.abs(steps[0]) <= 1 && steps.every((s) => s === steps[0]);
-  if (text.length < 6 || pattern) throw new Error(`${what}: co najmniej 6 znaków, bez powtórzeń i kolejnych cyfr.`);
+  if (text.length < 6 || pattern) throw new Error((english ? `${what} must have at least 6 characters. Avoid repetitions and consecutive digits.` : `${what}: co najmniej 6 znaków, bez powtórzeń i kolejnych cyfr.`));
 }
 function checkWifi(password) {
-  if (password && password.length < 8) throw new Error("Hasło Wi-Fi ma co najmniej 8 znaków.");
+  if (password && password.length < 8) throw new Error(translate("Hasło Wi-Fi ma co najmniej 8 znaków."));
 }
 /** A labelled input of a form. */
 const field = (text, name, props = {}) => h("label", {}, text, h("input", { name, autocomplete: "off", spellcheck: false, autocapitalize: "off", ...props }));
 const secret = (text, name, props = {}) => field(text, name, { type: "password", autocomplete: "new-password", maxLength: 63, ...props });
 
-const number = (v, digits = 0) => v.toLocaleString("pl", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const number = (v, digits = 0) => v.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
 function duration(s) {
   const [d, hours, m] = [Math.floor(s / 86400), Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60];
@@ -190,8 +191,8 @@ function duration(s) {
 
 function show(entity) {
   const v = entity.value;
-  if (v === null) return "brak danych";
-  if (entity.kind === KIND.binary) return v ? "wciśnięty" : "zwolniony";
+  if (v === null) return translate("brak danych");
+  if (entity.kind === KIND.binary) return v ? translate("wciśnięty") : translate("zwolniony");
   switch (entity.unit) {
     case UNIT.celsius: return `${number(v / 100, 1)} °C`;
     case UNIT.dbm: return `${v} dBm`;
@@ -200,8 +201,8 @@ function show(entity) {
     default: return number(v);
   }
 }
-const clock = (t) => new Date(t).toLocaleTimeString("pl", { hour: "2-digit", minute: "2-digit" });
-const title = (d) => d.name || `${d.model || "Sterownik"} ${d.id}`;
+const clock = (t) => new Date(t).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+const title = (d) => d.name || `${d.model || translate("Sterownik")} ${d.id}`;
 
 /** Sends only the newest value while the user drags a slider. */
 function sender(path, entity) {
@@ -231,11 +232,11 @@ function sensorCard(device, entity) {
   const value = h("p.reading");
   const local = !connection.hub && !device.limited && !device.new && entity.name === "chip_temperature";
   const chart = new Chart(ENTITY[entity.name] ?? entity.name, (v) => `${number(v, 1)} °C`);
-  const range = h("select", { ariaLabel: "Zakres historii temperatury" },
-    h("option", { value: 60 }, "Ostatnia godzina"), h("option", { value: 1440 }, "24 godziny"),
-    h("option", { value: 10080 }, "7 dni"));
+  const range = h("select", { ariaLabel: translate("Zakres historii temperatury") },
+    h("option", { value: 60 }, translate("Ostatnia godzina")), h("option", { value: 1440 }, translate("24 godziny")),
+    h("option", { value: 10080 }, translate("7 dni")));
   const note = h("p.muted.small");
-  const retry = h("button", { hidden: true }, "Spróbuj ponownie");
+  const retry = h("button", { hidden: true }, translate("Spróbuj ponownie"));
   let version = 0;
   let previous = 0;
   let wanted = false;
@@ -244,18 +245,18 @@ function sensorCard(device, entity) {
     const mine = ++version;
     retry.hidden = true;
     chart.span = Number(range.value) * 60000;
-    note.textContent = "Pobieranie historii…";
+    note.textContent = translate("Pobieranie historii…");
     try {
       const points = await connection.measurements(device.id, entity.id, Number(range.value), () => mine === version);
       if (mine !== version) return;
       chart.set(points.map(([t, v, restart]) => [t, v / 100, restart]));
       note.textContent = points.some((p, i) => i && p[2])
-        ? "Po restarcie wcześniejsze daty są przybliżone i pomijają czas bez zasilania."
-        : "Jeden pomiar na minutę. Czas według zegara przeglądarki.";
+        ? translate("Po restarcie wcześniejsze daty są przybliżone i pomijają czas bez zasilania.")
+        : translate("Jeden pomiar na minutę. Czas według zegara przeglądarki.");
     } catch {
       if (mine !== version) return;
       retry.hidden = false;
-      note.textContent = "Nie udało się pobrać historii.";
+      note.textContent = translate("Nie udało się pobrać historii.");
       chart.set([]);
     }
   }
@@ -311,8 +312,8 @@ function lightCard(device, entity) {
     root: h("section.card.live", {},
       h("h2", {}, ENTITY[entity.name] ?? entity.name),
       h("div.light", {},
-        h("div.row.between", {}, h("span.switch", {}, power), h("label.row", {}, "Kolor", color)),
-        h("label", {}, "Jasność", level))),
+        h("div.row.between", {}, h("span.switch", {}, power), h("label.row", {}, translate("Kolor"), color)),
+        h("label", {}, translate("Jasność"), level))),
     update(e, _, online) {
       for (const c of [power, color, level]) c.disabled = !online;
       // The echo of an older value must not move the slider back.
@@ -337,14 +338,14 @@ function powerCard(device, entity) {
   return {
     root: h("section.card", {},
       h("div.row.between", {}, h("h2", {}, ENTITY[entity.name] ?? entity.name), h("span.switch", {}, control)),
-      h("p.muted.small", {}, "Sterownik śpi i budzi się co 5 minut na kilka sekund, żeby wysłać dane. We śnie dioda, wyjścia, przyciski i linki nie działają, a po każdym wybudzeniu piny wracają do trybu „Wyłączony”."),
+      h("p.muted.small", {}, translate("Sterownik śpi i budzi się co 5 minut na kilka sekund, żeby wysłać dane. We śnie dioda, wyjścia, przyciski i linki nie działają, a po każdym wybudzeniu piny wracają do trybu „Wyłączony”.")),
       note),
     update(e, _, _online, d) {
       // The hub keeps a change of this one for a sleeping device.
       const waiting = d.power_save !== null;
       if (!control.disabled) control.checked = Boolean(waiting ? d.power_save : e.value);
       note.hidden = !waiting;
-      if (waiting) put(note, `${d.power_save ? "Włączy" : "Wyłączy"} się przy najbliższym połączeniu ze sterownikiem${d.wakes ? `, około ${clock(d.wakes)}` : ""}.`);
+      if (waiting) put(note, (english ? `Power saving will turn ${d.power_save ? "on" : "off"} on the next connection${d.wakes ? `, around ${clock(d.wakes)}` : ""}.` : `${d.power_save ? "Włączy" : "Wyłączy"} się przy najbliższym połączeniu ze sterownikiem${d.wakes ? `, około ${clock(d.wakes)}` : ""}.`));
     },
   };
 }
@@ -352,7 +353,7 @@ function powerCard(device, entity) {
 /** A button or a switch that the owner made out of a pin. */
 function controlCard(device, entity) {
   const pulse = entity.kind === KIND.button;
-  const press = h("button.press", { type: "button", disabled: true }, "Łączenie…");
+  const press = h("button.press", { type: "button", disabled: true }, translate("Łączenie…"));
   const name = h("h2");
   const state = h("p.small.muted", { role: "status" });
   const manage = device.limited ? null : managePart(device, entity);
@@ -361,54 +362,54 @@ function controlCard(device, entity) {
   press.addEventListener("click", () => act(press, async () => {
     await post(`/api/devices/${device.id}/set`, { entity: entity.id, value: pulse ? PRESS : on ? 0 : 1 });
     done = Date.now();
-    put(state, "Gotowe, sterownik potwierdził.");
+    put(state, translate("Gotowe, sterownik potwierdził."));
   }));
   return {
     root: h("section.card.control", {}, name, press, state, ...(manage ? [manage.root] : [])),
     update(e, _, online) {
       on = e.value === 1;
       put(name, e.name);
-      put(press, pulse ? "Naciśnij" : e.value === null ? "Łączenie…" : on ? "Wyłącz" : "Włącz");
+      put(press, pulse ? translate("Naciśnij") : e.value === null ? translate("Łączenie…") : on ? translate("Wyłącz") : translate("Włącz"));
       press.classList.toggle("on", on);
       if (!pulse) press.ariaPressed = String(on);
       // A switch needs to know its state, or a tap would do the opposite of what it says.
       enable(press, online && (pulse || e.value !== null));
-      if (Date.now() - done > 4000) put(state, !online ? "Brak połączenia" : on ? "Włączone" : pulse ? "" : "Wyłączone");
+      if (Date.now() - done > 4000) put(state, !online ? translate("Brak połączenia") : on ? translate("Włączone") : pulse ? "" : translate("Wyłączone"));
     },
   };
 }
 
-const PULSES = [[500, "Impuls pół sekundy, jak dzwonek: brama, domofon"], [1000, "Impuls 1 sekunda"], [3000, "Impuls 3 sekundy"], [10000, "Impuls 10 sekund"], [0, "Przełącznik: włącz i wyłącz"]];
+const PULSES = [[500, translate("Impuls pół sekundy, jak dzwonek: brama, domofon")], [1000, translate("Impuls 1 sekunda")], [3000, translate("Impuls 3 sekundy")], [10000, translate("Impuls 10 sekund")], [0, translate("Przełącznik: włącz i wyłącz")]];
 
 /** Makes a control, or changes `old`. Calls `done` with its number. */
 function controlForm(device, old, done) {
-  const name = field("Nazwa", "name", { required: true, maxLength: 24, placeholder: "Brama", value: old?.name ?? "" });
+  const name = field(translate("Nazwa"), "name", { required: true, maxLength: 24, placeholder: translate("Brama"), value: old?.name ?? "" });
   const free = device.entities.filter((e) => e.kind === KIND.gpio && !(e.flags & (FLAG.start | FLAG.used)));
-  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, "Wybierz pin"), ...free.map((e) => h("option", { value: e.id }, ENTITY[e.name] ?? e.name)));
-  const choices = old && !PULSES.some(([ms]) => ms === old.pulse) ? [[old.pulse, `Impuls ${number(old.pulse / 1000, 1)} s`], ...PULSES] : PULSES;
+  const pin = h("select", { name: "pin", required: true }, h("option", { value: "" }, translate("Wybierz pin")), ...free.map((e) => h("option", { value: e.id }, ENTITY[e.name] ?? e.name)));
+  const choices = old && !PULSES.some(([ms]) => ms === old.pulse) ? [[old.pulse, (english ? `${number(old.pulse / 1000, 1)} s pulse` : `Impuls ${number(old.pulse / 1000, 1)} s`)], ...PULSES] : PULSES;
   const pulse = h("select", { name: "pulse" }, ...choices.map(([ms, text]) => h("option", { value: ms, selected: ms === (old?.pulse ?? 500) }, text)));
   const inverted = h("select", { name: "inverted" },
-    h("option", { value: 1, selected: old?.inverted ?? true }, "Stan niski (większość gotowych modułów)"),
-    h("option", { value: 0, selected: !(old?.inverted ?? true) }, "Stan wysoki"));
-  const save = h("button.primary", {}, old ? "Zapisz zmiany" : "Dodaj przycisk");
+    h("option", { value: 1, selected: old?.inverted ?? true }, translate("Stan niski (większość gotowych modułów)")),
+    h("option", { value: 0, selected: !(old?.inverted ?? true) }, translate("Stan wysoki")));
+  const save = h("button.primary", {}, old ? translate("Zapisz zmiany") : translate("Dodaj przycisk"));
   // The light on the board has no relay that could be the other way round, and the device knows it.
   const isLed = () => device.entities.find((e) => e.id === (old?.pin ?? Number(pin.value)))?.name === "led";
   const relay = h("div.lines", { hidden: isLed() },
-    h("label", {}, "Przekaźnik załącza", inverted),
-    h("p.small.muted", {}, "Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę."));
+    h("label", {}, translate("Przekaźnik załącza"), inverted),
+    h("p.small.muted", {}, translate("Po zapisaniu przekaźnik ma zostać wyłączony. Jeśli od razu się załączy, wybierz drugi stan. Sprawdź to, zanim podłączysz bramę.")));
   pin.addEventListener("change", () => (relay.hidden = isLed()));
   const form = h("form.lines", {}, name,
-    ...(old ? [] : [h("label", {}, `Pin, do którego podłączony jest przekaźnik${free.some((e) => e.name === "led") ? ", albo dioda" : ""}`, pin)]),
-    h("label", {}, "Działanie", pulse),
+    ...(old ? [] : [h("label", {}, (english ? `Relay pin${free.some((e) => e.name === "led") ? " or LED" : ""}` : `Pin, do którego podłączony jest przekaźnik${free.some((e) => e.name === "led") ? ", albo dioda" : ""}`), pin)]),
+    h("label", {}, translate("Działanie"), pulse),
     relay,
     h("div.row", {}, save));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     act(save, async () => {
       const value = { id: old?.id ?? 0, pin: old?.pin ?? Number(pin.value), name: form.elements.name.value.trim(), pulse: Number(pulse.value), inverted: inverted.value === "1" };
-      if (!value.name) throw new Error("Podaj nazwę.");
+      if (!value.name) throw new Error(translate("Podaj nazwę."));
       // The device counts bytes, and Polish letters take two.
-      if (new TextEncoder().encode(value.name).length > 24) throw new Error("Ta nazwa jest za długa.");
+      if (new TextEncoder().encode(value.name).length > 24) throw new Error(translate("Ta nazwa jest za długa."));
       await post(`/api/devices/${device.id}/control`, value);
       done();
     });
@@ -419,17 +420,17 @@ function controlForm(device, old, done) {
 /** The place for a new control. Without any, it says what they are for. */
 function addPart(device, count) {
   const box = h("div");
-  const add = h(count ? "button" : "button.primary", { type: "button" }, "Dodaj przycisk");
+  const add = h(count ? "button" : "button.primary", { type: "button" }, translate("Dodaj przycisk"));
   add.addEventListener("click", () => {
     add.hidden = true;
-    const form = controlForm(device, null, () => toast("Dodano. Naciśnij go na próbę, a potem udostępnij domownikom."));
+    const form = controlForm(device, null, () => toast(translate("Dodano. Naciśnij go na próbę, a potem udostępnij domownikom.")));
     box.append(form);
     form.elements.name.focus();
   });
-  if (count >= 6) return h("p.muted.small", {}, "To już największa liczba przycisków: 6.");
+  if (count >= 6) return h("p.muted.small", {}, translate("To już największa liczba przycisków: 6."));
   if (count) return h("div.add", {}, add, box);
-  return h("section.card.add", {}, h("h2", {}, "Przyciski"),
-    h("p", {}, "Podłącz przekaźnik i zrób z niego przycisk, na przykład „Brama”. Przycisk ma też własną stronę, którą możesz wysłać rodzinie. Kto ma ten link, nie widzi reszty panelu."), add, box);
+  return h("section.card.add", {}, h("h2", {}, translate("Przyciski")),
+    h("p", {}, translate("Podłącz przekaźnik i zrób z niego przycisk, na przykład „Brama”. Przycisk ma też własną stronę, którą możesz wysłać rodzinie. Kto ma ten link, nie widzi reszty panelu.")), add, box);
 }
 
 /** The links to a control, and its settings. */
@@ -437,50 +438,50 @@ function managePart(device, entity) {
   const path = `/api/devices/${device.id}`;
   const id = `control-${entity.id}`;
   const body = h("div.body");
-  const root = h("details.manage", { open: view.open.has(id) }, h("summary", {}, "Udostępnij lub zmień"), body);
+  const root = h("details.manage", { open: view.open.has(id) }, h("summary", {}, translate("Udostępnij lub zmień")), body);
   async function load() {
-    body.replaceChildren(h("p.muted", {}, "Wczytuję…"));
+    body.replaceChildren(h("p.muted", {}, translate("Wczytuję…")));
     let all;
     try {
       all = await post(`${path}/controls`);
     } catch (e) {
-      const retry = h("button", { type: "button" }, "Spróbuj ponownie");
+      const retry = h("button", { type: "button" }, translate("Spróbuj ponownie"));
       retry.addEventListener("click", load);
       return body.replaceChildren(h("p", {}, e.message), retry);
     }
     const own = all.controls.find((c) => c.id === entity.id);
     if (!own) return;
     const links = all.links.filter((l) => l.control === entity.id);
-    const who = field("Dla kogo", "who", { required: true, maxLength: 24, placeholder: "Mama" });
-    const make = h("button.primary", {}, "Utwórz link");
+    const who = field(translate("Dla kogo"), "who", { required: true, maxLength: 24, placeholder: translate("Mama") });
+    const make = h("button.primary", {}, translate("Utwórz link"));
     const form = h("form.lines", {}, who, h("div.row", {}, make));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       act(make, async () => {
         const name = form.elements.who.value.trim();
-        if (!name) throw new Error("Podaj, dla kogo jest ten link.");
-        if (new TextEncoder().encode(name).length > 24) throw new Error("Ta nazwa jest za długa.");
+        if (!name) throw new Error(translate("Podaj, dla kogo jest ten link."));
+        if (new TextEncoder().encode(name).length > 24) throw new Error(translate("Ta nazwa jest za długa."));
         const { key } = await post(`${path}/share`, { control: entity.id, name });
         showLink(device.id, own, name, key);
         load();
       });
     });
-    const remove = h("button.danger", { type: "button" }, "Usuń przycisk");
+    const remove = h("button.danger", { type: "button" }, translate("Usuń przycisk"));
     remove.addEventListener("click", async () => {
-      if (await confirm(`Usunąć „${own.name}”?`, "Pin zostanie wyłączony. Przycisk zniknie z Apple Home, a wszystkie linki do niego przestaną działać.", "Usuń przycisk"))
+      if (await confirm((english ? `Delete “${own.name}”?` : `Usunąć „${own.name}”?`), translate("Pin zostanie wyłączony. Przycisk zniknie z Apple Home, a wszystkie linki do niego przestaną działać."), translate("Usuń przycisk")))
         act(remove, () => post(`${path}/control-remove`, { id: entity.id }));
     });
     const domain = latest.devices.find((d) => d.id === device.id)?.net?.tunnel?.domain;
     body.replaceChildren(
-      h("h3", {}, "Linki dla innych"),
-      ...(fromInternet() ? [] : [h("p.note", {}, "Link utworzony tutaj działa tylko w domowej sieci Wi-Fi. ",
-        ...(domain ? ["Żeby działał wszędzie, utwórz go w panelu pod adresem ", h("a", { href: `https://${domain}/`, target: "_blank", rel: "noreferrer" }, domain), "."]
-          : ["Żeby działał wszędzie, włącz najpierw dostęp z internetu w Ustawieniach."]))]),
-      h("p.muted.small", {}, "Link otwiera stronę tylko z tym przyciskiem, bez PIN-u. Każdej osobie daj osobny, wtedy cofniesz go bez kłopotu dla reszty. Zmiana PIN-u nie cofa linków."),
+      h("h3", {}, translate("Linki dla innych")),
+      ...(fromInternet() ? [] : [h("p.note", {}, translate("Link utworzony tutaj działa tylko w domowej sieci Wi-Fi. "),
+        ...(domain ? [translate("Żeby działał wszędzie, utwórz go w panelu pod adresem "), h("a", { href: `https://${domain}/`, target: "_blank", rel: "noreferrer" }, domain), "."]
+          : [translate("Żeby działał wszędzie, włącz najpierw dostęp z internetu w Ustawieniach.")]))]),
+      h("p.muted.small", {}, translate("Link otwiera stronę tylko z tym przyciskiem, bez PIN-u. Każdej osobie daj osobny, wtedy cofniesz go bez kłopotu dla reszty. Zmiana PIN-u nie cofa linków.")),
       h("ul.shares", {}, ...links.map((l) => {
-        const end = h("button.danger", { type: "button", ariaLabel: `Cofnij link: ${l.name}` }, "Cofnij");
+        const end = h("button.danger", { type: "button", ariaLabel: (english ? `Revoke link for ${l.name}` : `Cofnij link: ${l.name}`) }, translate("Cofnij"));
         end.addEventListener("click", async () => {
-          if (!(await confirm(`Cofnąć link „${l.name}”?`, "Przestanie działać od razu. Nowy możesz utworzyć w każdej chwili.", "Cofnij link"))) return;
+          if (!(await confirm((english ? `Revoke the link for “${l.name}”?` : `Cofnąć link „${l.name}”?`), translate("Przestanie działać od razu. Nowy możesz utworzyć w każdej chwili."), translate("Cofnij link")))) return;
           act(end, async () => {
             await post(`${path}/unshare`, { id: l.id });
             load();
@@ -490,9 +491,9 @@ function managePart(device, entity) {
       })),
       form,
       applePart(device, own, all.controls),
-      h("h3", {}, "Ustawienia przycisku"),
+      h("h3", {}, translate("Ustawienia przycisku")),
       controlForm(device, own, () => {
-        toast("Zapisano.");
+        toast(translate("Zapisano."));
         load();
       }),
       h("div.row", {}, remove));
@@ -537,20 +538,20 @@ function applePart(device, own, controls) {
     known = a;
     root.hidden = false;
     const parts = [h("h3", {}, "Apple Home")];
-    const again = "W aplikacji Dom usuń najpierw stare akcesorium, jeśli jeszcze tam jest.";
+    const again = translate("W aplikacji Dom usuń najpierw stare akcesorium, jeśli jeszcze tam jest.");
     if (a.control !== own.id) {
-      const other = a.control && (controls.find((c) => c.id === a.control)?.name ?? "inny przycisk");
-      parts.push(h("p.muted.small", {}, "Przycisk pojawi się w aplikacji Dom na iPhonie i zadziała przez Siri. Kto jest w Twoim domu w Apple Home, użyje go bez PIN-u."),
-        ...(other ? [h("p.note", {}, `W Apple Home jest teraz „${other}”. Sterownik może tam pokazać jeden przycisk naraz.`)] : []),
-        h("div.row", {}, button("button", other ? "Pokaż ten zamiast tamtego" : "Dodaj do Apple Home",
-          other && [`Zamienić „${other}” na „${own.name}”?`, `„${other}” przestanie działać w Apple Home. ${again}`], own.id)));
+      const other = a.control && (controls.find((c) => c.id === a.control)?.name ?? translate("inny przycisk"));
+      parts.push(h("p.muted.small", {}, translate("Przycisk pojawi się w aplikacji Dom na iPhonie i zadziała przez Siri. Kto jest w Twoim domu w Apple Home, użyje go bez PIN-u.")),
+        ...(other ? [h("p.note", {}, (english ? `Apple Home currently shows “${other}”. Only one button can be shared at a time.` : `W Apple Home jest teraz „${other}”. Sterownik może tam pokazać jeden przycisk naraz.`))] : []),
+        h("div.row", {}, button("button", other ? translate("Pokaż ten zamiast tamtego") : translate("Dodaj do Apple Home"),
+          other && [(english ? `Replace “${other}” with “${own.name}”?` : `Zamienić „${other}” na „${own.name}”?`), (english ? `“${other}” will stop working in Apple Home. ${again}` : `„${other}” przestanie działać w Apple Home. ${again}`)], own.id)));
     } else if (a.code) {
       const code = h("div.code");
-      parts.push(h("p", {}, "Na iPhonie w tej samej sieci Wi-Fi otwórz ", h("b", {}, "Dom → + → Dodaj akcesorium"), " i zeskanuj kod. Możesz też wybrać ", h("b", {}, "Więcej opcji"), ", a potem ", h("b", {}, own.name), " i wpisać:"),
+      parts.push(h("p", {}, translate("Na iPhonie w tej samej sieci Wi-Fi otwórz "), h("b", {}, translate("Dom → + → Dodaj akcesorium")), translate(" i zeskanuj kod. Możesz też wybrać "), h("b", {}, translate("Więcej opcji")), translate(", a potem "), h("b", {}, own.name), translate(" i wpisać:")),
         // The way the iPhone writes it.
         h("p", {}, h("b", {}, a.code.replace(/-/g, "").replace(/^.{4}/, "$&-"))), code,
-        h("p.muted.small", {}, `iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz „Dodaj mimo to”. ${again}`),
-        h("div.row", {}, button("button", "Anuluj dodawanie", null, 0)));
+        h("p.muted.small", {}, (english ? `iPhone will warn you that the accessory is uncertified. Choose “Add Anyway”. ${again}` : `iPhone ostrzeże, że akcesorium nie ma certyfikatu. Wybierz „Dodaj mimo to”. ${again}`)),
+        h("div.row", {}, button("button", translate("Anuluj dodawanie"), null, 0)));
       try {
         const { qr } = await import("./qr.js");
         code.append(picture(qr(a.link)));
@@ -561,8 +562,8 @@ function applePart(device, own, controls) {
       // Until the phone is in.
       watch(a);
     } else {
-      parts.push(h("p", {}, "Ten przycisk jest w Apple Home. Domowników dodajesz i usuwasz w aplikacji Dom."),
-        h("div.row", {}, button("button.danger", "Usuń z Apple Home", [`Usunąć „${own.name}” z Apple Home?`, "Przestanie tam działać od razu, u wszystkich. W aplikacji Dom usuń też akcesorium."], 0)));
+      parts.push(h("p", {}, translate("Ten przycisk jest w Apple Home. Domowników dodajesz i usuwasz w aplikacji Dom.")),
+        h("div.row", {}, button("button.danger", translate("Usuń z Apple Home"), [(english ? `Remove “${own.name}” from Apple Home?` : `Usunąć „${own.name}” z Apple Home?`), translate("Przestanie tam działać od razu, u wszystkich. W aplikacji Dom usuń też akcesorium.")], 0)));
     }
     root.replaceChildren(...parts);
   }
@@ -583,7 +584,7 @@ async function showLink(id, control, who, key) {
   const secret = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
   const url = `${fromInternet() ? location.origin : `http://watra-${id}.local`}/przycisk#${secret}`;
   const text = h("input", { readOnly: true, value: url, ariaLabel: "Link" });
-  const copy = h("button", { type: "button" }, "Kopiuj link");
+  const copy = h("button", { type: "button" }, translate("Kopiuj link"));
   copy.addEventListener("click", () => act(copy, async () => {
     try {
       // Only a page with HTTPS has it.
@@ -592,20 +593,20 @@ async function showLink(id, control, who, key) {
       text.select();
       // Safari on a phone selects nothing without it.
       text.setSelectionRange(0, url.length);
-      if (!document.execCommand("copy")) throw new Error("Zaznacz link i skopiuj go ręcznie.");
+      if (!document.execCommand("copy")) throw new Error(translate("Zaznacz link i skopiuj go ręcznie."));
     }
-    copy.textContent = "Skopiowano";
+    copy.textContent = translate("Skopiowano");
   }));
-  const send = h("button.primary", { type: "button", hidden: !navigator.share }, "Wyślij…");
+  const send = h("button.primary", { type: "button", hidden: !navigator.share }, translate("Wyślij…"));
   send.addEventListener("click", () => navigator.share({ title: control.name, url }).catch(() => {}));
-  const close = h("button", { type: "button" }, "Gotowe");
-  const dialog = h("dialog.share", { ariaLabel: `Link: ${who}` },
-    h("h2", {}, `„${control.name}” dla: ${who}`),
-    h("p", {}, "Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz."),
-    ...(fromInternet() ? [] : [h("p.note", {}, "Ten link działa tylko w domowej sieci Wi-Fi.")]),
-    ...(d.net && !d.net.web ? [h("p.note", {}, "Strona zacznie działać, gdy ustawisz PIN w Ustawieniach.")] : []),
+  const close = h("button", { type: "button" }, translate("Gotowe"));
+  const dialog = h("dialog.share", { ariaLabel: (english ? `Link for ${who}` : `Link: ${who}`) },
+    h("h2", {}, english ? `“${control.name}” for ${who}` : `„${control.name}” dla: ${who}`),
+    h("p", {}, translate("Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz.")),
+    ...(fromInternet() ? [] : [h("p.note", {}, translate("Ten link działa tylko w domowej sieci Wi-Fi."))]),
+    ...(d.net && !d.net.web ? [h("p.note", {}, translate("Strona zacznie działać, gdy ustawisz PIN w Ustawieniach."))] : []),
     h("div.code"), text, h("div.row", {}, send, copy, close),
-    h("p.muted.small", {}, "Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili."));
+    h("p.muted.small", {}, translate("Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili.")));
   close.addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
@@ -621,15 +622,15 @@ async function showLink(id, control, who, key) {
 function pinRow(device, entity) {
   const path = `/api/devices/${device.id}/set`;
   const options = [
-    [PIN.off, "Wyłączony"],
-    [PIN.input, "Wejście"],
-    [PIN.pullUp, "Wejście, pull-up"],
-    [PIN.pullDown, "Wejście, pull-down"],
-    [PIN.output, "Wyjście"],
+    [PIN.off, translate("Wyłączony")],
+    [PIN.input, translate("Wejście")],
+    [PIN.pullUp, translate("Wejście, pull-up")],
+    [PIN.pullDown, translate("Wejście, pull-down")],
+    [PIN.output, translate("Wyjście")],
   ];
-  if (entity.flags & FLAG.analog) options.push([PIN.analog, "Pomiar napięcia"]);
-  const mode = h("select", { ariaLabel: `Tryb ${entity.name}` }, ...options.map(([value, text]) => h("option", { value }, text)));
-  const level = h("input", { type: "checkbox", role: "switch", ariaLabel: `Stan ${entity.name}` });
+  if (entity.flags & FLAG.analog) options.push([PIN.analog, translate("Pomiar napięcia")]);
+  const mode = h("select", { ariaLabel: (english ? `${entity.name} mode` : `Tryb ${entity.name}`) }, ...options.map(([value, text]) => h("option", { value }, text)));
+  const level = h("input", { type: "checkbox", role: "switch", ariaLabel: (english ? `${entity.name} state` : `Stan ${entity.name}`) });
   const output = h("span.switch", {}, level);
   const text = h("span");
   const set = (m, l) => post(path, { entity: entity.id, value: m | (l << 8) });
@@ -637,7 +638,7 @@ function pinRow(device, entity) {
   level.addEventListener("change", () => act(level, () => set(PIN.output, level.checked ? 1 : 0)));
   return {
     root: entity.flags & FLAG.used
-      ? h("div.pin.used", {}, h("b", {}, entity.name), h("span.muted.small", {}, "Steruje nim Twój przycisk"))
+      ? h("div.pin.used", {}, h("b", {}, entity.name), h("span.muted.small", {}, translate("Steruje nim Twój przycisk")))
       : h("div.pin", {}, h("b", {}, entity.name), mode, h("span.value", {}, output, text)),
     update(e, _, online) {
       const m = (e.value ?? 0) & 0xff;
@@ -646,14 +647,14 @@ function pinRow(device, entity) {
       for (const c of [mode, level]) enable(c, online);
       output.hidden = m !== PIN.output;
       if (m === PIN.output) sync(level, "checked", l === 1);
-      put(text, m === PIN.analog ? `${number(l / 1000, 2)} V` : m === PIN.off || m === PIN.output ? "" : l ? "wysoki" : "niski");
+      put(text, m === PIN.analog ? `${number(l / 1000, 2)} V` : m === PIN.off || m === PIN.output ? "" : l ? translate("wysoki") : translate("niski"));
     },
   };
 }
 
 function linksRow() {
   const parts = {};
-  const root = h("div.links", { ariaLabel: "Połączenia" });
+  const root = h("div.links", { ariaLabel: translate("Połączenia") });
   for (const name of Object.keys(LINK)) {
     const p = { box: h("div.link"), delay: h("span"), state: h("span.small.muted") };
     p.box.append(h("b", {}, LINK[name], p.delay), h("div.wire"), p.state);
@@ -667,9 +668,9 @@ function linksRow() {
         const p = parts[l.name];
         p.box.className = `link${l.up ? " up" : ""}${l.active ? " active" : ""}`;
         put(p.delay, l.up && l.rtt !== null ? `${l.rtt} ms` : "");
-        let state = l.active ? "W użyciu" : l.up ? "W rezerwie, gotowe" : "Brak połączenia";
-        if (d.wakes) state = "Uśpione";
-        else if (!l.up && l.name === "wifi" && d.net?.state === 0) state = "Sieć nieustawiona";
+        let state = l.active ? translate("W użyciu") : l.up ? translate("W rezerwie, gotowe") : translate("Brak połączenia");
+        if (d.wakes) state = translate("Uśpione");
+        else if (!l.up && l.name === "wifi" && d.net?.state === 0) state = translate("Sieć nieustawiona");
         else if (!l.up && l.name === "ble" && hub.bluetooth !== "on") state = BLUETOOTH[hub.bluetooth] ?? state;
         put(p.state, state);
       }
@@ -680,14 +681,14 @@ function linksRow() {
 function wifiCard(device) {
   const path = `/api/devices/${device.id}`;
   const status = h("p");
-  const scan = h("button", { type: "button" }, "Szukaj sieci");
-  const forget = h("button.danger", { type: "button" }, "Usuń sieć");
+  const scan = h("button", { type: "button" }, translate("Szukaj sieci"));
+  const forget = h("button.danger", { type: "button" }, translate("Usuń sieć"));
   const ssid = h("input", { name: "ssid", required: true, maxLength: 32, autocomplete: "off", spellcheck: false });
   const password = h("input", { name: "password", type: "password", maxLength: 63, autocomplete: "off" });
-  const save = h("button.primary", {}, "Połącz");
+  const save = h("button.primary", {}, translate("Połącz"));
   const form = h("form.wifi-form", {},
-    h("label", {}, "Nazwa sieci (2,4 GHz)"), ssid,
-    h("label", {}, "Hasło"), password,
+    h("label", {}, translate("Nazwa sieci (2,4 GHz)")), ssid,
+    h("label", {}, translate("Hasło")), password,
     h("div.row", {}, save));
   form.children[0].htmlFor = ssid.id = `ssid-${device.id}`;
   form.children[2].htmlFor = password.id = `password-${device.id}`;
@@ -697,10 +698,10 @@ function wifiCard(device) {
   });
   scan.addEventListener("click", () => act(scan, async () => {
     await post(`${path}/wifi-scan`);
-    scan.textContent = "Szukam…";
+    scan.textContent = translate("Szukam…");
   }));
   forget.addEventListener("click", async () => {
-    if (await confirm("Usunąć sieć ze sterownika?", "Sterownik straci połączenie Wi-Fi i zapomni hasło. Pozostanie USB i Bluetooth.", "Usuń sieć"))
+    if (await confirm(translate("Usunąć sieć ze sterownika?"), translate("Sterownik straci połączenie Wi-Fi i zapomni hasło. Pozostanie USB i Bluetooth."), translate("Usuń sieć")))
       act(forget, () => post(`${path}/wifi-clear`));
   });
   form.addEventListener("submit", (e) => {
@@ -709,7 +710,7 @@ function wifiCard(device) {
       checkWifi(password.value);
       await post(`${path}/wifi`, { ssid: ssid.value, password: password.value });
       form.reset();
-      toast("Sterownik sprawdza połączenie. Zapisze sieć, gdy się uda.");
+      toast(translate("Sterownik sprawdza połączenie. Zapisze sieć, gdy się uda."));
     });
   });
   const failed = h("p", { role: "status" });
@@ -719,18 +720,18 @@ function wifiCard(device) {
     update(d) {
       const n = d.net;
       part.status(...ways(d).wifi);
-      put(status, !n ? "Sprawdzam…" : n.state === 0 ? "Sieć nie jest ustawiona."
-        : n.trying ? `Sprawdzam połączenie z „${n.ssid}”…`
-        : n.state === 2 ? `Połączono z „${n.ssid}”, adres ${n.ip}.`
-        : n.state === 3 ? `Nie można połączyć z „${n.ssid}”: ${WIFI_FAILURE[n.detail] ?? n.detail}. Próbuję dalej.`
-        : `Łączenie z „${n.ssid}”…`);
+      put(status, !n ? translate("Sprawdzam…") : n.state === 0 ? translate("Sieć nie jest ustawiona.")
+        : n.trying ? (english ? `Testing connection to “${n.ssid}”…` : `Sprawdzam połączenie z „${n.ssid}”…`)
+        : n.state === 2 ? (english ? `Connected to “${n.ssid}” at ${n.ip}.` : `Połączono z „${n.ssid}”, adres ${n.ip}.`)
+        : n.state === 3 ? (english ? `Could not connect to “${n.ssid}” (${WIFI_FAILURE[n.detail] ?? n.detail}). Retrying.` : `Nie można połączyć z „${n.ssid}”: ${WIFI_FAILURE[n.detail] ?? n.detail}. Próbuję dalej.`)
+        : (english ? `Connecting to “${n.ssid}”…` : `Łączenie z „${n.ssid}”…`));
       failed.hidden = !n?.failed?.ssid;
-      if (!failed.hidden) put(failed, `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zmienione.`);
+      if (!failed.hidden) put(failed, (english ? `Could not connect to “${n.failed.ssid}” (${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}). Nothing changed.` : `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zmienione.`));
       // Without the hub nobody could reach a device without a network.
       forget.hidden = !connection.hub || !n || n.state === 0;
       for (const b of [scan, save, forget]) enable(b, d.online);
       list.update(d.scan);
-      if (d.scan) scan.textContent = "Szukaj ponownie";
+      if (d.scan) scan.textContent = translate("Szukaj ponownie");
     },
   };
 }
@@ -748,10 +749,10 @@ function networkList(pick) {
       root.hidden = !found;
       if (!found) return;
       root.replaceChildren(...(found.length ? found.map((ap) => {
-        const b = h("button", { type: "button" }, h("span", {}, ap.ssid), h("span.muted.small", {}, `${ap.secured ? "" : "otwarta, "}${ap.rssi} dBm`));
+        const b = h("button", { type: "button" }, h("span", {}, ap.ssid), h("span.muted.small", {}, (english ? `${ap.secured ? "" : "open, "}${ap.rssi} dBm` : `${ap.secured ? "" : "otwarta, "}${ap.rssi} dBm`)));
         b.addEventListener("click", () => pick(ap.ssid));
         return b;
-      }) : [h("p.muted", {}, "Nie znaleziono żadnej sieci.")]));
+      }) : [h("p.muted", {}, translate("Nie znaleziono żadnej sieci."))]));
     },
   };
 }
@@ -807,13 +808,13 @@ function setting(id, name, ...children) {
 /** How the ways to the device are doing: the kind of the dot, and a few words. */
 function ways(d) {
   const n = d.net;
-  const all = { wifi: ["busy", "sprawdzam"], internet: ["busy", "sprawdzam"], bluetooth: ["busy", "sprawdzam"] };
+  const all = { wifi: ["busy", translate("sprawdzam")], internet: ["busy", translate("sprawdzam")], bluetooth: ["busy", translate("sprawdzam")] };
   if (!n) return all;
   const { domain, state, detail } = n.tunnel ?? {};
-  all.wifi = n.trying ? ["busy", "sprawdzam"] : [["off", "brak"], ["busy", "łączy się"], ["good", "połączono"], ["bad", "brak sieci"]][n.state] ?? ["busy", "łączy się"];
-  all.internet = !domain ? ["off", "wyłączony"] : state === 2 ? ["good", "działa"] : detail ? ["bad", "nie działa"] : ["busy", "łączy się"];
-  all.bluetooth = n.bluetooth ? ["good", "włączony"] : ["off", "wyłączony"];
-  if (!d.online) for (const k of Object.keys(all)) all[k] = ["off", "nie wiadomo"];
+  all.wifi = n.trying ? ["busy", translate("sprawdzam")] : [["off", translate("brak")], ["busy", translate("łączy się")], ["good", translate("połączono")], ["bad", translate("brak sieci")]][n.state] ?? ["busy", translate("łączy się")];
+  all.internet = !domain ? ["off", translate("wyłączony")] : state === 2 ? ["good", translate("działa")] : detail ? ["bad", translate("nie działa")] : ["busy", translate("łączy się")];
+  all.bluetooth = n.bluetooth ? ["good", translate("włączony")] : ["off", translate("wyłączony")];
+  if (!d.online) for (const k of Object.keys(all)) all[k] = ["off", translate("nie wiadomo")];
   return all;
 }
 
@@ -844,11 +845,11 @@ function panelCard(device) {
   const note = h("p");
   const link = h("div.panel-link", { hidden: true });
   const pin = passwordPart({
-    path: `/api/devices/${device.id}/pin`, name: "pin", label: connection.hub ? "PIN" : "Nowy PIN", set: "Ustaw PIN i włącz panel", change: "Zmień PIN",
-    saved: "PIN zapisany. Inne telefony muszą zalogować się od nowa.", off: connection.hub ? "Wyłącz panel" : null,
+    path: `/api/devices/${device.id}/pin`, name: "pin", label: connection.hub ? "PIN" : translate("Nowy PIN"), set: translate("Ustaw PIN i włącz panel"), change: translate("Zmień PIN"),
+    saved: translate("PIN zapisany. Inne telefony muszą zalogować się od nowa."), off: connection.hub ? translate("Wyłącz panel") : null,
   });
-  const part = setting("panel", connection.hub ? "Panel na telefonie" : "PIN do panelu", note, link, pin.root,
-    h("p.muted.small", {}, "Zmiana PIN-u wylogowuje inne telefony. Linki do przycisków działają dalej, cofasz je osobno przy każdym przycisku."));
+  const part = setting("panel", connection.hub ? translate("Panel na telefonie") : translate("PIN do panelu"), note, link, pin.root,
+    h("p.muted.small", {}, translate("Zmiana PIN-u wylogowuje inne telefony. Linki do przycisków działają dalej, cofasz je osobno przy każdym przycisku.")));
   let shown;
   return {
     root: part.root,
@@ -856,9 +857,9 @@ function panelCard(device) {
       // Older firmware says nothing about a panel.
       this.root.hidden = Boolean(d.net) && d.net.web == null;
       const on = Boolean(d.net?.web);
-      if (d.net) part.status(on ? "good" : "off", on ? "ustawiony" : "wyłączony");
-      put(note, on ? "Sterownik pokazuje swój panel sam, bez huba. Telefon podaje PIN tylko raz."
-        : "Sterownik może sam pokazywać swój panel, bez huba. Otworzy go ten, kto zna PIN.");
+      if (d.net) part.status(on ? "good" : "off", on ? translate("ustawiony") : translate("wyłączony"));
+      put(note, on ? translate("Sterownik pokazuje swój panel sam, bez huba. Telefon podaje PIN tylko raz.")
+        : translate("Sterownik może sam pokazywać swój panel, bez huba. Otworzy go ten, kto zna PIN."));
       pin.update(on, d.online);
       const domain = d.net?.tunnel?.domain;
       const address = domain ? `https://${domain}/` : d.net?.state === 2 ? `http://${d.net.ip}/` : null;
@@ -874,18 +875,18 @@ function panelCard(device) {
 function bluetoothCard(device) {
   const note = h("p");
   const password = passwordPart({
-    path: `/api/devices/${device.id}/bluetooth`, name: "password", label: "Hasło Bluetooth", set: "Włącz Bluetooth", change: "Zmień hasło",
-    saved: "Hasło Bluetooth zapisane.", off: "Wyłącz Bluetooth",
+    path: `/api/devices/${device.id}/bluetooth`, name: "password", label: translate("Hasło Bluetooth"), set: translate("Włącz Bluetooth"), change: translate("Zmień hasło"),
+    saved: translate("Hasło Bluetooth zapisane."), off: translate("Wyłącz Bluetooth"),
   });
-  const part = setting("bluetooth", "Bluetooth dla telefonu", note,
-    h("p.muted.small", {}, "Działa w Chrome na Androidzie i komputerze, ze strony otwartej przez HTTPS, czyli po włączeniu dostępu z internetu. Otwarta raz działa potem bez sieci. Safari na iPhonie nie obsługuje Bluetooth."), password.root);
+  const part = setting("bluetooth", translate("Bluetooth dla telefonu"), note,
+    h("p.muted.small", {}, translate("Działa w Chrome na Androidzie i komputerze, ze strony otwartej przez HTTPS, czyli po włączeniu dostępu z internetu. Otwarta raz działa potem bez sieci. Safari na iPhonie nie obsługuje Bluetooth.")), password.root);
   return {
     root: part.root,
     update(d) {
       this.root.hidden = Boolean(d.net) && d.net.bluetooth == null;
       const on = Boolean(d.net?.bluetooth);
       part.status(...ways(d).bluetooth);
-      put(note, on ? "Włączony. Telefon może sterować bez sieci Wi-Fi i bez internetu." : "Wyłączony. Możesz sterować z telefonu także wtedy, gdy nie działa sieć.");
+      put(note, on ? translate("Włączony. Telefon może sterować bez sieci Wi-Fi i bez internetu.") : translate("Wyłączony. Możesz sterować z telefonu także wtedy, gdy nie działa sieć."));
       password.update(on, d.online);
     },
   };
@@ -894,28 +895,28 @@ function bluetoothCard(device) {
 /** The same panel from the internet, through Cloudflare Tunnel. */
 function tunnelCard(device) {
   const path = `/api/devices/${device.id}/tunnel`;
-  const domain = field("Domena panelu", "domain", { required: true, maxLength: 100, placeholder: "brama.example.com", inputMode: "url" });
-  const token = field("Token albo całe polecenie z Cloudflare", "token", { type: "password", required: true });
-  const save = h("button.primary", {}, "Zapisz i połącz");
-  const cancel = h("button", { type: "button" }, "Anuluj");
+  const domain = field(translate("Domena panelu"), "domain", { required: true, maxLength: 100, placeholder: english ? "gate.example.com" : "brama.example.com", inputMode: "url" });
+  const token = field(translate("Token albo całe polecenie z Cloudflare"), "token", { type: "password", required: true });
+  const save = h("button.primary", {}, translate("Zapisz i połącz"));
+  const cancel = h("button", { type: "button" }, translate("Anuluj"));
   const form = h("form.lines", {}, domain, token,
-    h("p.muted.small", {}, "Token trafia tylko do sterownika, w zaszyfrowanej sesji."), h("div.row", {}, save, cancel));
+    h("p.muted.small", {}, translate("Token trafia tylko do sterownika, w zaszyfrowanej sesji.")), h("div.row", {}, save, cancel));
   const outside = (href, text) => h("a", { href, target: "_blank", rel: "noreferrer" }, text);
   const guide = h("div.body", {},
-    h("p", {}, "Po włączeniu otworzysz panel i przyciski z każdego miejsca, pod własną domeną. Potrzebujesz bezpłatnego konta Cloudflare z dodaną domeną."),
+    h("p", {}, translate("Po włączeniu otworzysz panel i przyciski z każdego miejsca, pod własną domeną. Potrzebujesz bezpłatnego konta Cloudflare z dodaną domeną.")),
     h("ol.steps", {},
-      h("li", {}, "Otwórz ", outside("https://dash.cloudflare.com/?to=/:account/tunnels", "Networking → Tunnels w Cloudflare"), " i wybierz ", h("b", {}, "Create a tunnel"), ". Nazwa jest dowolna."),
-      h("li", {}, "Cloudflare pokaże polecenie instalacji. Skopiuj je w całości i wklej poniżej jako token. Niczego nie instaluj."),
-      h("li", {}, "W tunelu, w zakładce ", h("b", {}, "Routes"), ", wybierz ", h("b", {}, "Add route → Published application"), ". Podaj poddomenę, na przykład „brama”, a jako Service URL wpisz ", h("code", {}, "http://localhost"), "."),
-      h("li", {}, "Wpisz poniżej tę samą domenę i zapisz. Zielona kropka znaczy, że sterownik połączył się z Cloudflare.")),
-    h("p.muted.small", {}, "Cloudflare nie widzi poleceń ani stanu, ale podaje stronę, więc musisz mu ufać. Wybierz dłuższy PIN."));
+      h("li", {}, translate("Otwórz "), outside("https://dash.cloudflare.com/?to=/:account/tunnels", translate("Networking → Tunnels w Cloudflare")), translate(" i wybierz "), h("b", {}, "Create a tunnel"), translate(". Nazwa jest dowolna.")),
+      h("li", {}, translate("Cloudflare pokaże polecenie instalacji. Skopiuj je w całości i wklej poniżej jako token. Niczego nie instaluj.")),
+      h("li", {}, translate("W tunelu, w zakładce "), h("b", {}, "Routes"), translate(", wybierz "), h("b", {}, "Add route → Published application"), translate(". Podaj poddomenę, na przykład „brama”, a jako Service URL wpisz "), h("code", {}, "http://localhost"), "."),
+      h("li", {}, translate("Wpisz poniżej tę samą domenę i zapisz. Zielona kropka znaczy, że sterownik połączył się z Cloudflare."))),
+    h("p.muted.small", {}, translate("Cloudflare nie widzi poleceń ani stanu, ale podaje stronę, więc musisz mu ufać. Wybierz dłuższy PIN.")));
   const status = h("p", { role: "status" });
-  const open = h("a.button", { target: "_blank", rel: "noreferrer" }, "Otwórz i sprawdź");
-  const change = h("button", { type: "button" }, "Zmień domenę lub token");
-  const off = h("button.danger", { type: "button" }, "Wyłącz");
+  const open = h("a.button", { target: "_blank", rel: "noreferrer" }, translate("Otwórz i sprawdź"));
+  const change = h("button", { type: "button" }, translate("Zmień domenę lub token"));
+  const off = h("button.danger", { type: "button" }, translate("Wyłącz"));
   const running = h("div.body", {}, status, h("div.row", {}, open, change, off));
-  const first = h("p.note", {}, "Najpierw ustaw PIN. Bez niego panel nie może być dostępny z internetu.");
-  const part = setting("internet", "Dostęp z internetu", first, running, guide, form);
+  const first = h("p.note", {}, translate("Najpierw ustaw PIN. Bez niego panel nie może być dostępny z internetu."));
+  const part = setting("internet", translate("Dostęp z internetu"), first, running, guide, form);
   let editing = false;
   let now = device;
   form.addEventListener("submit", (event) => {
@@ -924,7 +925,7 @@ function tunnelCard(device) {
       await post(path, { domain: form.elements.domain.value, token: form.elements.token.value });
       form.reset();
       editing = false;
-      toast("Zapisano. Sterownik łączy się z Cloudflare, to trwa kilkanaście sekund.");
+      toast(translate("Zapisano. Sterownik łączy się z Cloudflare, to trwa kilkanaście sekund."));
     });
   });
   change.addEventListener("click", () => {
@@ -938,7 +939,7 @@ function tunnelCard(device) {
     draw(now);
   });
   off.addEventListener("click", async () => {
-    if (await confirm("Wyłączyć dostęp z internetu?", "Panel i linki będą działać tylko w domowej sieci. Żeby włączyć go znowu, trzeba podać token.", "Wyłącz"))
+    if (await confirm(translate("Wyłączyć dostęp z internetu?"), translate("Panel i linki będą działać tylko w domowej sieci. Żeby włączyć go znowu, trzeba podać token."), translate("Wyłącz")))
       act(off, () => post(path, { domain: "", token: "" }));
   });
   function draw(d) {
@@ -957,30 +958,30 @@ function tunnelCard(device) {
     if (running.hidden) return;
     open.href = `https://${t.domain}/`;
     open.hidden = t.state !== 2;
-    put(status, t.state === 2 ? `Połączono z Cloudflare. Panel ma adres https://${t.domain}`
-      : t.detail ? `Nie można połączyć z Cloudflare: ${TUNNEL_FAILURE[t.detail] ?? t.detail}. Próbuję dalej.`
-      : "Łączenie z Cloudflare…");
+    put(status, t.state === 2 ? (english ? `Connected to Cloudflare. Open https://${t.domain}` : `Połączono z Cloudflare. Panel ma adres https://${t.domain}`)
+      : t.detail ? (english ? `Could not connect to Cloudflare (${TUNNEL_FAILURE[t.detail] ?? t.detail}). Retrying.` : `Nie można połączyć z Cloudflare: ${TUNNEL_FAILURE[t.detail] ?? t.detail}. Próbuję dalej.`)
+      : translate("Łączenie z Cloudflare…"));
   }
   return { root: part.root, update: draw };
 }
 
 /** Finds the board among others, and explains its light. */
 function lightPart(device) {
-  const show = h("button", { type: "button" }, "Zaświeć diodę");
+  const show = h("button", { type: "button" }, translate("Zaświeć diodę"));
   show.addEventListener("click", () => act(show, async () => {
     await post(`/api/devices/${device.id}/identify`);
-    toast("Dioda świeci mocno na biało przez 5 sekund.");
+    toast(translate("Dioda świeci mocno na biało przez 5 sekund."));
   }));
   const legend = [
-    ["good", "Zielona", "wszystko działa"],
-    ["good blink", "Miga na zielono", "uruchamia się albo łączy z siecią"],
-    ["warn", "Żółta", "działa w domu, ale nie z internetu"],
-    ["bad", "Czerwona", "nie może połączyć się z siecią Wi-Fi"],
-    ["blue blink", "Miga na niebiesko", "czeka na pierwszą konfigurację"],
-    ["bad blink", "Szybko miga na czerwono", "trzymasz BOOT, zaraz skasuje ustawienia"],
+    ["good", translate("Zielona"), translate("wszystko działa")],
+    ["good blink", translate("Miga na zielono"), translate("uruchamia się albo łączy z siecią")],
+    ["warn", translate("Żółta"), translate("działa w domu, ale nie z internetu")],
+    ["bad", translate("Czerwona"), translate("nie może połączyć się z siecią Wi-Fi")],
+    ["blue blink", translate("Miga na niebiesko"), translate("czeka na pierwszą konfigurację")],
+    ["bad blink", translate("Szybko miga na czerwono"), translate("trzymasz BOOT, zaraz skasuje ustawienia")],
   ];
   return {
-    root: setting("light", "Dioda na płytce", h("p", {}, "Na co dzień świeci słabo, żeby nie przeszkadzać w nocy. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę."), h("div.row", {}, show),
+    root: setting("light", translate("Dioda na płytce"), h("p", {}, translate("Na co dzień świeci słabo, żeby nie przeszkadzać w nocy. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę.")), h("div.row", {}, show),
       h("ul.legend", {}, ...legend.map(([kind, name, what]) => h("li", {}, h(`span.dot.${kind.replace(" ", ".")}`), h("span", {}, h("b", {}, name), `: ${what}`))))).root,
     update(d) {
       enable(show, d.online);
@@ -995,14 +996,14 @@ async function linkParts(address, d) {
     picture(qr(address)),
     h("div", {},
       h("a", { href: address, target: "_blank", rel: "noreferrer" }, address),
-      h("p", {}, address.startsWith("https") ? "Zeskanuj kod telefonem. Adres działa z każdego miejsca." : "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi."),
-      h("p.muted.small", {}, `W sieci domowej działa też http://watra-${d.id}.local.`)),
+      h("p", {}, address.startsWith("https") ? translate("Zeskanuj kod telefonem. Adres działa z każdego miejsca.") : translate("Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi.")),
+      h("p.muted.small", {}, (english ? `At home, you can also use http://watra-${d.id}.local.` : `W sieci domowej działa też http://watra-${d.id}.local.`))),
   ];
 }
 
 /** A QR code needs a bright margin, also in the dark theme. */
 function picture(modules) {
-  const canvas = h("canvas", { role: "img", ariaLabel: "Kod QR" });
+  const canvas = h("canvas", { role: "img", ariaLabel: translate("Kod QR") });
   canvas.width = canvas.height = modules.length + 8;
   const c = canvas.getContext("2d");
   c.fillStyle = "#fff";
@@ -1016,13 +1017,13 @@ function picture(modules) {
 function updateCard(device) {
   const path = `/api/devices/${device.id}`;
   const note = h("p", { role: "status" });
-  const bar = h("progress", { max: 1, hidden: true, ariaLabel: "Postęp aktualizacji" });
-  const start = h("button.primary", { type: "button" }, connection.hub ? "Zaktualizuj" : "Wybierz plik wydania");
+  const bar = h("progress", { max: 1, hidden: true, ariaLabel: translate("Postęp aktualizacji") });
+  const start = h("button.primary", { type: "button" }, connection.hub ? translate("Zaktualizuj") : translate("Wybierz plik wydania"));
   const file = h("input", { type: "file", hidden: true });
-  const keep = h("button.primary", { type: "button" }, "Zostaw nową wersję");
-  const back = h("button", { type: "button" }, "Wróć do poprzedniej");
-  const hint = h("p.muted.small", {}, "Podczas aktualizacji możesz dalej sterować. Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli nowa wersja się nie sprawdzi, sam wróci do poprzedniej.");
-  const part = setting("update", "Aktualizacja", note, bar, h("div.row", {}, start, keep, back), file, hint);
+  const keep = h("button.primary", { type: "button" }, translate("Zostaw nową wersję"));
+  const back = h("button", { type: "button" }, translate("Wróć do poprzedniej"));
+  const hint = h("p.muted.small", {}, translate("Podczas aktualizacji możesz dalej sterować. Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli nowa wersja się nie sprawdzi, sam wróci do poprzedniej."));
+  const part = setting("update", translate("Aktualizacja"), note, bar, h("div.row", {}, start, keep, back), file, hint);
   let now = device;
   const run = (from) => act(start, async () => {
     try {
@@ -1034,7 +1035,7 @@ function updateCard(device) {
   start.addEventListener("click", async () => {
     if (!connection.hub) return file.click();
     const { offer } = now.update;
-    if (await confirm(`Zainstalować wydanie ${offer}?`, "Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli coś pójdzie źle, wróci do obecnej wersji.", "Zainstaluj")) run(offer);
+    if (await confirm((english ? `Install release ${offer}?` : `Zainstalować wydanie ${offer}?`), translate("Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli coś pójdzie źle, wróci do obecnej wersji."), translate("Zainstaluj"))) run(offer);
   });
   file.addEventListener("change", () => {
     const [chosen] = file.files;
@@ -1046,17 +1047,17 @@ function updateCard(device) {
   back.addEventListener("click", () => act(back, () => post(`${path}/reboot`)));
 
   function describe({ running, left, offer, job }) {
-    const what = running ? `wydanie ${running}` : "wersja bez numeru wydania";
+    const what = running ? (english ? `release ${running}` : `wydanie ${running}`) : translate("wersja bez numeru wydania");
     if (job?.step === "send") {
       const percent = Math.floor(job.part * 100);
-      return ["busy", `wysyłam, ${percent}%`, `Wysyłam wydanie ${job.number}: ${percent}%.${connection.hub ? "" : " Zostaw tę stronę otwartą."}`];
+      return ["busy", (english ? `sending, ${percent}%` : `wysyłam, ${percent}%`), (english ? `Sending release ${job.number} (${percent}%).${connection.hub ? "" : " Keep this page open."}` : `Wysyłam wydanie ${job.number}: ${percent}%.${connection.hub ? "" : " Zostaw tę stronę otwartą."}`)];
     }
-    if (job?.step === "check") return ["busy", "sprawdzam nową wersję", `Wydanie ${job.number} uruchamia się na próbę. Zostanie, gdy wróci wszystko, co działało przedtem.`];
-    if (left) return ["busy", "nowa wersja na próbie", `Działa ${what}, na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`];
-    if (job?.step === "failed") return ["bad", "nie udała się", `Aktualizacja do wydania ${job.number} nie udała się. ${ERROR[job.error] ?? "Coś poszło nie tak."}`];
-    if (job?.step === "done") return ["good", what, `Gotowe, działa ${what}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`];
-    if (offer) return ["good", `gotowe wydanie ${offer}`, `Działa ${what}. Możesz zainstalować wydanie ${offer}.`];
-    return ["good", what, `Działa ${what}.${connection.hub ? " Nowszego nie ma na tym komputerze." : ""}`];
+    if (job?.step === "check") return ["busy", translate("sprawdzam nową wersję"), (english ? `Release ${job.number} is starting a trial run. It will be kept once all previous connections return.` : `Wydanie ${job.number} uruchamia się na próbę. Zostanie, gdy wróci wszystko, co działało przedtem.`)];
+    if (left) return ["busy", translate("nowa wersja na próbie"), (english ? `Running ${what} on trial. Unless you keep it, the previous version will return in ${duration(left)}.` : `Działa ${what}, na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`)];
+    if (job?.step === "failed") return ["bad", translate("nie udała się"), (english ? `Update to release ${job.number} failed. ${ERROR[job.error] ?? "Something went wrong."}` : `Aktualizacja do wydania ${job.number} nie udała się. ${ERROR[job.error] ?? "Coś poszło nie tak."}`)];
+    if (job?.step === "done") return ["good", what, (english ? `Now running ${what}.${connection.hub ? "" : " Reload this page to load the new panel."}` : `Gotowe, działa ${what}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`)];
+    if (offer) return ["good", (english ? `release ${offer} available` : `gotowe wydanie ${offer}`), (english ? `Running ${what}. You can install release ${offer}.` : `Działa ${what}. Możesz zainstalować wydanie ${offer}.`)];
+    return ["good", what, (english ? `Running ${what}.${connection.hub ? " No newer release on this computer." : ""}` : `Działa ${what}.${connection.hub ? " Nowszego nie ma na tym komputerze." : ""}`)];
   }
   return {
     root: part.root,
@@ -1066,8 +1067,8 @@ function updateCard(device) {
       const busy = u?.job?.step === "send" || u?.job?.step === "check";
       // Also while somebody checks: without the internet for a moment, good firmware would go back.
       const trial = Boolean(u?.left) && u.job?.step !== "send";
-      const [kind, short, long] = u ? describe(u) : ["off", d.firmware ? "tylko kablem" : "nie wiadomo", "Ten firmware nie przyjmuje aktualizacji przez sieć. Wgraj nowszy raz, przez kabel USB."];
-      part.status(d.online || busy ? kind : "off", d.online || busy ? short : "nie wiadomo");
+      const [kind, short, long] = u ? describe(u) : ["off", d.firmware ? translate("tylko kablem") : translate("nie wiadomo"), translate("Ten firmware nie przyjmuje aktualizacji przez sieć. Wgraj nowszy raz, przez kabel USB.")];
+      part.status(d.online || busy ? kind : "off", d.online || busy ? short : translate("nie wiadomo"));
       put(note, long);
       bar.hidden = u?.job?.step !== "send";
       if (!bar.hidden) bar.value = u.job.part;
@@ -1090,19 +1091,19 @@ function factsCard(...actions) {
     put(rows.get(name), value);
   };
   return {
-    root: setting("about", "O sterowniku", list, h("div.row", {}, ...actions)).root,
+    root: setting("about", translate("O sterowniku"), list, h("div.row", {}, ...actions)).root,
     update(d) {
       for (const e of d.entities) {
         if (e.kind === KIND.binary || e.flags & FLAG.diagnostic) fact(ENTITY[e.name] ?? e.name, show(e));
       }
-      fact("Firmware", d.firmware || "brak danych");
-      fact("Adres MAC", d.mac || "brak danych");
-      fact("Identyfikator", d.id);
+      fact("Firmware", d.firmware || translate("brak danych"));
+      fact(translate("Adres MAC"), d.mac || translate("brak danych"));
+      fact(translate("Identyfikator"), d.id);
     },
   };
 }
 
-const TABS = { use: "Sterowanie", pins: "Piny", settings: "Ustawienia" };
+const TABS = { use: translate("Sterowanie"), pins: translate("Piny"), settings: translate("Ustawienia") };
 
 class DevicePage {
   constructor(device) {
@@ -1111,32 +1112,32 @@ class DevicePage {
     const path = `/api/devices/${device.id}`;
     this.name = h("h1");
     this.sub = h("p.muted.small");
-    const rename = h("button", { type: "button" }, "Zmień nazwę");
-    const reboot = h("button", { type: "button" }, "Uruchom ponownie");
-    const forget = h("button.danger", { type: "button" }, "Usuń z huba");
-    const reset = h("button.danger", { type: "button" }, "Ustawienia fabryczne");
+    const rename = h("button", { type: "button" }, translate("Zmień nazwę"));
+    const reboot = h("button", { type: "button" }, translate("Uruchom ponownie"));
+    const forget = h("button.danger", { type: "button" }, translate("Usuń z huba"));
+    const reset = h("button.danger", { type: "button" }, translate("Ustawienia fabryczne"));
     this.online = [rename, reboot, reset];
     reboot.addEventListener("click", () => act(reboot, async () => {
       await post(`${path}/reboot`);
-      toast("Sterownik uruchamia się ponownie.");
+      toast(translate("Sterownik uruchamia się ponownie."));
     }));
     rename.addEventListener("click", () => {
       scrollTo({ top: 0 });
       this.rename(path, rename);
     });
     forget.addEventListener("click", async () => {
-      const ok = await confirm("Usunąć sterownik z huba?", "Sterownik z ustawionym PIN-em działa dalej samodzielnie. Bez PIN-u wróci do ustawień fabrycznych. Ponowne dodanie wymaga kabla USB.", "Usuń z huba");
+      const ok = await confirm(translate("Usunąć sterownik z huba?"), translate("Sterownik z ustawionym PIN-em działa dalej samodzielnie. Bez PIN-u wróci do ustawień fabrycznych. Ponowne dodanie wymaga kabla USB."), translate("Usuń z huba"));
       if (ok) act(forget, async () => {
         const r = await post(`${path}/forget`);
-        if (!r.erased) toast("Usunięto z huba. Sterownik był niedostępny, więc trzeba go wyczyścić przez USB.");
+        if (!r.erased) toast(translate("Usunięto z huba. Sterownik był niedostępny, więc trzeba go wyczyścić przez USB."));
       });
     });
 
     reset.addEventListener("click", async () => {
-      const ok = await confirm("Przywrócić ustawienia fabryczne?", "Sterownik zapomni nazwę, sieć, PIN, telefony, przyciski, linki i hub. Potem utworzy własną sieć Wi-Fi i będzie czekał na konfigurację.", "Przywróć");
+      const ok = await confirm(translate("Przywrócić ustawienia fabryczne?"), translate("Sterownik zapomni nazwę, sieć, PIN, telefony, przyciski, linki i hub. Potem utworzy własną sieć Wi-Fi i będzie czekał na konfigurację."), translate("Przywróć"));
       if (ok) act(reset, async () => {
         await post(`${path}/reset`);
-        toast(`Sterownik uruchamia się od nowa. ${SETUP_HINT}`);
+        toast((english ? `Controller restarting. ${SETUP_HINT}` : `Sterownik uruchamia się od nowa. ${SETUP_HINT}`));
       });
     });
 
@@ -1172,13 +1173,13 @@ class DevicePage {
         h("div.pair", {}, ...of(kind(KIND.sensor), sensorCard), ...of(kind(KIND.light), lightCard)),
       ],
       pins: [h("section.card.live", {},
-        h("p.muted.small", {}, "Tu sprawdzisz pojedyncze piny. Do codziennego użycia zrób z pinu przycisk w zakładce Sterowanie."), h("div.pins", {}, ...pins))],
+        h("p.muted.small", {}, translate("Tu sprawdzisz pojedyncze piny. Do codziennego użycia zrób z pinu przycisk w zakładce Sterowanie.")), h("div.pins", {}, ...pins))],
       settings: [
-        ...(device.limited ? [h("p.muted", {}, "Hasło Bluetooth pozwala tylko sterować. Ustawienia zmienia telefon zalogowany PIN-em.")] : []),
+        ...(device.limited ? [h("p.muted", {}, translate("Hasło Bluetooth pozwala tylko sterować. Ustawienia zmienia telefon zalogowany PIN-em."))] : []),
         ...of((e) => e.id === POWER_SAVE, powerCard), ...this.whole.map((p) => p.root),
       ],
     };
-    const tabs = h("div.tabs", { role: "tablist", ariaLabel: "Części panelu" });
+    const tabs = h("div.tabs", { role: "tablist", ariaLabel: translate("Części panelu") });
     for (const [id, text] of Object.entries(TABS)) {
       this.panels[id] = h("div.panel", { id: `panel-${id}`, role: "tabpanel" }, ...this.panels[id]);
       this.panels[id].setAttribute("aria-labelledby", `tab-${id}`);
@@ -1215,9 +1216,9 @@ class DevicePage {
   }
 
   rename(path, button) {
-    const input = h("input", { value: this.name.textContent, maxLength: 24, ariaLabel: "Nazwa sterownika" });
-    const save = h("button.primary", {}, "Zapisz");
-    const cancel = h("button", { type: "button" }, "Anuluj");
+    const input = h("input", { value: this.name.textContent, maxLength: 24, ariaLabel: translate("Nazwa sterownika") });
+    const save = h("button.primary", {}, translate("Zapisz"));
+    const cancel = h("button", { type: "button" }, translate("Anuluj"));
     const form = h("form.row", {}, input, save, cancel);
     const close = () => {
       form.replaceWith(this.name);
@@ -1239,8 +1240,8 @@ class DevicePage {
 
   update(d, state) {
     put(this.name, title(d));
-    const seen = d.seen ? `Ostatnio widziany ${new Date(d.seen).toLocaleString("pl")}` : "Jeszcze niewidziany";
-    put(this.sub, d.online ? (connection.hub ? `${d.model}, połączony` : "") : d.wakes ? `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}` : `Niedostępny. ${seen}`);
+    const seen = d.seen ? (english ? `Last seen ${new Date(d.seen).toLocaleString("en")}` : `Ostatnio widziany ${new Date(d.seen).toLocaleString(locale)}`) : translate("Jeszcze niewidziany");
+    put(this.sub, d.online ? (connection.hub ? (english ? `${d.model}, connected` : `${d.model}, połączony`) : "") : d.wakes ? (english ? `Asleep until about ${clock(d.wakes)}. ${seen}` : `Śpi, obudzi się około ${clock(d.wakes)}. ${seen}`) : (english ? `Offline. ${seen}` : `Niedostępny. ${seen}`));
     this.sub.hidden = !this.sub.textContent;
     this.root.classList.toggle("offline", !d.online && !d.wakes);
     if (this.wasOnline !== d.online) for (const b of this.online) enable(b, d.online);
@@ -1252,22 +1253,22 @@ class DevicePage {
   }
 }
 
-const SETUP_HINT = "Połącz telefon z siecią Wi-Fi, której nazwa zaczyna się od „Watra-”, i otwórz http://192.168.4.1.";
+const SETUP_HINT = translate("Połącz telefon z siecią Wi-Fi, której nazwa zaczyna się od „Watra-”, i otwórz http://192.168.4.1.");
 
 /** Everything that a new device needs. Without `required` every part may stay empty. */
 function setupFields(required) {
-  const name = field("Nazwa sterownika", "name", { maxLength: 24, placeholder: "Brama" });
-  const ssid = field("Sieć Wi-Fi (2,4 GHz)", "ssid", { maxLength: 32, required });
-  const password = secret("Hasło sieci", "password");
-  const pin = secret("PIN do panelu, co najmniej 6 znaków", "pin", { required });
-  const bluetooth = secret("Hasło Bluetooth, jeśli chcesz go używać", "bluetooth");
+  const name = field(translate("Nazwa sterownika"), "name", { maxLength: 24, placeholder: translate("Brama") });
+  const ssid = field(translate("Sieć Wi-Fi (2,4 GHz)"), "ssid", { maxLength: 32, required });
+  const password = secret(translate("Hasło sieci"), "password");
+  const pin = secret(translate("PIN do panelu, co najmniej 6 znaków"), "pin", { required });
+  const bluetooth = secret(translate("Hasło Bluetooth, jeśli chcesz go używać"), "bluetooth");
   return {
     all: [name, ssid, password, pin, bluetooth],
     read(form) {
       const value = Object.fromEntries(["name", "ssid", "password", "pin", "bluetooth"].map((k) => [k, form[k].value]));
       checkWifi(value.password);
       if (value.pin) checkPassword(value.pin, "PIN");
-      if (value.bluetooth) checkPassword(value.bluetooth, "Hasło Bluetooth");
+      if (value.bluetooth) checkPassword(value.bluetooth, translate("Hasło Bluetooth"));
       return value;
     },
   };
@@ -1279,8 +1280,8 @@ class SetupPage {
     const path = `/api/devices/${device.id}`;
     const fields = setupFields(true);
     this.status = h("p", { role: "status" });
-    this.save = h("button.primary", {}, "Sprawdź i zapisz");
-    this.scan = h("button.quiet", { type: "button" }, "Szukaj sieci");
+    this.save = h("button.primary", {}, translate("Sprawdź i zapisz"));
+    this.scan = h("button.quiet", { type: "button" }, translate("Szukaj sieci"));
     this.list = networkList((name) => {
       this.form.ssid.value = name;
       this.form.password.focus();
@@ -1298,9 +1299,9 @@ class SetupPage {
     });
     this.root = h("div.device.setup", {},
       h("header.intro", {},
-        h("p.kicker", {}, "Pierwsza konfiguracja"),
-        h("h1", {}, "Nowy ", h("span", {}, "sterownik")),
-        h("p.muted", {}, "Wybierz domową sieć Wi-Fi i ustal PIN. Sterownik zapisze ustawienia po połączeniu z siecią.")),
+        h("p.kicker", {}, translate("Pierwsza konfiguracja")),
+        h("h1", {}, translate("Nowy "), h("span", {}, translate("sterownik"))),
+        h("p.muted", {}, translate("Wybierz domową sieć Wi-Fi i ustal PIN. Sterownik zapisze ustawienia po połączeniu z siecią."))),
       h("div.panel", {}, this.status, this.form, this.done));
     search();
   }
@@ -1311,15 +1312,20 @@ class SetupPage {
     this.form.hidden = Boolean(n?.web);
     this.done.hidden = !n?.web;
     this.status.hidden = !n?.trying && !n?.failed?.ssid;
-    if (n?.trying) put(this.status, "Sprawdzam połączenie z siecią. Sieć sterownika może na chwilę zniknąć, zostań na tej stronie.");
-    else if (n?.failed?.ssid) put(this.status, `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zapisane.`);
+    if (n?.trying) put(this.status, translate("Sprawdzam połączenie z siecią. Sieć sterownika może na chwilę zniknąć, zostań na tej stronie."));
+    else if (n?.failed?.ssid) put(this.status, (english ? `Could not connect to “${n.failed.ssid}” (${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}). Nothing saved.` : `Nie udało się połączyć z „${n.failed.ssid}”: ${WIFI_FAILURE[n.failed.detail] ?? n.failed.detail}. Nic nie zostało zapisane.`));
     enable(this.save, !n?.trying && d.online);
     if (!n?.web || this.done.childElementCount) return;
+    if (location.hostname === "127.0.0.1" && n.ip === location.hostname) {
+      this.done.append(h("h2", {}, translate("Gotowe, sterownik jest w sieci")),
+        h("a.big", { href: location.origin }, translate("Otwórz panel symulatora")));
+      return;
+    }
     this.done.append(
-      h("h2", {}, "Gotowe, sterownik jest w sieci"),
-      h("p", {}, `Połącz telefon z siecią „${n.ssid}”, otwórz ten adres i podaj PIN:`),
+      h("h2", {}, translate("Gotowe, sterownik jest w sieci")),
+      h("p", {}, (english ? `Connect your phone to “${n.ssid}”, open this address and enter your PIN.` : `Połącz telefon z siecią „${n.ssid}”, otwórz ten adres i podaj PIN:`)),
       h("a.big", { href: `http://${n.ip}/` }, `http://${n.ip}/`),
-      h("p.muted.small", {}, `Działa też http://watra-${d.id}.local/. Zapisz adres, bo ta sieć zniknie za dwie minuty.`));
+      h("p.muted.small", {}, (english ? `You can also use http://watra-${d.id}.local/. Save the address. This setup network will disappear in two minutes.` : `Działa też http://watra-${d.id}.local/. Zapisz adres, bo ta sieć zniknie za dwie minuty.`)));
   }
 }
 
@@ -1336,7 +1342,7 @@ function render(state) {
     $("hub").className = "hub";
     const online = state.devices[0].online;
     if (online) $("hub").classList.add("good");
-    put($("hub"), !online ? "Łączę ponownie…" : connection.overBluetooth() ? "Połączono przez Bluetooth" : "Połączono");
+    put($("hub"), !online ? translate("Łączę ponownie…") : connection.overBluetooth() ? translate("Połączono przez Bluetooth") : translate("Połączono"));
     selected = state.devices[0].id;
   }
   renderDevice(state);
@@ -1346,7 +1352,7 @@ function renderHub({ hub, devices, found }) {
   const online = devices.filter((d) => d.online).length;
   $("hub").className = "hub";
   const asleep = devices.filter((d) => d.wakes).length;
-  put($("hub"), `${online} z ${devices.length} online${asleep ? `, ${asleep} śpi` : ""} · ${BLUETOOTH[hub.bluetooth] ?? "Bluetooth zatrzymany"}`);
+  put($("hub"), (english ? `${online} of ${devices.length} online${asleep ? `, ${asleep} asleep` : ""} · ${BLUETOOTH[hub.bluetooth] ?? "Bluetooth stopped"}` : `${online} z ${devices.length} online${asleep ? `, ${asleep} śpi` : ""} · ${BLUETOOTH[hub.bluetooth] ?? "Bluetooth zatrzymany"}`));
 
   // Only what changed is drawn again. Somebody may be filling in the form of another board.
   for (const name of cards.keys()) if (!found.some((f) => f.name === name)) cards.delete(name);
@@ -1380,8 +1386,8 @@ function renderHub({ hub, devices, found }) {
     put(b.children[0], title(d));
     put(b.children[1], (d.online || d.wakes) && t ? show(t) : "");
     const up = d.links.filter((l) => l.up).map((l) => LINK[l.name]);
-    const update = d.update?.job?.step === "send" ? " · aktualizuję" : d.update?.offer ? " · nowe wydanie" : "";
-    put(b.children[2], up.length ? up.join(" + ") + update : d.wakes ? `śpi do około ${clock(d.wakes)}` : "niedostępny");
+    const update = d.update?.job?.step === "send" ? translate(" · aktualizuję") : d.update?.offer ? translate(" · nowe wydanie") : "";
+    put(b.children[2], up.length ? up.join(" + ") + update : d.wakes ? (english ? `asleep until about ${clock(d.wakes)}` : `śpi do około ${clock(d.wakes)}`) : translate("niedostępny"));
   });
 }
 
@@ -1391,9 +1397,9 @@ function renderDevice(state) {
     if (page !== "empty") {
       page = "empty";
       $("device").replaceChildren(h("div.empty", {},
-        h("h1", {}, "Podłącz pierwszy sterownik"),
-        h("p", {}, "Podłącz ESP32-C6 kablem USB do komputera, na którym działa hub. Pojawi się tutaj, także nowe, prosto z pudełka, i stąd wgrasz na nie Watrę."),
-        h("p.muted", {}, "Po instalacji hub sparuje sterownik przez USB. Wi-Fi i PIN możesz ustawić później.")));
+        h("h1", {}, translate("Podłącz pierwszy sterownik")),
+        h("p", {}, translate("Podłącz ESP32-C6 kablem USB do komputera, na którym działa hub. Pojawi się tutaj, także nowe, prosto z pudełka, i stąd wgrasz na nie Watrę.")),
+        h("p.muted", {}, translate("Po instalacji hub sparuje sterownik przez USB. Wi-Fi i PIN możesz ustawić później."))));
     }
     return;
   }
@@ -1411,7 +1417,7 @@ function renderDevice(state) {
   page.update(device, state);
 }
 
-const INSTALL = [["check", "Sprawdzenie układu"], ["write", "Zapis Watry"], ["verify", "Sprawdzenie zapisu"], ["restart", "Uruchomienie"], ["setup", "Parowanie z hubem"], ["wifi", "Połączenie z Wi-Fi"]];
+const INSTALL = [["check", translate("Sprawdzenie układu")], ["write", translate("Zapis Watry")], ["verify", translate("Sprawdzenie zapisu")], ["restart", translate("Uruchomienie")], ["setup", translate("Parowanie z hubem")], ["wifi", translate("Połączenie z Wi-Fi")]];
 
 /** Whether somebody started an installation. The hub also takes a port for a moment to look at the chip. */
 const installs = (f) => f.flashing && f.stage !== "probe";
@@ -1420,11 +1426,11 @@ const installs = (f) => f.flashing && f.stage !== "probe";
 function installCard(f) {
   // For screen readers, which do not notice a mark that moves down a list.
   const status = h("p.unseen", { role: "status" });
-  const bar = h("progress", { max: 1, ariaLabel: "Postęp instalacji" });
+  const bar = h("progress", { max: 1, ariaLabel: translate("Postęp instalacji") });
   const part = h("span.small");
   const steps = INSTALL.map(([, text]) => h("li", {}, text));
   return {
-    root: h("section.found", {}, h("h2", {}, "Instaluję Watrę"), h("ol.steps", {}, ...steps), h("div.meter", {}, bar, part), status, h("p.small", {}, `${f.name} · Nie odłączaj kabla.`)),
+    root: h("section.found", {}, h("h2", {}, translate("Instaluję Watrę")), h("ol.steps", {}, ...steps), h("div.meter", {}, bar, part), status, h("p.small", {}, (english ? `${f.name} · Keep the cable connected.` : `${f.name} · Nie odłączaj kabla.`))),
     update(now) {
       const at = INSTALL.findIndex(([id]) => id === now.stage);
       steps.forEach((s, i) => {
@@ -1443,30 +1449,30 @@ function installCard(f) {
 
 function foundCard(f) {
   if (f.flashing || (!f.firmware && !f.hardware))
-    return h("section.found", {}, h("h2", { role: "status" }, "Rozpoznaję układ"), h("p.small", {}, `${f.name} · Nie odłączaj kabla.`));
-  const pair = h("button.primary", { type: "button" }, "Dodaj do huba");
+    return h("section.found", {}, h("h2", { role: "status" }, translate("Rozpoznaję układ")), h("p.small", {}, (english ? `${f.name} · Keep the cable connected.` : `${f.name} · Nie odłączaj kabla.`)));
+  const pair = h("button.primary", { type: "button" }, translate("Dodaj do huba"));
   pair.addEventListener("click", () => act(pair, async () => {
     await post("/api/pair", { port: f.port });
     selected = f.id;
   }));
-  const erase = h("button.danger", { type: "button" }, "Wyczyść sterownik");
+  const erase = h("button.danger", { type: "button" }, translate("Wyczyść sterownik"));
   erase.addEventListener("click", async () => {
-    if (await confirm("Wyczyścić sterownik?", "Straci wszystkie ustawienia i parowanie z poprzednim hubem.", "Wyczyść"))
+    if (await confirm(translate("Wyczyścić sterownik?"), translate("Straci wszystkie ustawienia i parowanie z poprzednim hubem."), translate("Wyczyść")))
       act(erase, () => post("/api/factory-reset", { port: f.port }));
   });
   if (!f.firmware) {
     const { chip, mb, compatible, error } = f.hardware;
-    const title = compatible ? "ESP32-C6 · do 160 MHz" : chip?.toUpperCase() ?? "Nieznany układ";
+    const title = compatible ? translate("ESP32-C6 · do 160 MHz") : chip?.toUpperCase() ?? translate("Nieznany układ");
     return h("section.found", {}, h("h2", {}, title),
       h("p.small", {}, mb ? `${mb} MB flash · ${f.name}` : f.name),
-      ...(f.failed ? [h("p.note", { role: "status" }, `Ostatnia instalacja nie udała się. ${ERROR[f.failed] ?? f.failed}`)] : []),
+      ...(f.failed ? [h("p.note", { role: "status" }, (english ? `Last installation failed. ${ERROR[f.failed] ?? f.failed}` : `Ostatnia instalacja nie udała się. ${ERROR[f.failed] ?? f.failed}`))] : []),
       compatible ? flashForm(f, true) : h("p", { role: "status" }, ERROR[error ?? "wrong_chip"]));
   }
-  if (f.paired) return h("section.found", {}, h("h2", {}, "Sterownik innego huba"), h("p.small", {}, `${f.id} jest sparowany gdzie indziej. Możesz go wyczyścić i użyć tutaj.`), erase);
+  if (f.paired) return h("section.found", {}, h("h2", {}, translate("Sterownik innego huba")), h("p.small", {}, (english ? `${f.id} is paired elsewhere. Erase it to use it here.` : `${f.id} jest sparowany gdzie indziej. Możesz go wyczyścić i użyć tutaj.`)), erase);
   return h("section.found", {},
-    h("h2", {}, f.new ? "Sterownik czeka na konfigurację" : "Sterownik działa samodzielnie"),
-    h("p.small", {}, f.new ? `Połącz telefon z siecią Wi-Fi „Watra-${f.id}” i otwórz http://192.168.4.1. Możesz też dodać go do huba i ustawić tutaj.`
-      : `${f.id} jest ustawiony i nie potrzebuje huba. Możesz go dodać, żeby widzieć go także tutaj.`),
+    h("h2", {}, f.new ? translate("Sterownik czeka na konfigurację") : translate("Sterownik działa samodzielnie")),
+    h("p.small", {}, f.new ? (english ? `Connect your phone to “Watra-${f.id}” over Wi-Fi and open http://192.168.4.1. You can also add it to the hub and set it up here.` : `Połącz telefon z siecią Wi-Fi „Watra-${f.id}” i otwórz http://192.168.4.1. Możesz też dodać go do huba i ustawić tutaj.`)
+      : (english ? `${f.id} is configured and works independently. Add it to the hub to see it here too.` : `${f.id} jest ustawiony i nie potrzebuje huba. Możesz go dodać, żeby widzieć go także tutaj.`)),
     pair, flashForm(f, f.new));
 }
 
@@ -1474,26 +1480,26 @@ function foundCard(f) {
 function flashForm(f, settings) {
   const fields = setupFields(false);
   const model = h("select", { required: true },
-    h("option", { value: "", disabled: true, selected: true }, "Wybierz model płytki"),
-    ...latest.hub.boards.map(({ id, model }) => h("option", { value: id }, id === "esp32c6" ? "Standardowy ESP32-C6 (RGB na GPIO15)" : model)));
-  const save = h(f.firmware ? "button" : "button.primary", { disabled: true }, f.firmware ? "Wgraj oprogramowanie ponownie" : "Zainstaluj Watrę");
+    h("option", { value: "", disabled: true, selected: true }, translate("Wybierz model płytki")),
+    ...latest.hub.boards.map(({ id, model }) => h("option", { value: id }, id === "esp32c6" ? translate("Standardowy ESP32-C6 (RGB na GPIO15)") : model)));
+  const save = h(f.firmware ? "button" : "button.primary", { disabled: true }, f.firmware ? translate("Wgraj oprogramowanie ponownie") : translate("Zainstaluj Watrę"));
   model.addEventListener("change", () => enable(save, Boolean(model.value)));
   const form = h("form.lines", {},
-    h("label", {}, "Model płytki", model),
-    ...(settings ? [h("details", {}, h("summary", {}, "Ustaw od razu sieć i PIN"), h("div.lines", {}, ...fields.all))] : []), save);
+    h("label", {}, translate("Model płytki"), model),
+    ...(settings ? [h("details", {}, h("summary", {}, translate("Ustaw od razu sieć i PIN")), h("div.lines", {}, ...fields.all))] : []), save);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     act(save, async () => {
       const value = settings ? fields.read(form) : {};
-      if (value.password && !value.ssid) throw new Error("Podaj nazwę sieci.");
+      if (value.password && !value.ssid) throw new Error(translate("Podaj nazwę sieci."));
       const board = model.value;
-      if (!board || !await confirm(`Zainstalować Watrę na ${model.selectedOptions[0].textContent}?`,
-        `Instalacja na ${f.name} nadpisze obecne oprogramowanie i może usunąć dane. Sprawdź model płytki. Po uruchomieniu Watra sparuje sterownik z hubem.`, "Zainstaluj")) return;
+      if (!board || !await confirm((english ? `Install Watra on ${model.selectedOptions[0].textContent}?` : `Zainstalować Watrę na ${model.selectedOptions[0].textContent}?`),
+        (english ? `Installing on ${f.name} will overwrite the firmware and may erase data. Check the board model. Watra will pair with the hub on startup.` : `Instalacja na ${f.name} nadpisze obecne oprogramowanie i może usunąć dane. Sprawdź model płytki. Po uruchomieniu Watra sparuje sterownik z hubem.`), translate("Zainstaluj"))) return;
       const r = await post("/api/flash", { port: f.port, board, ...value });
       if (r.id) selected = r.id;
-      toast(!r.id ? "Watra uruchomiona. Zachowano dotychczasowe parowanie."
-        : r.failed ? `Wgrano, ale nie udało się połączyć z siecią: ${WIFI_FAILURE[r.failed] ?? r.failed}. Sieć nie została zapisana.`
-        : "Watra uruchomiona. Sterownik sparowany z hubem.");
+      toast(!r.id ? translate("Watra uruchomiona. Zachowano dotychczasowe parowanie.")
+        : r.failed ? (english ? `Installed, but network connection failed (${WIFI_FAILURE[r.failed] ?? r.failed}). Network not saved.` : `Wgrano, ale nie udało się połączyć z siecią: ${WIFI_FAILURE[r.failed] ?? r.failed}. Sieć nie została zapisana.`)
+        : translate("Watra uruchomiona. Sterownik sparowany z hubem."));
     });
   });
   return form;
@@ -1508,13 +1514,13 @@ function showLogin() {
   $("home").hidden = true;
   $("login").hidden = false;
   $("hub").className = "hub";
-  put($("hub"), connection.hub ? "Wymagane logowanie" : "Logowanie");
+  put($("hub"), connection.hub ? translate("Wymagane logowanie") : translate("Logowanie"));
   if (!connection.hub) {
     const radio = connection.overBluetooth();
-    put($("login-title"), radio ? "Podaj hasło Bluetooth" : "Podaj PIN sterownika");
-    put($("key-label"), radio ? "Hasło Bluetooth" : "PIN");
-    put($("login-hint"), radio ? "Hasło Bluetooth ustala się w panelu sterownika. Telefon zapamięta dostęp."
-      : "PIN ustala się przy pierwszej konfiguracji. Telefon zapamięta dostęp.");
+    put($("login-title"), radio ? translate("Podaj hasło Bluetooth") : translate("Podaj PIN sterownika"));
+    put($("key-label"), radio ? translate("Hasło Bluetooth") : "PIN");
+    put($("login-hint"), radio ? translate("Hasło Bluetooth ustala się w panelu sterownika. Telefon zapamięta dostęp.")
+      : translate("PIN ustala się przy pierwszej konfiguracji. Telefon zapamięta dostęp."));
   }
 }
 
@@ -1552,7 +1558,7 @@ connection.connect({
   lost() {
     if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth();
     $("hub").className = "hub bad";
-    put($("hub"), `Brak połączenia ${connection.PEER}`);
+    put($("hub"), (english ? `No connection to the ${connection.PEER}` : `Brak połączenia ${connection.PEER}`));
   },
   locked(e) {
     showLogin();

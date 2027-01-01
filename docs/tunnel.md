@@ -1,5 +1,7 @@
 # Dostęp z internetu przez Cloudflare Tunnel
 
+[English](tunnel.en.md) · [Instrukcja](guide.pl.md)
+
 Sterownik sam łączy się z Cloudflare i przez to połączenie wystawia ten sam panel co w sieci domowej. Nie ma przekierowania portów, publicznego adresu ani żadnego urządzenia pomiędzy. Tunel jest jedynym świadomym wyjątkiem od zasady „żadnej chmury”: jest domyślnie wyłączony, a bez niego wszystko działa jak dotąd.
 
 To nieoficjalny klient, niezwiązany z firmą Cloudflare. Może przestać działać, gdy Cloudflare coś zmieni. Korzystasz z własnego konta i obowiązują Cię warunki Cloudflare. Zobacz [THIRD_PARTY.md](../THIRD_PARTY.md).
@@ -52,7 +54,9 @@ Cała logika działa bez sprzętu, więc symulator łączy się z prawdziwym Clo
 
 Tunel działa tylko wtedy, gdy ustawiono PIN. Jedno połączenie zamiast czterech, które utrzymuje `cloudflared`. Po zerwaniu próbujemy od nowa, z przerwą od 2 do 60 s. Sterownik zawsze przedstawia się tym samym numerem, żeby po restarcie nowe połączenie zastąpiło stare.
 
-## Zmierzone na płytce
+## Wcześniejsze pomiary na płytce
+
+Wyniki sprzed dodania angielskiej wersji panelu.
 
 | Co | Wynik |
 |---|---|
@@ -91,7 +95,7 @@ Mierzone 2026-12-27 na symulatorze za prawdziwym tunelem Cloudflare, mediana z t
 - Token podaje hub albo zalogowany telefon przez szyfrowaną sesję. Hub go nie zapisuje. Na płytce leży we flashu tak jak hasło Wi-Fi: kto ma płytkę w ręku, może go odczytać. Sam token nie steruje bramą, ale pozwala podstawić pod domeną fałszywą stronę, dlatego po utracie płytki trzeba go unieważnić w Cloudflare.
 - **Cloudflare może podmienić stronę**, a podmieniona strona mogłaby wykraść PIN lub klucz z telefonu. Tego szyfrowanie pakietów nie zatrzyma. To cena za zwykłą przeglądarkę zamiast aplikacji.
 - Panel staje się widoczny dla całego internetu. Pakiety bez klucza są odrzucane, a po pięciu błędnych PIN-ach logowanie z internetu zamyka się na coraz dłużej. Każda próba kosztuje obliczenia, więc sterownik przyjmuje z internetu najwyżej cztery na sekundę, a sieć domowa ma osobny limit. Kto zalewa panel, może więc utrudnić logowanie z internetu, ale nie z domu. Dodatkową zaporą może być Cloudflare Access przed domeną.
-- Z jednego żądania sterownik przyjmuje najwyżej 1536 bajtów treści i nagłówki do 128 znaków, a niedokończonych żądań pamięta najwyżej 8. Najstarsze ustępują miejsca nowym. Z TCP czyta dopiero wtedy, gdy przetworzy to, co już ma, więc obcy z internetu nie zapełni mu pamięci.
+- Z jednego żądania sterownik przyjmuje najwyżej 1536 bajtów treści i wartości nagłówków do 128 bajtów, a niedokończonych żądań pamięta najwyżej 8. Najstarsze ustępują miejsca nowym. Z TCP czyta dopiero wtedy, gdy przetworzy to, co już ma, więc obcy z internetu nie zapełni mu pamięci.
 - Protokół jest nieoficjalny. Cloudflare może go zmienić bez zapowiedzi, dlatego brama nie może mieć tunelu jako jedynego sposobu otwarcia.
 
 ## Próba bez konta

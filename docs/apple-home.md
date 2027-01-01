@@ -1,5 +1,7 @@
 # Apple Home
 
+[English](apple-home.en.md) · [Instrukcja](guide.pl.md)
+
 Sterownik sam pokazuje jeden wybrany przycisk w aplikacji Dom. Zna do tego protokół Apple, HomeKit Accessory Protocol (HAP) przez Wi-Fi, w `crates/watra-hap`. Napisaliśmy go sami, bez chmury i bez certyfikatu. iPhone paruje się ze sterownikiem i steruje nim bezpośrednio w sieci domowej. Hub nie bierze w tym udziału.
 
 Watra nie ma certyfikatu Apple i nie należy do programu MFi. Ta funkcja jest przeznaczona do własnych urządzeń w domu, a nie do sprzedaży akcesoriów. Zobacz [THIRD_PARTY.md](../THIRD_PARTY.md).
