@@ -43,6 +43,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `firmware/browser` | Protokół Watra dla przeglądarki (WebAssembly), buduje go `watra-panel` |
 | `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
+| `landing` | Strona projektu dla Cloudflare Pages: same pliki statyczne, bez budowania. Katalog wyjściowy to `landing`, a nagłówki bezpieczeństwa są w `_headers` |
 | `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
 `docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki. `LICENSE.md` to licencja kodu BSD-3-Clause, `DOCUMENTATION-LICENSE.md` określa licencję dokumentacji CC BY 4.0, `CONTRIBUTING.md` opisuje zasady przyjmowania zmian, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.

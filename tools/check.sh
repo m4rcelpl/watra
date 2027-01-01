@@ -13,5 +13,5 @@ cargo test --workspace --quiet
     done <boards.txt
 )
 (cd firmware/browser && cargo fmt --check && cargo clippy --release --quiet --target wasm32-unknown-unknown -- -D warnings)
-for f in web/*.js crates/watra-panel/web/*.js; do node --check "$f"; done
+for f in web/*.js crates/watra-panel/web/*.js landing/*.js; do node --check "$f"; done
 echo "All checks passed"
