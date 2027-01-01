@@ -57,11 +57,10 @@ function moveGarage() {
   send("to-garage", 560);
   if (garage.getAttribute("aria-pressed") === "true") return closeGarage();
   garage.setAttribute("aria-pressed", "true");
-  const next = inside[opened++ % inside.length];
   // Things change only behind a closed gate, so a quick second press waits until it is down.
   const wait = calm.matches ? 0 : Math.max(0, closedAt + CLOSING - performance.now());
   timer = setTimeout(() => {
-    house.dataset.garage = next;
+    house.dataset.garage = inside[opened++ % inside.length];
     house.classList.add("open");
     timer = setTimeout(closeGarage, 6000);
   }, wait);

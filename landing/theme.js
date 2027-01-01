@@ -21,8 +21,7 @@ addEventListener("DOMContentLoaded", () => {
     button.setAttribute("aria-pressed", String(isDark()));
     // The colour of the browser's own bar has to follow the button too.
     for (const meta of document.querySelectorAll("meta[name=theme-color]")) {
-      const forDark = root.dataset.theme ? isDark() : meta.media.includes("dark");
-      meta.content = forDark ? "#171613" : "#faf9f5";
+      meta.content = isDark() ? "#171613" : "#faf9f5";
     }
   };
   button.hidden = false;
