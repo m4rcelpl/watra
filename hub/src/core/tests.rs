@@ -131,6 +131,16 @@ impl Drop for Rig {
 }
 
 #[test]
+fn numbers_grow_with_time_even_when_the_clock_is_set_back() {
+    let mut clock = Clock { last: 0, at: Instant::now() };
+    assert_eq!(clock.next(50_000), 50_000);
+    assert!(clock.next(50_000) > 50_000);
+    thread::sleep(Duration::from_millis(20));
+    assert!(clock.next(10_000) >= 50_020);
+    assert_eq!(clock.next(90_000), 90_000);
+}
+
+#[test]
 fn requests_survive_the_loss_of_a_link() {
     let r = Rig::new("failover");
     r.pair();

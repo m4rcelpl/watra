@@ -162,7 +162,6 @@ struct Device {
     links: [LinkState; 3],
     queue: VecDeque<Request>,
     in_flight: Option<InFlight>,
-    last_request: u64,
     seen: Option<u64>,
     /// The device said that it sleeps until then.
     wakes: Option<u64>,
@@ -202,7 +201,7 @@ struct Inner {
     ble: Option<Sender<BleCommand>>,
     ble_state: &'static str,
     ble_names: HashMap<BleId, [u8; 4]>,
-    last_stamp: u64,
+    clock: Clock,
     /// Models and numbers of the releases that are here.
     releases: Vec<(String, u32)>,
     version: u64,
@@ -215,6 +214,22 @@ pub struct Hub {
 
 pub fn unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Numbers hellos and requests with milliseconds. A device refuses a number that is not new, and
+/// tells from it how old a request is. So the numbers always grow, and keep pace with time even
+/// when somebody sets the clock of this computer back.
+struct Clock {
+    last: u64,
+    at: Instant,
+}
+
+impl Clock {
+    fn next(&mut self, unix: u64) -> u64 {
+        let passed = self.at.elapsed().as_millis() as u64;
+        *self = Self { last: unix.max(self.last + passed.max(1)), at: Instant::now() };
+        self.last
+    }
 }
 
 /// Reads the token of Cloudflare: base64 of JSON with the account, the secret and the number of
@@ -285,7 +300,7 @@ impl Hub {
                 ble: None,
                 ble_state: "off",
                 ble_names: HashMap::new(),
-                last_stamp: 0,
+                clock: Clock { last: 0, at: Instant::now() },
                 releases: Vec::new(),
                 version: 1,
             }),
@@ -833,7 +848,7 @@ impl Inner {
             if usb.is_some() && l.path != usb {
                 *l = LinkState { path: usb, ..Default::default() };
             }
-            if d.tick(&self.keys, &mut self.last_stamp, &tx) {
+            if d.tick(&self.keys, &mut self.clock, &tx) {
                 self.version += 1;
             }
         }
@@ -920,7 +935,6 @@ impl Device {
             links: Default::default(),
             queue: VecDeque::new(),
             in_flight: None,
-            last_request: 0,
             seen: None,
             wakes: None,
             power_save: None,
@@ -942,7 +956,7 @@ impl Device {
         self.queue.push_back(Request { op, args: Vec::new(), reply: None });
     }
 
-    fn tick(&mut self, keys: &Keypair, stamp: &mut u64, tx: &Outputs) -> bool {
+    fn tick(&mut self, keys: &Keypair, clock: &mut Clock, tx: &Outputs) -> bool {
         let mut changed = false;
         if self.wakes.is_some_and(|t| unix_ms() > t + WAKE_LATE_MS) {
             self.wakes = None;
@@ -957,18 +971,18 @@ impl Device {
                 changed = true;
             }
             if l.session.is_none() || older(l.since, RENEW) {
-                self.hello(link, keys, stamp, tx);
+                self.hello(link, keys, clock, tx);
             }
             if self.links[link as usize].session.is_some() && older(self.links[link as usize].last_ping, PING) {
                 self.ping(link, tx);
             }
         }
-        self.requests(tx);
+        self.requests(clock, tx);
         changed
     }
 
     /// Starts a handshake when it is time for the next try.
-    fn hello(&mut self, link: Link, keys: &Keypair, stamp: &mut u64, tx: &Outputs) {
+    fn hello(&mut self, link: Link, keys: &Keypair, clock: &mut Clock, tx: &Outputs) {
         let l = &mut self.links[link as usize];
         let known = l.path.clone();
         // Without an address Wi-Fi asks the whole network, unless the device said it is not on any.
@@ -991,7 +1005,7 @@ impl Device {
         l.failures += 1;
 
         // The device accepts only growing timestamps, which stops replayed hellos.
-        *stamp = unix_ms().max(*stamp + 1);
+        let stamp = clock.next(unix_ms());
         let session = u32::from_le_bytes(*random().first_chunk().expect("32 bytes"));
         let mut out = [0; 5 + 8 + noise::OVERHEAD];
         out[0] = packet::HELLO;
@@ -1051,7 +1065,7 @@ impl Device {
         self.seal(link, &ping, tx);
     }
 
-    fn requests(&mut self, tx: &Outputs) {
+    fn requests(&mut self, clock: &mut Clock, tx: &Outputs) {
         let live = self.live();
         if live.is_empty() {
             for r in self.queue.drain(..).chain(self.in_flight.take().map(|f| f.request)) {
@@ -1064,8 +1078,7 @@ impl Device {
         if self.in_flight.is_none()
             && let Some(request) = self.queue.pop_front()
         {
-            self.last_request = unix_ms().max(self.last_request + 1);
-            self.in_flight = Some(InFlight { id: self.last_request, request, attempts: 0, sent: None });
+            self.in_flight = Some(InFlight { id: clock.next(unix_ms()), request, attempts: 0, sent: None });
         }
         let Some(f) = &mut self.in_flight else { return };
         if !older(f.sent, RETRY) {

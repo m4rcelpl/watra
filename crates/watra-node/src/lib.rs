@@ -152,12 +152,19 @@ struct Setup {
     bluetooth: Option<Key>,
 }
 
+/// A session of the hub.
+struct Talk {
+    session: Session,
+    /// How far the clock of the hub is ahead of ours, from the stamp of its hello.
+    ahead: u64,
+}
+
 #[derive(Default)]
 struct LinkState {
-    active: Option<Session>,
+    active: Option<Talk>,
     /// Answered, but the hub has not proven yet that it received the answer. A replayed
     /// hello ends here and never disturbs the active session.
-    pending: Option<Session>,
+    pending: Option<Talk>,
     newest_hello: u64,
     next_hello_at: u64,
     last_rx: u64,
@@ -517,21 +524,24 @@ impl<P: Platform> Node<P> {
         out[0] = packet::ANSWER;
         out[1..5].copy_from_slice(&id);
         let (keys, _) = responder.answer(self.platform.random(), &[], &mut out[5..])?;
-        state.pending = Some(Session::new(u32::from_le_bytes(id), keys));
+        let session = Session::new(u32::from_le_bytes(id), keys);
+        state.pending = Some(Talk { session, ahead: stamp.wrapping_sub(now) });
         self.platform.send(link, &out);
         Ok(())
     }
 
     fn data(&mut self, link: Link, packet: &mut [u8]) -> Result<(), Rejected> {
         let id = session_id(packet).ok_or(Rejected)?;
+        let now = self.platform.now_ms();
         let state = &mut self.links[link as usize];
-        let fresh = state.pending.as_ref().is_some_and(|s| s.id == id);
-        let session = if fresh { &mut state.pending } else { &mut state.active };
-        let plain = session.as_mut().ok_or(Rejected)?.open(packet)?;
+        let fresh = state.pending.as_ref().is_some_and(|t| t.session.id == id);
+        let talk = if fresh { &mut state.pending } else { &mut state.active }.as_mut().ok_or(Rejected)?;
+        let plain = talk.session.open(packet)?;
+        let hub_now = now.wrapping_add(talk.ahead);
         if fresh {
             state.active = state.pending.take();
         }
-        state.last_rx = self.platform.now_ms();
+        state.last_rx = now;
         let mut r = Reader(plain);
         match r.u8()? {
             msg::PING => {
@@ -542,14 +552,17 @@ impl<P: Platform> Node<P> {
             msg::REQ => {
                 let (id, op) = (r.u64()?, r.u8()?);
                 let args = r.0.to_vec();
-                self.request(link, id, op, &args);
+                // The number says when the hub made the request. Somebody on the way can let its
+                // pings through and hold back only this, so a session that is alive proves nothing.
+                let late = hub_now.saturating_sub(id) > u64::from(msg::PRESS_MS);
+                self.request(link, id, op, &args, late);
             }
             _ => (),
         }
         Ok(())
     }
 
-    fn request(&mut self, link: Link, id: u64, op: u8, args: &[u8]) {
+    fn request(&mut self, link: Link, id: u64, op: u8, args: &[u8], late: bool) {
         // The hub repeats a request on another link when an answer is late. Execute it once.
         if let Some((_, answer)) = self.answers.iter().find(|a| a.0 == id) {
             let answer = answer.clone();
@@ -557,7 +570,7 @@ impl<P: Platform> Node<P> {
             return;
         }
         // A hub that was just removed only gets the answers that it missed.
-        let stale = self.erased || self.leave_at.is_some() || id <= self.newest_request;
+        let stale = late || self.erased || self.leave_at.is_some() || id <= self.newest_request;
         let out = respond(id, |w| {
             if stale {
                 return Status::Stale;
@@ -848,8 +861,8 @@ impl<P: Platform> Node<P> {
 
     fn seal(&mut self, link: Link, plain: &[u8]) {
         let mut out = vec![0; MAX_PACKET];
-        if let Some(s) = &mut self.links[link as usize].active
-            && let Ok(len) = s.seal(plain, &mut out)
+        if let Some(t) = &mut self.links[link as usize].active
+            && let Ok(len) = t.session.seal(plain, &mut out)
         {
             self.platform.send(link, &out[..len]);
         }

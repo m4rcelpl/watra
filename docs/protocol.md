@@ -30,7 +30,9 @@ Przez Bluetooth sterownik rozgłasza się tylko wtedy, gdy ma huba albo hasło B
 
 Każde działające łącze ma stale własną sesję i ping co 2 sekundy. Hub wybiera kolejno USB, Wi-Fi, Bluetooth. Gdy odpowiedź nie przyjdzie w 400 ms, to samo żądanie idzie następnym łączem.
 
-Żądania mają rosnące numery. Sterownik wykonuje każdy numer raz, na powtórzenie odsyła zapamiętaną odpowiedź, a starszych numerów odmawia. Dlatego napastnik nie może przytrzymać polecenia i wypuścić go później.
+Żądania mają rosnące numery. Sterownik wykonuje każdy numer raz, na powtórzenie odsyła zapamiętaną odpowiedź, a starszych numerów odmawia.
+
+Numer żądania to czas huba w milisekundach, z tego samego zegara co znacznik w `HELLO`. Sterownik zna więc wiek każdego żądania i po 6 s odpowiada `stale`, zamiast je wykonać. Dlatego napastnik nie może przytrzymać polecenia i wypuścić go później, nawet gdy przepuszcza pingi, a zatrzymuje tylko polecenie. Kto opóźni też samo `HELLO`, zyska najwyżej tyle, ile hub czeka na odpowiedź, czyli do 10 s. Zegar huba nigdy się nie cofa, także gdy ktoś przestawi czas w komputerze.
 
 Stan sterownik wysyła wszystkimi żywymi łączami naraz. Hub bierze pierwszą kopię.
 

@@ -158,7 +158,7 @@ impl Rig {
         let (i, _) = Initiator::start(
             &self.hub,
             &self.node.keys.public,
-            [stamp as u8 + 100; 32],
+            [(stamp as u8).wrapping_add(100); 32],
             &link.prologue(),
             &stamp.to_le_bytes(),
             &mut out[5..],
@@ -257,6 +257,55 @@ fn repeated_request_on_another_link_runs_once() {
 }
 
 #[test]
+fn a_request_held_back_on_the_way_does_nothing() {
+    const HUB: u64 = 1_800_000_000_000;
+    const LIMIT: u64 = msg::PRESS_MS as u64;
+    // A pin without a control, and what else the hub may ask for. With `proven` the session has
+    // been used before, otherwise the held packet is its first one.
+    let on = [&[PIN_A][..], &1i32.to_le_bytes()].concat();
+    for (op, args) in [(Op::Set, &on[..]), (Op::Reset, &[])] {
+        for (proven, pings, wait, done) in [
+            (true, false, LIMIT, true),
+            (true, false, LIMIT + 1, false),
+            (true, false, 7_200_000, false),
+            // The attacker lets the pings through, so the session never looks dead.
+            (true, true, 20_000, false),
+            (false, false, LIMIT, true),
+            (false, false, LIMIT + 1, false),
+        ] {
+            let mut r = Rig::paired();
+            let (start, mut s) = (r.node.platform.now_ms(), r.connect(Link::Wifi, HUB));
+            let hub_now = |r: &Rig| HUB + r.node.platform.now_ms() - start;
+            if proven {
+                let id = hub_now(&r);
+                assert_eq!(r.request(Link::Wifi, &mut s, id, Op::Info, &[]), Status::Ok);
+                r.tick(1);
+            }
+            let id = hub_now(&r);
+            let mut held = web_packet(&mut s, id, op, args);
+            for _ in 0..if pings { wait / 2000 } else { 0 } {
+                r.tick(2000);
+                let mut ping = vec![0; 64];
+                let n = s.seal(&[msg::PING, 0, 0, 0, 0], &mut ping).unwrap();
+                assert!(r.node.receive(Link::Wifi, &mut ping[..n]));
+            }
+            r.tick(id + wait - hub_now(&r));
+            // A newer hello whose answer never arrives makes nothing younger.
+            if proven {
+                let (_, mut m) = r.hello(Link::Wifi, hub_now(&r), 7);
+                assert!(r.node.receive(Link::Wifi, &mut m));
+            }
+            r.node.platform.sent.clear();
+            r.node.receive(Link::Wifi, &mut held);
+            let (_, mut a) = r.node.platform.sent.pop().unwrap();
+            let status = if done { Status::Ok } else { Status::Stale };
+            assert_eq!(s.open(&mut a).unwrap()[9], status as u8, "{op:?} {proven} {pings} {wait}");
+            assert_eq!(r.node.platform.pins[0] == 1 || r.node.erased, done);
+        }
+    }
+}
+
+#[test]
 fn state_goes_out_on_every_live_link() {
     let mut r = Rig::paired();
     let (mut usb, mut ble) = (r.connect(Link::Usb, 1), r.connect(Link::Ble, 2));
@@ -320,7 +369,9 @@ fn sleeps_after_a_report_and_later_after_a_command() {
     r.tick(SEARCH_MS + COMMAND_MS);
     assert!(!says_goodbye(&mut r, Link::Ble, &mut s));
 
-    assert_eq!(r.request(Link::Ble, &mut s, 2, Op::Set, &switch(1)), Status::Ok);
+    // The hub numbers its requests with the time.
+    let later = SEARCH_MS + COMMAND_MS;
+    assert_eq!(r.request(Link::Ble, &mut s, later, Op::Set, &switch(1)), Status::Ok);
     let config = r.node.platform.saved.take().unwrap().0;
     assert!(config.power_save && r.node.platform.writes == 0);
     r.tick(COMMAND_MS - 1);
