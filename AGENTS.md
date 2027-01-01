@@ -79,7 +79,17 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 
 ## Praca
 
-- Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh esp32c6` albo `nanoc6` (najpierw zatrzymaj hub).
+- Przed commitem: `tools/check.sh --changed`, czyli tylko to, co zmiana mogła zepsuć. Przed scaleniem do `main` raz pełne `tools/check.sh`. Nie powtarzamy sprawdzenia, jeśli od ostatniego nic się nie zmieniło.
+- Płytka: raz, na końcu zadania, gdy kod jest gotowy i przeszedł `tools/check.sh`, i tylko gdy zmiana trafia do firmware'u. Wtedy `tools/flash.sh esp32c6` albo `nanoc6` (najpierw zatrzymaj hub). Wcześniej używamy symulatora. Częściej wgrywamy tylko wtedy, gdy błąd widać wyłącznie na sprzęcie (radio, usypianie, piny).
+- Recenzja przez innego agenta, zawsze jeden recenzent naraz. Te limity mają pierwszeństwo przed skillami (`sol-loop`, `full-send`), a więcej rund lub recenzentów tylko na wyraźną prośbę właściciela:
+
+  | Zmiana | Rundy |
+  |---|---|
+  | Teksty, dokumentacja, CSS, komentarze | 0 |
+  | Zwykła zmiana, także w firmwarze | 1. Poprawki sprawdza autor testem, bez kolejnej rundy |
+  | Kryptografia, logowanie, uprawnienia, parowanie, aktualizacje (OTA) | do 3. Kolejna tylko po istotnej poprawce, nigdy dla drobiazgów |
+
+  Jeśli po ostatniej rundzie zostaje istotny problem, nie scalamy, tylko pytamy właściciela.
 - Nowa płytka z ESP32-C6 to wiersz w `firmware/boards.txt` (nazwa cechy i model), taka sama cecha w `firmware/Cargo.toml` oraz jej piny i model w `firmware/src/board.rs`. Budowanie, testy, instalator w panelu, wydania i aktualizacje bez kabla biorą ją z tej listy. Nie wpisujemy płytek nigdzie indziej.
 - Wydanie (`tools/release.sh`) obejmuje wybrane modele lub wszystkie (`all`). Wydanie stabilne wymaga uruchomienia obrazu na każdym wybranym modelu. Wydanie wstępne (`--preview`) można podpisać bez sprzętu i opublikować jako GitHub prerelease do ręcznych testów, bez aktualizacji kanału stabilnego. Zmiany wspólne wydajemy dla wszystkich modeli, których dotyczą.
 - Bez sprzętu: `cargo run -p watra-sim -- /tmp/sim.sock "Test"` i `cargo run -p watra-hub -- --simulator /tmp/sim.sock`.

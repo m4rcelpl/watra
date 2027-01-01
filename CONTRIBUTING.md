@@ -2,7 +2,7 @@
 
 Report vulnerabilities [privately](SECURITY.md). For other changes, read the
 [repository rules](AGENTS.md), keep the change focused and run `tools/check.sh`
-before committing. Describe your tests and say what you verified on hardware
+before opening a pull request. Describe your tests and say what you verified on hardware
 and what you could not test. Never include secrets or local device settings.
 
 ## Licensing contributions

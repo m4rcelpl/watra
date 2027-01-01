@@ -12,5 +12,9 @@ license = "BSD-3-Clause"
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# Without it the cryptography takes most of the time of the tests.
+[profile.dev]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
