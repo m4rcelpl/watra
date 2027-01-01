@@ -7,7 +7,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 use watra_proto::codec::{Reader, Writer};
-use watra_proto::crypto::{Key, Rejected, sha256};
+use watra_proto::crypto::{Key, Rejected, device_id, sha256};
 
 use crate::{
     apple::Apple,
@@ -63,6 +63,9 @@ pub struct Config {
     pub shares: Vec<Share>,
     /// The control in Apple Home, and who may use it there.
     pub apple: Option<Apple>,
+    /// `device_id` of those phones and links whose key only works at home. It lies in a browser that got the page
+    /// without HTTPS, so somebody in another network could pretend to be this device and read it.
+    pub at_home: Vec<[u8; 4]>,
 }
 
 /// As many as fit into one field of the settings.
@@ -86,7 +89,14 @@ impl Config {
             last_control: 0,
             shares: Vec::new(),
             apple: None,
+            at_home: Vec::new(),
         }
+    }
+
+    /// Takes the marks of keys away that are not here any more.
+    pub fn tidy(&mut self) {
+        let Self { phones, shares, at_home, .. } = self;
+        at_home.retain(|id| phones.iter().chain(shares.iter().map(|s| &s.key)).any(|k| device_id(k) == *id));
     }
 
     fn encode(&self) -> Result<Vec<u8>, Rejected> {
@@ -117,6 +127,7 @@ impl Config {
         if let Some(a) = &self.apple {
             a.write(&mut w);
         }
+        w.bytes(&self.at_home.concat());
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -152,6 +163,8 @@ impl Config {
         let shares = (0..r.u8().unwrap_or(0)).map(|_| Share::read(&mut r)).collect::<Result<_, _>>()?;
         // And those from before Apple Home here.
         let apple = r.u8().is_ok_and(|v| v != 0).then(|| Apple::read(&mut r)).transpose()?;
+        // And those from before keys that only work at home here.
+        let at_home = r.bytes().map(|ids| ids.as_chunks().0.to_vec()).unwrap_or_default();
         Ok(Self {
             secret,
             hub,
@@ -167,6 +180,7 @@ impl Config {
             last_control,
             shares,
             apple,
+            at_home,
         })
     }
 }
@@ -312,6 +326,7 @@ mod tests {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
         for _ in [
+            "at_home",
             "apple",
             "shares",
             "controls",
@@ -340,7 +355,7 @@ mod tests {
     /// If this fails, firmware that is out there cannot read the settings any more. See the top.
     #[test]
     fn the_format_only_grows_at_the_end() {
-        let parts: [&[u8]; 22] = [
+        let parts: [&[u8]; 23] = [
             &[1],
             &[7; 32],
             &[&[32], &[8; 32][..]].concat(),
@@ -363,6 +378,7 @@ mod tests {
             b"\x01\xc9\x0a482-19-375\x01\x02ab",
             &[11; 32],
             &[1],
+            &[8, 1, 2, 3, 4, 5, 6, 7, 8],
         ];
         let c = Config {
             hub: Some([8; 32]),
@@ -382,6 +398,7 @@ mod tests {
                 code: "482-19-375".into(),
                 pairings: vec![Pairing { id: "ab".into(), key: [11; 32], admin: true }],
             }),
+            at_home: vec![[1, 2, 3, 4], [5, 6, 7, 8]],
             ..Config::new([7; 32])
         };
         let mut body = parts.concat();
@@ -476,6 +493,7 @@ mod tests {
                 code: text(10),
                 pairings: (0..PAIRINGS as u8).map(|n| Pairing { id: text(36), key: [n; 32], admin: true }).collect(),
             }),
+            at_home: vec![[1; 4]; PHONES + SHARES],
             ..Config::new([7; 32])
         };
         let (mut store, _) = Store::open(Ram(vec![vec![0xff; SECTOR]; 2]));

@@ -14,6 +14,7 @@ mod platform;
 mod radio;
 mod slots;
 mod starts;
+mod tries;
 mod usb;
 
 use alloc::{format, vec::Vec};
@@ -172,7 +173,7 @@ fn main() -> ! {
     // Not earlier, so that the short wakes stay dark.
     board.health = Some(Health::Busy);
     board.poll(platform::now_ms());
-    let mut wifi = radio::Wifi::new();
+    let mut wifi = radio::Wifi::new(Random::new(&platform::random_key(&mut random)));
     wifi.apply(config.wifi.as_ref());
     wifi.apply_tunnel(config.tunnel.as_ref());
 
@@ -252,18 +253,22 @@ fn main() -> ! {
                     if hub {
                         ble.hub = Some(conn);
                     }
-                    if let Some(a) = &answer {
-                        ble.send_to(conn, a);
+                    // No phone has the number of the device itself, so that one stands for the hub.
+                    let who = if hub { Some(node.id()) } else { answer.as_ref().and_then(|a| node.proven_by(a)) };
+                    // Before the answer, which may be longer than what a stranger gets.
+                    if let Some(who) = who {
+                        node.platform.ble.trust(conn, who);
                     }
-                    if hub || answer.is_some_and(|a| watra_node::is_proof(&a)) {
-                        ble.trust(conn);
+                    if let Some(a) = &answer {
+                        node.platform.ble.send_to(conn, a);
                     }
                 }
             }
         }
-        let home = node.serves(Place::Home);
-        for mut from in node.platform.wifi.poll_web(home) {
-            let answer = node.receive_web(Place::Home, &mut from.packet.data);
+        let (home, setup) = (node.serves(Place::Home), node.serves(Place::Setup));
+        for mut from in node.platform.wifi.poll_web(home, setup) {
+            let place = if from.portal { Place::Setup } else { Place::Home };
+            let answer = node.receive_web(place, &mut from.packet.data);
             node.platform.wifi.answer_web(&from, answer);
         }
         let internet = node.serves(Place::Internet);

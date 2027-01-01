@@ -14,7 +14,7 @@ tools/build-bridge.sh                    # opcjonalnie, tylko macOS
 cargo run --release -p watra-hub         # uruchom panel na komputerze
 ```
 
-Hub wypisze adres z kluczem dostępu. Uruchamiaj go w katalogu repozytorium albo wskaż oprogramowanie opcją `--firmware`.
+Hub uruchomiony w terminalu wypisze adres z kluczem dostępu. Gdy jego wyjście idzie do pliku albo dziennika, poda tylko miejsce klucza: `~/.watra/access.key`. Uruchamiaj go w katalogu repozytorium albo wskaż oprogramowanie opcją `--firmware`.
 
 Przy pierwszym uruchomieniu macOS zapyta, czy „Watra Bluetooth” może używać Bluetooth. Bez zgody działa USB i Wi-Fi.
 
@@ -34,7 +34,7 @@ Jeśli na płytce jest już Watra bez PIN-u i parowania, połącz się z siecią
 
 Otwórz adres sterownika albo `http://watra-<identyfikator>.local` i podaj PIN. Przeglądarka zapamiętuje dostęp. Przycisk **EN** zmienia język na angielski, a **PL** przywraca polski. Zmiana odświeża stronę, więc najpierw zapisz formularz. Panel ma trzy zakładki: **Sterowanie**, **Piny** i **Ustawienia**. Na górze widać, czy działa Wi-Fi, dostęp z internetu i Bluetooth: zielona kropka znaczy, że tak. Dotknięcie prowadzi od razu do ustawień tego połączenia.
 
-- PIN ma co najmniej 6 znaków, mogą to być też litery. Oczywiste, jak `123456`, są odrzucane. Zmiana PIN-u wylogowuje wszystkie inne telefony.
+- PIN ma co najmniej 6 znaków, w tym 4 różne. Telefon pokazuje klawiaturę z cyframi, a **PIN z literami** przełącza ją na pełną. Oczywiste, jak `123456`, są odrzucane. Zmiana PIN-u wylogowuje wszystkie inne telefony.
 - Po 5 błędnych próbach logowanie zamyka się na 30 s, a każda następna wydłuża przerwę, najwyżej do godziny.
 - Nie pamiętasz PIN-u albo zmieniłeś router? Przytrzymaj przycisk BOOT przez 10 sekund. Dioda miga na czerwono, a potem sterownik wraca do ustawień fabrycznych. Bez kasowania ustawienia zmienisz z huba po kablu albo przez Bluetooth telefonem, który zalogował się wcześniej PIN-em.
 

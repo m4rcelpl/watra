@@ -8,6 +8,7 @@ use alloc::{borrow::Cow, collections::VecDeque, vec::Vec};
 
 use crate::wire::{TCP, be16, be32, checksum, headers, pseudo_sum};
 use crate::{Endpoint, Ip, MAX_FRAME, Mac, Transmit};
+use watra_proto::crypto::{Key, sha256};
 
 /// A browser opens up to six at once.
 const CONNECTIONS: usize = 8;
@@ -29,6 +30,9 @@ const HANDSHAKE_TRIES: u8 = 4;
 /// A quiet connection is closed after this long, and forgotten a little later.
 const IDLE_MS: u64 = 20_000;
 const FORGET_MS: u64 = 30_000;
+/// Time for the whole request. Whoever sends it byte by byte would otherwise keep a place for ever, and
+/// there are only a few.
+const REQUEST_MS: u64 = 5_000;
 /// A stream may be quiet for days. After the first time we ask whether the other side is still
 /// there, and again after the second one, until it is gone.
 const ASK_MS: u64 = 60_000;
@@ -211,6 +215,8 @@ pub struct Connection {
     /// The peer has no room. Send one byte to learn when this changes.
     probe: bool,
     active_at: u64,
+    /// Since when a request lies here that is not complete.
+    began: Option<u64>,
 }
 
 impl Connection {
@@ -411,6 +417,12 @@ impl Connection {
         if self.open && !self.outgoing && !self.stream && quiet >= IDLE_MS && self.queued == 0 {
             self.closing = true;
         }
+        if !self.stream && !self.outgoing {
+            // Whoever reads the input has taken every complete request by now.
+            let partial = !self.input.is_empty() && self.queued == 0;
+            self.began = partial.then(|| self.began.unwrap_or(now));
+            self.closing |= self.began.is_some_and(|at| now.saturating_sub(at) >= REQUEST_MS);
+        }
         if self.stream && self.open && !self.closing && quiet >= ASK_MS && now >= self.ask_at {
             self.ask_at = now + ASK_AGAIN_MS;
             // A number from before has to be answered, RFC 9293 3.8.4.
@@ -501,7 +513,7 @@ impl Connection {
     fn is_spare(&self) -> bool {
         // A quiet stream is still in use. One that we close must not stay because the end of it is
         // never confirmed.
-        let done = if self.stream { self.closing } else { self.queued == 0 && self.input.is_empty() };
+        let done = if self.stream { self.closing } else { self.queued == 0 && (self.closing || self.input.is_empty()) };
         !self.outgoing && (!self.open || done)
     }
 }
@@ -512,12 +524,12 @@ pub struct Tcp {
     streams: bool,
     connections: Vec<Connection>,
     last_id: u32,
-    seed: u32,
+    key: Key,
 }
 
 impl Tcp {
     pub(crate) fn new(port: u16) -> Self {
-        Self { port, streams: false, connections: Vec::new(), last_id: 0, seed: 0 }
+        Self { port, streams: false, connections: Vec::new(), last_id: 0, key: [0; 32] }
     }
 
     /// For connections that last for days.
@@ -525,10 +537,19 @@ impl Tcp {
         Self { streams: true, ..Self::new(0) }
     }
 
-    /// `seed` makes the first sequence numbers hard to guess.
-    pub(crate) fn start(&mut self, seed: u32) {
+    /// `key` must be secret and random. It makes the first sequence numbers impossible to guess.
+    pub(crate) fn start(&mut self, key: Key) {
         self.clear();
-        self.seed = seed;
+        self.key = key;
+    }
+
+    /// The first sequence number, RFC 6528. Whoever connects learns only the one of their own addresses. The
+    /// clock keeps late segments of an earlier conversation out of a new one.
+    fn first(&self, now: u64, path: &Path) -> u32 {
+        let [a, b] = path.port.to_be_bytes();
+        let [c, d] = path.peer.port.to_be_bytes();
+        let [w, x, y, z, ..] = sha256(&[&self.key, &path.ip, &path.peer.ip, &[a, b, c, d]]);
+        u32::from_be_bytes([w, x, y, z]).wrapping_add((now as u32).wrapping_mul(250))
     }
 
     pub(crate) fn clear(&mut self) {
@@ -579,8 +600,7 @@ impl Tcp {
 
     fn add(&mut self, now: u64, path: Path, s: &Segment, outgoing: bool) -> u32 {
         self.last_id = self.last_id.wrapping_add(1);
-        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223 ^ now as u32);
-        let first = self.seed;
+        let first = self.first(now, &path);
         self.connections.push(Connection {
             id: self.last_id,
             path,
@@ -613,6 +633,7 @@ impl Tcp {
             tries: 0,
             probe: false,
             active_at: now,
+            began: None,
         });
         self.last_id
     }

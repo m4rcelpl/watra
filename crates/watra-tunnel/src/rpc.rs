@@ -22,7 +22,10 @@ const BOOTSTRAP: u16 = 8;
 const WHO: u32 = 0;
 const REGISTER: u32 = 1;
 
-const MAX_WORDS: usize = 2048;
+/// In one message, in all segments together.
+const MAX_WORDS: u64 = 2048;
+/// The reason of a refusal. It is stored and shown, and the device has little memory.
+const MAX_REASON: usize = 200;
 
 /// Writes a message with one segment. Every pointer is known by the number of its word.
 struct Builder(Vec<[u8; 8]>);
@@ -130,13 +133,14 @@ impl<'a> Message<'a> {
         if count >= 16 {
             return Err(Rejected);
         }
+        // All sizes before any content, or sixteen segments could make us wait for a lot of it.
+        let Some(sizes) = (1..=count + 1).map(size).collect::<Option<Vec<_>>>() else { return Ok(None) };
+        if sizes.iter().map(|words| *words as u64).sum::<u64>() > MAX_WORDS {
+            return Err(Rejected);
+        }
         let mut at = (4 * (count + 2)).next_multiple_of(8);
         let mut segments = Vec::new();
-        for i in 0..=count {
-            let Some(words) = size(1 + i) else { return Ok(None) };
-            if words > MAX_WORDS {
-                return Err(Rejected);
-            }
+        for words in sizes {
             let Some(segment) = input.get(at..at + 8 * words) else { return Ok(None) };
             segments.push(segment);
             at += 8 * words;
@@ -195,7 +199,9 @@ impl<'a> Message<'a> {
         let start = at.checked_mul(8).ok_or(Rejected)?;
         let end = start.checked_add(len - 1).ok_or(Rejected)?;
         let raw = self.0.get(segment).and_then(|s| s.get(start..end)).ok_or(Rejected)?;
-        Ok(String::from_utf8_lossy(raw).into_owned())
+        let mut text = String::from_utf8_lossy(&raw[..raw.len().min(MAX_REASON)]).into_owned();
+        text.truncate(text.floor_char_boundary(MAX_REASON));
+        Ok(text)
     }
 
     /// Returns whether this message is the answer that ends the registration.

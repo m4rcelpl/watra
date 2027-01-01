@@ -5,9 +5,14 @@ use watra_proto::crypto::Rejected;
 
 /// What the peer may remember, by default.
 const TABLE: usize = 4096;
-/// All headers of one request together, unpacked. One byte can stand for a whole table entry,
-/// so without a limit a short block would keep the device busy for long.
+/// All headers of one request together, unpacked. A request with more is refused.
 const MAX_HEADERS: usize = 64 * 1024;
+/// One byte can stand for a whole table entry, so without a limit a short block would keep the
+/// device busy for long. Nobody on the internet gets this much through Cloudflare.
+const MAX_WORK: usize = 1024 * 1024;
+/// The longest packed text that we keep until it is complete. The shortest code has 5 bits and
+/// the longest 30, so unpacked a longer one never fits into the table, and we need not read it.
+const MAX_TEXT: usize = 16 * 1024;
 
 #[rustfmt::skip]
 static STATIC: [(&str, &str); 61] = [
@@ -63,16 +68,63 @@ pub struct Decoder {
     limit: Option<usize>,
 }
 
+/// Headers of one request, which may come in many parts.
+#[derive(Default)]
+pub struct Block {
+    /// The beginning of a header that is not complete yet.
+    rest: Vec<u8>,
+    /// How much of a long value still comes.
+    skip: usize,
+    total: usize,
+}
+
+impl Block {
+    pub fn is_complete(&self) -> bool {
+        self.rest.is_empty() && self.skip == 0
+    }
+
+    /// Then not all of them were handed over.
+    pub fn is_too_large(&self) -> bool {
+        self.total > MAX_HEADERS
+    }
+}
+
+enum Bad {
+    /// The rest is not here yet.
+    Cut,
+    Wrong,
+}
+
+impl From<Rejected> for Bad {
+    fn from(_: Rejected) -> Self {
+        Bad::Wrong
+    }
+}
+
+/// What one step of reading found.
+enum Found {
+    Limit(usize),
+    Header {
+        header: Header,
+        keep: bool,
+    },
+    /// A value of this length, too long for everybody.
+    Long {
+        len: usize,
+        keep: bool,
+    },
+}
+
 fn weight(h: &Header) -> usize {
     h.0.len() + h.1.len() + 32
 }
 
 /// A number that starts in the low `bits` of the first byte.
-fn number(input: &mut &[u8], bits: u32) -> Result<usize, Rejected> {
+fn number(input: &mut &[u8], bits: u32) -> Result<usize, Bad> {
     let mut next = || {
-        let (first, rest) = input.split_first().ok_or(Rejected)?;
+        let (first, rest) = input.split_first().ok_or(Bad::Cut)?;
         *input = rest;
-        Ok(usize::from(*first))
+        Ok::<_, Bad>(usize::from(*first))
     };
     let mask = (1 << bits) - 1;
     let mut n = next()? & mask;
@@ -84,15 +136,18 @@ fn number(input: &mut &[u8], bits: u32) -> Result<usize, Rejected> {
                 return Ok(n);
             }
         }
-        return Err(Rejected);
+        return Err(Bad::Wrong);
     }
     Ok(n)
 }
 
-fn text(input: &mut &[u8]) -> Result<String, Rejected> {
+fn text(input: &mut &[u8]) -> Result<String, Bad> {
     let packed = input.first().is_some_and(|b| b & 0x80 != 0);
     let len = number(input, 7)?;
-    let (raw, rest) = input.split_at_checked(len).ok_or(Rejected)?;
+    if len > MAX_TEXT {
+        return Err(Bad::Wrong);
+    }
+    let (raw, rest) = input.split_at_checked(len).ok_or(Bad::Cut)?;
     *input = rest;
     let raw = if packed { unpack(raw)? } else { raw.to_vec() };
     // Other bytes are allowed in values, but in none that we look at.
@@ -137,46 +192,89 @@ impl Decoder {
         }
     }
 
+    /// Reads one header, or a change of the table, and changes nothing yet.
+    fn next(&self, input: &mut &[u8]) -> Result<Found, Bad> {
+        let first = *input.first().ok_or(Bad::Cut)?;
+        if first & 0xe0 == 0x20 {
+            let limit = number(input, 5)?;
+            return if limit > TABLE { Err(Bad::Wrong) } else { Ok(Found::Limit(limit)) };
+        }
+        let (bits, keep) = match first {
+            0x80.. => (7, false),
+            0x40.. => (6, true),
+            _ => (4, false),
+        };
+        let index = number(input, bits)?;
+        if first >= 0x80 {
+            return Ok(Found::Header { header: self.get(index)?, keep });
+        }
+        let name = if index == 0 { text(input)? } else { self.get(index)?.0 };
+        let mut value = *input;
+        let len = number(&mut value, 7)?;
+        if len > MAX_TEXT {
+            *input = value;
+            return Ok(Found::Long { len, keep });
+        }
+        Ok(Found::Header { header: (name, text(input)?), keep })
+    }
+
     /// Every block must go through here, also of a refused request: later ones build on it.
-    pub fn decode(&mut self, mut block: &[u8], mut take: impl FnMut(String, String)) -> Result<(), Rejected> {
-        let mut total = 0;
-        while let Some(first) = block.first() {
-            if *first & 0xe0 == 0x20 {
-                let limit = number(&mut block, 5)?;
-                if limit > TABLE {
-                    return Err(Rejected);
-                }
-                self.limit = Some(limit);
-                self.shrink(limit);
-                continue;
-            }
-            let (bits, keep) = match first {
-                0x80.. => (7, false),
-                0x40.. => (6, true),
-                _ => (4, false),
+    pub fn decode(
+        &mut self,
+        block: &mut Block,
+        part: &[u8],
+        mut take: impl FnMut(String, String),
+    ) -> Result<(), Rejected> {
+        let skipped = block.skip.min(part.len());
+        block.skip -= skipped;
+        block.rest.extend(&part[skipped..]);
+        let data = core::mem::take(&mut block.rest);
+        let mut input = &data[..];
+        while !input.is_empty() {
+            let mut after = input;
+            let found = match self.next(&mut after) {
+                Ok(found) => found,
+                Err(Bad::Cut) => break,
+                Err(Bad::Wrong) => return Err(Rejected),
             };
-            let known = *first >= 0x80;
-            let index = number(&mut block, bits)?;
-            let header = if known {
-                self.get(index)?
-            } else {
-                let name = if index == 0 { text(&mut block)? } else { self.get(index)?.0 };
-                (name, text(&mut block)?)
-            };
-            if keep {
-                let limit = self.limit.unwrap_or(TABLE);
-                self.shrink(limit.saturating_sub(weight(&header)));
-                if weight(&header) <= limit {
-                    self.size += weight(&header);
-                    self.recent.push_front(header.clone());
+            input = after;
+            match found {
+                Found::Limit(limit) => {
+                    self.limit = Some(limit);
+                    self.shrink(limit);
+                    block.total += 32;
+                }
+                Found::Long { len, keep } => {
+                    // What does not fit pushes everything else out.
+                    if keep {
+                        self.shrink(0);
+                    }
+                    let here = len.min(input.len());
+                    input = &input[here..];
+                    block.skip = len - here;
+                    block.total += len;
+                }
+                Found::Header { header, keep } => {
+                    let weight = weight(&header);
+                    if keep {
+                        let limit = self.limit.unwrap_or(TABLE);
+                        self.shrink(limit.saturating_sub(weight));
+                        if weight <= limit {
+                            self.size += weight;
+                            self.recent.push_front(header.clone());
+                        }
+                    }
+                    block.total += weight;
+                    if !block.is_too_large() {
+                        take(header.0, header.1);
+                    }
                 }
             }
-            total += weight(&header);
-            if total > MAX_HEADERS {
+            if block.total > MAX_WORK {
                 return Err(Rejected);
             }
-            take(header.0, header.1);
         }
+        block.rest = input.to_vec();
         Ok(())
     }
 }
@@ -205,9 +303,10 @@ mod tests {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
-    fn all(d: &mut Decoder, block: &[u8]) -> Result<Vec<Header>, Rejected> {
-        let mut list = Vec::new();
-        d.decode(block, |name, value| list.push((name, value))).map(|()| list)
+    fn all(d: &mut Decoder, data: &[u8]) -> Result<Vec<Header>, Rejected> {
+        let (mut list, mut block) = (Vec::new(), Block::default());
+        d.decode(&mut block, data, |name, value| list.push((name, value)))?;
+        if block.is_complete() { Ok(list) } else { Err(Rejected) }
     }
 
     /// The three requests of RFC 7541, C.4.
@@ -243,6 +342,38 @@ mod tests {
     }
 
     #[test]
+    fn reads_headers_in_any_parts() {
+        let data = hex("828684418cf1e3c2e5f23a6ba0ab90f4ff408825a849e95ba97d7f8925a849e95bb8e8b4bf3fe11f");
+        let whole = all(&mut Decoder::default(), &data).unwrap();
+        for size in 1..data.len() {
+            let (mut d, mut block, mut list) = (Decoder::default(), Block::default(), Vec::new());
+            for part in data.chunks(size) {
+                d.decode(&mut block, part, |name, value| list.push((name, value))).unwrap();
+            }
+            assert!(block.is_complete() && list == whole && d.recent.len() == 2);
+        }
+    }
+
+    #[test]
+    fn a_very_long_value_is_not_kept() {
+        for (kind, left) in [(0x40, 0), (0, 1)] {
+            let mut d = Decoder::default();
+            all(&mut d, &[0x40, 1, b'a', 1, b'b']).unwrap();
+            // A value with 100000 bytes, and another header after it.
+            let mut data = vec![kind, 1, b'c', 127, 0xa1, 0x8c, 0x06];
+            data.extend([b'x'; 100_000]);
+            data.push(0x82);
+            let (mut block, mut list) = (Block::default(), Vec::new());
+            for part in data.chunks(7000) {
+                d.decode(&mut block, part, |name, _| list.push(name)).unwrap();
+                assert!(block.rest.len() < 10);
+            }
+            assert!(block.is_complete() && block.is_too_large() && list.is_empty());
+            assert_eq!(d.recent.len(), left);
+        }
+    }
+
+    #[test]
     fn limits_and_garbage() {
         // An entry outside of the table, a table that is too large, a cut string, wrong padding.
         for bad in ["ff00", "3fe21f", "0005616263", "000181ff", "8080"] {
@@ -251,6 +382,12 @@ mod tests {
         // A few bytes must not become a lot of memory.
         let mut bomb = vec![0x40, 1, b'a', 127, 0x81, 0x1e];
         bomb.extend([b'x'; 3968]);
+        bomb.extend([0xbe; 100]);
+        let (mut d, mut block, mut seen) = (Decoder::default(), Block::default(), 0);
+        d.decode(&mut block, &bomb, |_, value| seen += value.len()).unwrap();
+        assert!(block.is_too_large() && seen <= MAX_HEADERS);
+        // Later requests still find what this one has put into the table.
+        assert_eq!(all(&mut d, &[0xbe]).unwrap()[0].1.len(), 3968);
         bomb.extend([0xbe; 1000]);
         assert!(all(&mut Decoder::default(), &bomb).is_err());
         let mut random = 1u32;

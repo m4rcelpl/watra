@@ -282,6 +282,12 @@ td, th { text-align: left; padding: .25rem .5rem .25rem 0; font-weight: 400; }
 .setup input, .login input { background: var(--raised); font-size: 1rem; font-weight: 400; min-height: 48px; }
 .ssid { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .25rem; }
 .ssid button { padding-inline: .375rem; color: var(--ember); font-size: .875rem; min-height: 48px; }
+.lines input.digits, .login input.digits { font-size: 1.5rem; font-weight: 600; letter-spacing: .3em; text-align: center; min-height: 56px; }
+.pin-field { display: grid; grid-template-columns: minmax(0, 1fr); }
+/* Only a phone has another keyboard for digits. */
+.letters { display: none; justify-self: center; color: var(--ember); font-size: .875rem; }
+@media (pointer: coarse) { .letters { display: block; } }
+.login .letters { margin-top: 0; }
 .setup .networks { margin: -.625rem 0 0; }
 .networks button { align-items: center; overflow-wrap: anywhere; text-align: left; padding-inline: .5rem; }
 .networks .small { flex: none; }

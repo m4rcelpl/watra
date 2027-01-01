@@ -12,6 +12,10 @@ function preference() {
 export const locale = preference();
 export const english = locale === "en";
 const messages = {
+  "PIN z literami": "PIN with letters",
+  "PIN z samych cyfr": "PIN with digits only",
+  "Z internetu: ": "From the internet: ",
+  "Zanim podasz tam PIN, sprawdź literę po literze, czy to Twoja domena.": "Before you enter the PIN there, check letter by letter that this is your domain.",
   "Otwórz panel symulatora": "Open simulator panel",
   "wysoki": "high",
   "niski": "low",
@@ -160,7 +164,7 @@ const messages = {
   "Wyślij…": "Share…",
   "Gotowe": "Done",
   "Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz.": "Send the link or let the recipient scan the code. You will only see it once.",
-  "Ten link działa tylko w domowej sieci Wi-Fi.": "This link only works on your home Wi-Fi.",
+  "Ten link działa tylko w domowej sieci Wi-Fi. Otwieraj go tylko tam.": "This link only works on your home Wi-Fi. Open it only there.",
   "Strona zacznie działać, gdy ustawisz PIN w Ustawieniach.": "The page will work once you set a PIN in Settings.",
   "Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili.": "Treat this link like a key. Anyone with it can use the button. Revoke it in the panel at any time.",
   "Wyłączony": "Disabled",
@@ -253,7 +257,6 @@ const messages = {
   "Szybko miga na czerwono": "Flashing red quickly",
   "trzymasz BOOT, zaraz skasuje ustawienia": "BOOT held down, settings will be erased soon",
   "Na co dzień świeci słabo, żeby nie przeszkadzać w nocy. Tutaj zapalisz ją mocno na biało, żeby znaleźć płytkę.": "The LED is normally dim at night. Light it up in bright white to find the board.",
-  "Zeskanuj kod telefonem. Adres działa z każdego miejsca.": "Scan with your phone. This address works anywhere.",
   "Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi.": "Scan with a phone on the same Wi-Fi network.",
   "Kod QR": "QR code",
   "Postęp aktualizacji": "Update progress",

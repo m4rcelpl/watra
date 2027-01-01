@@ -15,6 +15,9 @@ const NO_EVENTS: i32 = -70406;
 const UNKNOWN: i32 = -70409;
 const INVALID: i32 = -70410;
 const FAILED: i32 = -70402;
+/// Parts of one request. There are fewer characteristics than that, and the answer about each one is many times
+/// longer than the question.
+const MAX_PARTS: usize = 16;
 
 struct Characteristic {
     iid: u32,
@@ -99,8 +102,12 @@ pub fn all(id: &str, device: &mut impl Device) -> Json {
 /// `GET /characteristics?id=1.11`. Returns whether all of them could be read, and the answer.
 pub fn get(query: &str, id: &str, events: bool, device: &mut impl Device) -> Option<(bool, Json)> {
     let option = |name: &str| query.split('&').find_map(|q| q.strip_prefix(name)?.strip_prefix('='));
+    let wanted = option("id")?;
+    if wanted.split(',').count() > MAX_PARTS {
+        return None;
+    }
     let mut found = Vec::new();
-    for one in option("id")?.split(',') {
+    for one in wanted.split(',') {
         let (aid, iid) = one.split_once('.')?;
         let (aid, iid): (u32, u32) = (aid.parse().ok()?, iid.parse().ok()?);
         let c = find(Some(aid), Some(iid));
@@ -145,6 +152,11 @@ pub struct Events {
     pub wanted: bool,
     /// The last state that the phone knows.
     pub seen: bool,
+}
+
+/// Whether a write has no more parts than a phone could need.
+pub fn is_short(body: &Json) -> bool {
+    body.get("characteristics").list().len() <= MAX_PARTS
 }
 
 /// `PUT /characteristics`. Returns None when everything worked, or else what happened to each part.

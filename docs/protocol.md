@@ -27,6 +27,7 @@ Przez Bluetooth sterownik rozgłasza się tylko wtedy, gdy ma huba albo hasło B
 - Pierwsza wiadomość niesie rosnący znacznik czasu. Powtórzona jest odrzucana.
 - Nowa sesja zastępuje starą dopiero po pierwszym poprawnym pakiecie danych.
 - Hub odnawia sesję co 30 minut.
+- Fałszywa odpowiedź na handshake niczego nie przerywa: hub czeka dalej na prawdziwą.
 
 ## Redundancja
 
@@ -34,7 +35,7 @@ Każde działające łącze ma stale własną sesję i ping co 2 sekundy. Hub wy
 
 Żądania mają rosnące numery. Sterownik wykonuje każdy numer raz, na powtórzenie odsyła zapamiętaną odpowiedź, a starszych numerów odmawia.
 
-Numer żądania to czas huba w milisekundach, z tego samego zegara co znacznik w `HELLO`. Sterownik zna więc wiek każdego żądania i po 6 s odpowiada `stale`, zamiast je wykonać. Dlatego napastnik nie może przytrzymać polecenia i wypuścić go później, nawet gdy przepuszcza pingi, a zatrzymuje tylko polecenie. Kto opóźni też samo `HELLO`, zyska najwyżej tyle, ile hub czeka na odpowiedź, czyli do 10 s. Zegar huba nigdy się nie cofa, także gdy ktoś przestawi czas w komputerze.
+Numer żądania to czas huba w milisekundach, z tego samego zegara co znacznik w `HELLO`. Sterownik zna więc wiek każdego żądania i po 6 s odpowiada `stale`, zamiast je wykonać. Dlatego napastnik nie może przytrzymać polecenia i wypuścić go później, nawet gdy przepuszcza pingi, a zatrzymuje tylko polecenie. Kto opóźni też samo `HELLO`, zyska najwyżej tyle, ile hub czeka na odpowiedź, czyli do 10 s. Zegar huba nigdy się nie cofa, także gdy ktoś przestawi czas w komputerze. Polecenie, które czekało w hubie ponad 3 s na wolne łącze, w ogóle nie wychodzi.
 
 Stan sterownik wysyła wszystkimi żywymi łączami naraz. Hub bierze pierwszą kopię.
 
@@ -75,7 +76,9 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 
 - Sterownik pamięta do 7 telefonów z PIN-em i do 7 z hasłem Bluetooth. Następny wypiera najstarszy razem z jego sesją. Zmiana PIN-u usuwa wszystkie poza tym, który ją zrobił, a zmiana hasła Bluetooth wszystkie, które się nim zalogowały. Usunięty telefon nie dokończy też zmiany sieci, którą zaczął.
 - Zmiana PIN-u lub hasła Bluetooth, parowanie i koniec pierwszej konfiguracji unieważniają wszystkie rozpoczęte logowania.
-- Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Po piątej błędnej próbie zaczyna się przerwa, która rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu.
+- Sieć domowa, internet i Bluetooth mają osobne liczniki błędnych prób. Po piątej błędnej próbie zaczyna się przerwa, która rośnie od 30 s do godziny. Obcy z internetu nie zablokuje więc logowania w domu. Liczniki przetrwają sen i restart, a zeruje je tylko udane logowanie albo odłączenie zasilania.
+- Hasło ma co najmniej 6 znaków, w tym 4 różne, i nie jest rzędem kolejnych znaków ani częstym wzorem. Tę samą regułę ma strona, żeby powiedzieć o tym od razu.
+- **Klucz powstały bez HTTPS działa tylko w domu.** Strona w sieci domowej idzie zwykłym HTTP, więc klucz telefonu zalogowanego w niej i klucz linku utworzonego dla niej mógłby wykraść ktoś w tej sieci. Sterownik je oznacza i z internetu ani przez Bluetooth ich nie przyjmuje. Klucze sprzed tej zmiany nie mają oznaczenia i działają jak dotąd.
 - Przez Bluetooth obowiązuje osobne hasło. Bez niego telefony nie mają tam wstępu. Samo hasło Bluetooth pozwala tylko oglądać stan i sterować, i tylko przez Bluetooth. Telefon z PIN-em ma pełne prawa na każdym łączu.
 - Nowe hasło idzie do sterownika w zaszyfrowanej sesji, bo to on odrzuca zbyt proste. Trzyma potem tylko weryfikatory, nie same hasła. PIN-u o 6 znakach nie obroni to przed kimś, kto odczyta flash.
 
@@ -84,10 +87,11 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 - Zamiast znacznika czasu, bo zegary telefonów się różnią: powtórzone `HELLO` nie staje się sesją, numery żądań w sesji muszą rosnąć, a sesja bez ruchu wygasa po 10 s, licząc od handshake'u. Przy każdym pakiecie sterownik sprawdza też, czy nadal zna klucz tego telefonu. Polecenie przytrzymane przez napastnika jest potem bezużyteczne.
 - Sesja działa tylko tam, gdzie się zaczęła: w domu, z internetu albo przez Bluetooth.
 - Telefon z PIN-em może wszystko poza tym, co odcięłoby właściciela: nie usunie sieci ani PIN-u i nie włączy usypiania.
+- `POST /packet` przyjmuje pakiety tylko od własnej strony: obcy `Origin` albo `Host` dostaje `403`, więc strona otwarta w tej samej przeglądarce nie użyje jej jako pośrednika.
 - Odrzucony pakiet dostaje `403` bez wyjaśnienia. Milczenie nic by nie dało, bo HTTP i tak zdradza, że sterownik istnieje.
 - Otwarty panel przedłuża czuwanie sterownika w trybie oszczędzania.
 
-Pliki strony są spakowane. Strona wymienia je z numerem wersji w adresie, więc przeglądarka zapamiętuje je na stałe i pyta tylko o samą stronę. Przez HTTPS telefon trzyma kopię całości i otwiera ją od razu, a nową wersję pobiera w tle na następny raz. Własny TCP przyjmuje do 8 połączeń, wysyła pliki prosto z flasha i odrzuca segmenty poza kolejnością. O zgubionych segmentach dowiaduje się z SACK.
+Pliki strony są spakowane. Strona wymienia je z numerem wersji w adresie, więc przeglądarka zapamiętuje je na stałe i pyta tylko o samą stronę. Przez HTTPS telefon trzyma kopię całości i otwiera ją od razu, a nową wersję pobiera w tle na następny raz. Własny TCP przyjmuje do 8 połączeń, a na całe żądanie czeka najwyżej 5 s. Wysyła pliki prosto z flasha i odrzuca segmenty poza kolejnością. O zgubionych segmentach dowiaduje się z SACK.
 
 Ten sam panel może wychodzić do internetu przez Cloudflare Tunnel, opisany w [tunnel.md](tunnel.md). Pakiety i sesje są identyczne. Token idzie w żądaniu `Tunnel`, a sterownik nigdy go nie odsyła.
 
@@ -98,7 +102,7 @@ Właściciel nadaje pinowi nazwę i tak powstaje nowa encja: przełącznik albo 
 | Żądanie | Treść |
 |---|---|
 | `Control` (20) | `[numer][pin][odwrócony][impuls u16 ms][nazwa]` dodaje (numer 0) albo zmienia, sam `[numer]` usuwa razem z linkami |
-| `Share` (21) | `[klucz publiczny][numer][nazwa]` dodaje link, `[identyfikator klucza, 4 bajty]` go cofa |
+| `Share` (21) | `[klucz publiczny][numer][nazwa]` dodaje link, z bajtem `1` na końcu tylko do użytku w domu, `[identyfikator klucza, 4 bajty]` go cofa |
 | `Controls` (22) | Lista przycisków i linków, bez kluczy |
 
 - Impuls liczy sterownik, od 0,1 do 10 s. Naciśnięcie w trakcie impulsu go nie wydłuża. Zmiana przycisku, restart i sen wyłączają wyjście.
@@ -113,7 +117,7 @@ Brama nie może ruszyć minutę po naciśnięciu. `Set` niesie więc dla przycis
 
 Link to adres `/przycisk#…`. Część po `#` nie wychodzi z przeglądarki. Zawiera nowy klucz prywatny tylko dla tego linku, klucz publiczny sterownika, numer, rodzaj i nazwę przycisku. Sterownik zapisuje wyłącznie klucz publiczny, więc drugi raz tego samego linku nie pokaże nikt. Linków jest najwyżej 12.
 
-- Klucz z linku może trzy rzeczy: opis i stan swojego przycisku oraz jego naciśnięcie. Reszta jest zamknięta z góry, także żądania, które dopiero powstaną.
+- Klucz z linku może trzy rzeczy: opis i stan swojego przycisku oraz jego naciśnięcie. Opis nie zawiera nazwy, modelu, wersji ani adresu sterownika. Reszta jest zamknięta z góry, także żądania, które dopiero powstaną.
 - Cofnięcie działa od razu, także na otwartą stronę, i usuwa klucz z flasha. Gdy zapis się nie uda, link zostaje na liście, a panel zgłasza błąd.
 - Link do internetu powstaje tylko w panelu otwartym przez tę domenę. Wpisana z błędem należy do kogoś obcego, kto odczytałby klucz.
 - Zmiana PIN-u nie cofa linków. Panel to mówi i pokazuje ich listę.
@@ -189,7 +193,8 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 | Podszycie się pod hub lub sterownik | Wzajemne uwierzytelnienie kluczami z parowania |
 | Powtórzenie lub opóźnienie pakietu | Okno liczników, znacznik czasu, numery żądań |
 | Fałszywy punkt dostępowy | Co najmniej WPA2, a protokół i tak nie ufa sieci |
-| Zajęcie połączeń Bluetooth | Są trzy, a każde bez sesji Watra kończy się po 15 s |
+| Zajęcie połączeń Bluetooth | Są trzy. Każde bez sesji Watra kończy się po 15 s, a po 5 s, gdy zajęte są wszystkie. Obcy dostaje też mniejszą część kolejki |
+| Zajęcie połączeń z panelem | Limit czasu na żądanie, a sesje i rozpoczęte logowania mają osobne miejsca dla domu, internetu i Bluetooth |
 | Podsłuch lub fałszywe polecenia w panelu bez huba | Ta sama sesja co na innych łączach, logowanie nie wysyła hasła |
 | Zgadywanie PIN-u | Jedna próba na logowanie, po pięciu rosnące przerwy, brak oczywistych haseł |
 | Podsłuch przez pośrednika tunelu | Ta sama sesja, klucz nie opuszcza telefonu |
@@ -206,9 +211,10 @@ Sterownik sam opisuje, co potrafi: lista encji z numerem, rodzajem (czujnik, wej
 - **Dostęp fizyczny do płytki.** Kto ma kabel, może odczytać flash z kluczem, hasłem Wi-Fi i tokenem tunelu albo wgrać inny firmware. Rozwiązaniem jest Secure Boot i Flash Encryption, ale palą one eFuse'y nieodwracalnie, więc czekają na decyzję.
 - **Pierwsza konfiguracja.** Dopóki sterownik jest nowy, ustawi go każdy w zasięgu, a kto aktywnie podszyje się pod jego otwartą sieć, pozna hasło domowego Wi-Fi. Kto tego nie chce ryzykować, podaje ustawienia przy wgrywaniu, po kablu.
 - **Przycisk BOOT.** Kto ma dostęp do płytki, może ją wyczyścić. Nie przejmie przez to starych ustawień, ale sterownik przestanie działać do nowej konfiguracji.
-- **Podmiana strony panelu w sieci domowej.** Strona idzie zwykłym HTTP. Kto jest w tej samej sieci i potrafi podszyć się pod sterownik, może podsunąć własną stronę i wykraść wpisany PIN albo klucz z przeglądarki. Samo podsłuchiwanie nie wystarczy. Usunie to dopiero HTTPS.
+- **Podmiana strony panelu w sieci domowej.** Strona idzie zwykłym HTTP. Kto jest w tej samej sieci i potrafi podszyć się pod sterownik, może podsunąć własną stronę i wykraść wpisany PIN albo klucz z przeglądarki. Samo podsłuchiwanie nie wystarczy. Wykradziony klucz nie zadziała poza domem, ale PIN zadziała wszędzie. Kto nie ufa swojej sieci domowej, podaje PIN tylko pod domeną z HTTPS. Usunie to dopiero HTTPS w domu.
 - **Podmiana strony przez Cloudflare.** Przy włączonym tunelu Cloudflare podaje stronę, więc mogłoby ją podmienić i wykraść PIN lub klucz. Kto nie chce mu ufać, nie włącza tunelu.
 - **Przekazany link.** Link działa u każdego, kto go dostanie: przesłany dalej, odczytany z historii przeglądarki albo z kopii zapasowej komunikatora. Można go tylko cofnąć. Dlatego każda osoba dostaje osobny.
+- **Zajmowanie Bluetooth.** Kto stoi blisko i bez przerwy łączy się od nowa, może utrudnić połączenie innym. Limity tylko skracają taką przerwę.
 - **Zagłuszanie radia** i zalewanie pakietami. Zostaje wtedy kabel.
 - **Rozładowanie baterii.** Kto zagłusza radio, sprawi, że sterownik będzie po każdym wybudzeniu szukał huba przez 30 s zamiast kilku.
 - **WPA3.** Sterownik radiowy go nie obsługuje, sieć musi pozwalać na WPA2.

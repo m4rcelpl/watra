@@ -54,7 +54,17 @@ impl Rig {
         self.sent.pop().map(|p| p[9..].to_vec()).unwrap_or_default()
     }
     fn done(&mut self, n: u8) {
-        self.feed(0, &[4, 0x13, 5, 1, 0x40, 0, n, 0]);
+        self.done_by(0x40, n);
+    }
+    fn done_by(&mut self, conn: u8, n: u8) {
+        self.feed(0, &[4, 0x13, 5, 1, conn, 0, n, 0]);
+    }
+    fn connect(&mut self, now: u64, conn: u8) {
+        self.feed(now, &[4, 0x3e, 19, 1, 0, conn, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    /// Asks for the name, which has an answer.
+    fn ask(&mut self, conn: u8) {
+        self.feed(0, &[2, conn, 2 << 4, 7, 0, 3, 0, 4, 0, 0x0a, 3, 0]);
     }
 }
 
@@ -114,7 +124,13 @@ fn questions_without_end_do_not_fill_the_memory() {
     let mut r = Rig::connected();
     r.att(&[2, 247, 0]);
     r.att(&[0x12, 9, 0, 1, 0]);
-    // The controller never says that anything was sent.
+    // The controller never says that anything was sent, and a stranger gets little room.
+    for i in 0..100 {
+        r.p.notify(0x40, i, &[9; 243], &mut |x: &[u8]| r.sent.push(x.to_vec()));
+        r.ask(0x40);
+    }
+    assert_eq!(r.p.queue.len(), STRANGER);
+    r.p.trust(0x40, [1; 4], 0);
     for i in 0..100 {
         r.p.notify(0x40, i, &[9; 243], &mut |x: &[u8]| r.sent.push(x.to_vec()));
     }
@@ -125,13 +141,14 @@ fn questions_without_end_do_not_fill_the_memory() {
         r.acl(2, &[2, 0, 5, 0, 0x12, 1]);
         r.acl(2, &[1, 0, 6, 0, 1]);
     }
-    assert_eq!(r.p.queue.len(), QUEUE);
+    assert_eq!(r.p.queue.len(), QUEUE - ANSWERS, "the rest is for the others");
 
     // A controller with small buffers cuts one notification into ten.
     let mut r = Rig::connected();
     r.att(&[2, 247, 0]);
     r.att(&[0x12, 9, 0, 1, 0]);
     (r.p.acl_len, r.p.acl_total) = (27, 0);
+    r.p.trust(0x40, [1; 4], 0);
     // The last piece counts only for what it is.
     assert!(r.p.fits(0x40, 2 * 243 + 100) && !r.p.fits(0x40, 2 * 243 + 101));
     for i in 0..3 {
@@ -143,7 +160,7 @@ fn questions_without_end_do_not_fill_the_memory() {
 #[test]
 fn drops_strangers_and_advertises_again() {
     let mut r = Rig::connected();
-    r.p.trust(0x40, 1);
+    r.p.trust(0x40, [1; 4], 1);
     r.p.poll(15_001, &mut |x: &[u8]| r.sent.push(x.to_vec()));
     assert!(r.sent.is_empty());
     r.p.poll(15_002, &mut |x: &[u8]| r.sent.push(x.to_vec()));
@@ -170,8 +187,7 @@ fn silent_after_it_is_turned_off() {
 #[test]
 fn several_connections_do_not_mix() {
     let mut r = Rig::connected();
-    let connect =
-        |r: &mut Rig, n: u8| r.feed(0, &[4, 0x3e, 19, 1, 0, n, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let connect = |r: &mut Rig, n: u8| r.connect(0, n);
     connect(&mut r, 0x41);
     assert_eq!(r.sent.len(), 1, "there is room for one more");
     connect(&mut r, 0x42);
@@ -187,12 +203,49 @@ fn several_connections_do_not_mix() {
     for _ in 0..3 {
         notify(&mut r, 0x40);
     }
-    // Two are in the controller. When their connection ends, their buffers are free again.
+    // One is in the controller, because the other buffer is for the others. When the connection ends, its
+    // buffer is free again.
+    assert_eq!(r.sent.len(), 1);
+    r.ask(0x41);
     assert_eq!(r.sent.len(), 2);
+    r.done_by(0x41, 1);
     r.feed(0, &[4, 5, 4, 0, 0x40, 0, 0x16]);
     assert!(r.p.is_connected(0x41) && r.p.queue.is_empty());
     r.sent.clear();
     r.p.stop(&mut |x: &[u8]| r.sent.push(x.to_vec()));
     assert_eq!(r.sent, [[1, 3, 12, 0]]);
     assert!(!r.p.is_started() && !r.p.is_connected(0x41));
+}
+
+#[test]
+fn strangers_and_guests_leave_room_for_others() {
+    let disconnect = |conn: u8| vec![1, 6, 4, 3, conn, 0, 0x13];
+    let poll = |r: &mut Rig, now| {
+        r.sent.clear();
+        for _ in 0..3 {
+            r.p.poll(now, &mut |x: &[u8]| r.sent.push(x.to_vec()));
+        }
+        core::mem::take(&mut r.sent)
+    };
+    // With a free slot a stranger has time. Without one only those who have proven something do.
+    let mut r = Rig::connected();
+    r.connect(0, 0x41);
+    assert!(poll(&mut r, 10_000).is_empty());
+    r.connect(0, 0x42);
+    r.p.trust(0x41, [1; 4], 1);
+    assert!(poll(&mut r, 5_000).is_empty());
+    assert_eq!(poll(&mut r, 5_001), [disconnect(0x40), disconnect(0x42)]);
+    // Nobody listens to a connection that is being closed.
+    r.ask(0x42);
+    assert!(r.sent.is_empty());
+
+    // The same phone once more ends the older connection, but another phone does not.
+    let mut r = Rig::connected();
+    r.connect(0, 0x41);
+    r.connect(0, 0x42);
+    r.p.trust(0x40, [1; 4], 1);
+    r.p.trust(0x41, [2; 4], 1);
+    assert!(poll(&mut r, 2).is_empty());
+    r.p.trust(0x42, [1; 4], 2);
+    assert_eq!(poll(&mut r, 2), [disconnect(0x40)]);
 }

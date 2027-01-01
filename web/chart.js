@@ -83,7 +83,11 @@ export class Chart {
     // At least four units high, so that noise does not look like a storm.
     let [low, high] = [Math.min(...values), Math.max(...values)];
     const spare = Math.max(0, 4 - (high - low)) / 2;
-    const step = [1, 2, 5, 10, 20, 50].find((s) => (high - low + 2 * spare) / s <= 3) ?? 100;
+    // About four lines for any range. A device may send numbers of any size, and a line for every hundred
+    // would stop the page.
+    const need = (high - low + 2 * spare) / 3;
+    const ten = 10 ** Math.max(0, Math.floor(Math.log10(need)));
+    const step = ten * [1, 2, 5, 10].find((s) => s * ten >= need);
     low = Math.floor((low - spare) / step) * step;
     high = Math.ceil((high + spare) / step) * step;
 

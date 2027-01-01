@@ -89,6 +89,41 @@ fn leads_phones_on_its_own_network_to_the_page() {
 }
 
 #[test]
+fn packets_come_only_from_the_own_page() {
+    let post = |heads: &str| status(&["POST /packet HTTP/1.1\r\nContent-Length: 2\r\n", heads, "\r\nhi"].concat());
+    for (host, origin) in [
+        ("192.168.1.7", "http://192.168.1.7"),
+        ("127.0.0.1:8480", "http://127.0.0.1:8480"),
+        ("watra-01020304.local", "http://watra-01020304.local"),
+        ("Watra.fritz.box", "http://Watra.fritz.box"),
+        ("watra", "http://watra"),
+    ] {
+        assert_eq!(post(&["Host: ", host, "\r\nOrigin: ", origin, "\r\n"].concat()), "hi", "{host}");
+    }
+    assert_eq!(post(""), "hi", "a program, not a browser");
+    for (host, origin) in [
+        ("192.168.1.7", "http://evil.example"),
+        ("192.168.1.7", "https://192.168.1.7"),
+        ("192.168.1.7", "http://192.168.1.8"),
+        ("192.168.1.7", "null"),
+        ("192.168.1.7", ""),
+        // A name of somebody else that leads here now.
+        ("evil.example", "http://evil.example"),
+        ("evil.example:80", "http://evil.example:80"),
+        ("192.168.1.7.evil.example", "http://192.168.1.7.evil.example"),
+        ("evillocal.com", "http://evillocal.com"),
+    ] {
+        assert_eq!(
+            post(&["Host: ", host, "\r\nOrigin: ", origin, "\r\n"].concat()),
+            "403 Forbidden",
+            "{host} {origin}"
+        );
+    }
+    assert_eq!(post("Host: evil.example\r\n"), "403 Forbidden");
+    assert_eq!(post("Origin: http://evil.example\r\n"), "403 Forbidden");
+}
+
+#[test]
 fn refuses_what_it_does_not_understand() {
     assert_eq!(status("GET /../key HTTP/1.1\r\n\r\n"), "404 Not Found");
     assert_eq!(status("GET /packet HTTP/1.1\r\n\r\n"), "404 Not Found");

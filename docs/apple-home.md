@@ -28,6 +28,7 @@ Domowników dodaje się i usuwa już tylko w aplikacji Dom. Usunięcie akcesoriu
 - To osobna droga obok sesji Watra, bo o protokole decyduje Apple. Też jest szyfrowana i obie strony udowadniają, kim są (SRP-6a, Ed25519, X25519, ChaCha20-Poly1305). Domyślnie jest wyłączona, a wtedy sterownik niczego nie ogłasza i nie słucha na tym porcie (8481).
 - Kto wejdzie tą drogą, może tyle samo co ktoś z linkiem: widzi i używa jednego przycisku. Pozostałych funkcji sterownika tam nie ma.
 - Włącza ją tylko hub albo telefon z PIN-em. Kod losuje sterownik i kasuje go, gdy sparuje się pierwszy telefon. Potem to ten telefon dopuszcza domowników i huby domowe, najwyżej 16 razem.
+- Jedno miejsce jest zawsze dla telefonu, którego sterownik jeszcze nie sprawdził, a sparowane dzielą się resztą, więc jeden telefon nie zajmie wszystkich. Obcy może wysłać przed sprawdzeniem najwyżej 2 KB, a rozpoczęcie parowania od nowa nie wydłuża jego czasu.
 - Po 100 błędnych kodach parowanie zamyka się do restartu. Tyle dopuszcza Apple.
 - Kto jest w domu w Apple Home, używa przycisku bez PIN-u Watry, a zmiana PIN-u go nie usuwa. Przełącznik może też włączyć głosem ktoś stojący przy HomePodzie.
 - Usługę widać tylko w sieci domowej, nie w sieci konfiguracyjnej sterownika i nie zza routera. Nazwę przycisku widzi tam każdy.

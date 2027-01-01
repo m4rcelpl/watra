@@ -167,11 +167,18 @@ function confirm(title, text, yes) {
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true }));
 }
 
-/** The same rule as in the device, to say it before anything is sent. */
+const COMMON = ["qwerty", "asdfgh", "zxcvbn", "password", "haslo", "hasło", "102030", "123654", "147258", "147852", "159357", "159753"];
+/** The same rule as in the device, `is_good_password`, to say it before anything is sent. */
 function checkPassword(text, what) {
-  const steps = [...text].slice(1).map((c, i) => c.charCodeAt(0) - text.charCodeAt(i));
-  const pattern = Math.abs(steps[0]) <= 1 && steps.every((s) => s === steps[0]);
-  if (text.length < 6 || pattern) throw new Error((english ? `${what} must have at least 6 characters. Avoid repetitions and consecutive digits.` : `${what}: co najmniej 6 znaków, bez powtórzeń i kolejnych cyfr.`));
+  const codes = [...text].map((c) => c.codePointAt(0));
+  // 890123 is a row as well.
+  const next = (a, b) => b === a + 1 || (a === 57 && b === 48);
+  const row = [codes, [...codes].reverse()].some((all) => all.slice(1).every((c, i) => next(all[i], c)));
+  const common = COMMON.some((c) => text.toLowerCase().includes(c));
+  if (codes.length < 6 || new Set(codes).size < 4 || row || common)
+    throw new Error(english ? `${what} must have at least 6 characters, 4 of them different. Avoid consecutive digits and common patterns such as 102030.`
+      : `${what}: co najmniej 6 znaków, w tym 4 różne, bez kolejnych cyfr i łatwych wzorów, jak 102030.`);
+  if (new TextEncoder().encode(text).length > 64) throw new Error(english ? `${what} is too long.` : `${what}: za długie.`);
 }
 function checkWifi(password) {
   if (password && password.length < 8) throw new Error(translate("Hasło Wi-Fi ma co najmniej 8 znaków."));
@@ -179,6 +186,27 @@ function checkWifi(password) {
 /** A labelled input of a form. */
 const field = (text, name, props = {}) => h("label", {}, text, h("input", { name, autocomplete: "off", spellcheck: false, autocapitalize: "off", ...props }));
 const secret = (text, name, props = {}) => field(text, name, { type: "password", autocomplete: "new-password", maxLength: 63, ...props });
+/** Most PINs have only digits, so a phone shows its big digits at once. Letters are allowed too, and its
+ *  keyboard for digits has none, so one tap brings the whole one. */
+function digits(input, button) {
+  const show = (letters) => {
+    input.inputMode = letters ? "text" : "numeric";
+    button.textContent = letters ? translate("PIN z samych cyfr") : translate("PIN z literami");
+  };
+  button.addEventListener("click", () => {
+    show(input.inputMode === "numeric");
+    // A phone changes the keyboard only for a new focus.
+    input.blur();
+    input.focus();
+  });
+  show(false);
+}
+function pinField(text, name, props = {}) {
+  const label = secret(text, name, { className: "digits", ...props });
+  const button = h("button.quiet.letters", { type: "button" });
+  digits(label.querySelector("input"), button);
+  return h("div.pin-field", {}, label, button);
+}
 
 const number = (v, digits = 0) => v.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
@@ -461,7 +489,7 @@ function managePart(device, entity) {
         const name = form.elements.who.value.trim();
         if (!name) throw new Error(translate("Podaj, dla kogo jest ten link."));
         if (new TextEncoder().encode(name).length > 24) throw new Error(translate("Ta nazwa jest za długa."));
-        const { key } = await post(`${path}/share`, { control: entity.id, name });
+        const { key } = await post(`${path}/share`, { control: entity.id, name, home: !fromInternet() });
         showLink(device.id, own, name, key);
         load();
       });
@@ -603,7 +631,7 @@ async function showLink(id, control, who, key) {
   const dialog = h("dialog.share", { ariaLabel: (english ? `Link for ${who}` : `Link: ${who}`) },
     h("h2", {}, english ? `“${control.name}” for ${who}` : `„${control.name}” dla: ${who}`),
     h("p", {}, translate("Wyślij ten link albo pokaż kod do zeskanowania. Zobaczysz go tylko teraz.")),
-    ...(fromInternet() ? [] : [h("p.note", {}, translate("Ten link działa tylko w domowej sieci Wi-Fi."))]),
+    ...(fromInternet() ? [] : [h("p.note", {}, translate("Ten link działa tylko w domowej sieci Wi-Fi. Otwieraj go tylko tam."))]),
     ...(d.net && !d.net.web ? [h("p.note", {}, translate("Strona zacznie działać, gdy ustawisz PIN w Ustawieniach."))] : []),
     h("div.code"), text, h("div.row", {}, send, copy, close),
     h("p.muted.small", {}, translate("Link działa jak klucz: kto go ma, ten może użyć przycisku. Cofniesz go w panelu w każdej chwili.")));
@@ -758,8 +786,8 @@ function networkList(pick) {
 }
 
 /** A password that the device keeps: shows whether there is one, sets and changes it. */
-function passwordPart({ path, name, label, set, change, saved, off }) {
-  const input = secret(label, "password", { required: true });
+function passwordPart({ path, name, label, set, change, saved, off, make = secret }) {
+  const input = make(label, "password", { required: true });
   const save = h("button", {});
   const remove = h("button.danger", { type: "button" }, off ?? "");
   const form = h("form.lines", {}, input, h("div.row", {}, save, remove));
@@ -846,7 +874,7 @@ function panelCard(device) {
   const link = h("div.panel-link", { hidden: true });
   const pin = passwordPart({
     path: `/api/devices/${device.id}/pin`, name: "pin", label: connection.hub ? "PIN" : translate("Nowy PIN"), set: translate("Ustaw PIN i włącz panel"), change: translate("Zmień PIN"),
-    saved: translate("PIN zapisany. Inne telefony muszą zalogować się od nowa."), off: connection.hub ? translate("Wyłącz panel") : null,
+    saved: translate("PIN zapisany. Inne telefony muszą zalogować się od nowa."), off: connection.hub ? translate("Wyłącz panel") : null, make: pinField,
   });
   const part = setting("panel", connection.hub ? translate("Panel na telefonie") : translate("PIN do panelu"), note, link, pin.root,
     h("p.muted.small", {}, translate("Zmiana PIN-u wylogowuje inne telefony. Linki do przycisków działają dalej, cofasz je osobno przy każdym przycisku.")));
@@ -862,11 +890,11 @@ function panelCard(device) {
         : translate("Sterownik może sam pokazywać swój panel, bez huba. Otworzy go ten, kto zna PIN."));
       pin.update(on, d.online);
       const domain = d.net?.tunnel?.domain;
-      const address = domain ? `https://${domain}/` : d.net?.state === 2 ? `http://${d.net.ip}/` : null;
-      link.hidden = !on || !address || !connection.hub;
-      if (link.hidden || shown === address) return;
-      shown = address;
-      linkParts(address, d).then((parts) => link.replaceChildren(...parts));
+      const home = d.net?.state === 2 ? `http://${d.net.ip}/` : null;
+      link.hidden = !on || !(home || domain) || !connection.hub;
+      if (link.hidden || shown === `${home} ${domain}`) return;
+      shown = `${home} ${domain}`;
+      linkParts(home, domain, d).then((parts) => link.replaceChildren(...parts));
     },
   };
 }
@@ -989,16 +1017,18 @@ function lightPart(device) {
   };
 }
 
-async function linkParts(address, d) {
+async function linkParts(home, domain, d) {
   // Seldom needed, so it does not make the page slower for everybody.
   const { qr } = await import("./qr.js");
-  return [
-    picture(qr(address)),
-    h("div", {},
-      h("a", { href: address, target: "_blank", rel: "noreferrer" }, address),
-      h("p", {}, address.startsWith("https") ? translate("Zeskanuj kod telefonem. Adres działa z każdego miejsca.") : translate("Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi.")),
-      h("p.muted.small", {}, (english ? `At home, you can also use http://watra-${d.id}.local.` : `W sieci domowej działa też http://watra-${d.id}.local.`))),
-  ];
+  const open = (href) => h("a", { href, target: "_blank", rel: "noreferrer" }, href);
+  const parts = home ? [open(home),
+    h("p", {}, translate("Zeskanuj kod telefonem, który jest w tej samej sieci Wi-Fi.")),
+    h("p.muted.small", {}, english ? `At home, you can also use http://watra-${d.id}.local.` : `W sieci domowej działa też http://watra-${d.id}.local.`)] : [];
+  // The hub cannot know whose domain this is. A mistyped or a former one may belong to somebody who waits
+  // for the PIN, so it gets no code to scan without looking.
+  if (domain) parts.push(h("p", {}, translate("Z internetu: "), open(`https://${domain}/`)),
+    h("p.muted.small", {}, translate("Zanim podasz tam PIN, sprawdź literę po literze, czy to Twoja domena.")));
+  return [...(home ? [picture(qr(home))] : []), h("div", {}, ...parts)];
 }
 
 /** A QR code needs a bright margin, also in the dark theme. */
@@ -1260,7 +1290,7 @@ function setupFields(required) {
   const name = field(translate("Nazwa sterownika"), "name", { maxLength: 24, placeholder: translate("Brama") });
   const ssid = field(translate("Sieć Wi-Fi (2,4 GHz)"), "ssid", { maxLength: 32, required });
   const password = secret(translate("Hasło sieci"), "password");
-  const pin = secret(translate("PIN do panelu, co najmniej 6 znaków"), "pin", { required });
+  const pin = pinField(translate("PIN do panelu, co najmniej 6 znaków"), "pin", { required });
   const bluetooth = secret(translate("Hasło Bluetooth, jeśli chcesz go używać"), "bluetooth");
   return {
     all: [name, ssid, password, pin, bluetooth],
@@ -1519,10 +1549,16 @@ function showLogin() {
     const radio = connection.overBluetooth();
     put($("login-title"), radio ? translate("Podaj hasło Bluetooth") : translate("Podaj PIN sterownika"));
     put($("key-label"), radio ? translate("Hasło Bluetooth") : "PIN");
+    $("key").classList.toggle("digits", !radio);
+    $("letters").hidden = radio;
+    if (radio) $("key").inputMode = "text";
     put($("login-hint"), radio ? translate("Hasło Bluetooth ustala się w panelu sterownika. Telefon zapamięta dostęp.")
       : translate("PIN ustala się przy pierwszej konfiguracji. Telefon zapamięta dostęp."));
   }
 }
+
+// Only the page of a device asks for a PIN.
+if ($("letters")) digits($("key"), $("letters"));
 
 // Only the page of a device has this button.
 const radio = $("bluetooth");

@@ -14,6 +14,7 @@ pub mod history;
 pub mod release;
 pub mod slots;
 pub mod starts;
+pub mod tries;
 mod update;
 mod web;
 
@@ -29,7 +30,7 @@ use watra_proto::{
     packet::{self, PairInfo},
     session::{Session, session_id},
 };
-pub use web::{Place, is_proof};
+pub use web::Place;
 
 /// Handshakes cost two multiplications before the sender is known to be the hub.
 const HELLO_INTERVAL_MS: u64 = 250;
@@ -104,6 +105,9 @@ pub trait Platform {
     fn reboot(&mut self);
     /// Turns everything off. The device starts again after this time.
     fn sleep(&mut self, seconds: u32);
+    /// What [`Platform::keep_tries`] got last, also before a sleep or a restart. Zeros after the power was off.
+    fn tries(&mut self) -> tries::Kept;
+    fn keep_tries(&mut self, tries: tries::Kept);
 
     fn entities(&self) -> &'static [Entity<'static>];
     fn read(&mut self, entity: u8) -> i32;
@@ -223,6 +227,7 @@ pub struct Node<P> {
 impl<P: Platform> Node<P> {
     pub fn new(mut platform: P, config: Config) -> Self {
         let [a, b, c, d, revision, ..] = platform.random();
+        let phones = web::Phones::new(tries::load(platform.tries()), platform.now_ms());
         let mut node = Self {
             awake_until: platform.now_ms() + SEARCH_MS,
             platform,
@@ -230,7 +235,7 @@ impl<P: Platform> Node<P> {
             keys: Keypair::from_secret(config.secret),
             config,
             links: Default::default(),
-            phones: Default::default(),
+            phones,
             pulses: Vec::new(),
             clock: u32::from_le_bytes([a, b, c, d]),
             revision,
@@ -325,14 +330,18 @@ impl<P: Platform> Node<P> {
         l.active.is_some() && self.platform.now_ms() - l.last_rx < LINK_TIMEOUT_MS
     }
 
-    /// Handles one packet. Returns true if it came from our hub, so the caller may use its
-    /// source address for later packets.
+    /// Handles one packet. Returns true if our hub sent it just now, so the caller may use its
+    /// source address for later packets. A hello proves that only with the packet after it: anybody can
+    /// record one and send it again after a restart.
     pub fn receive(&mut self, link: Link, packet: &mut [u8]) -> bool {
         if self.sleep_at.is_some() {
             return false;
         }
         match packet.first() {
-            Some(&packet::HELLO) => self.hello(link, packet).is_ok(),
+            Some(&packet::HELLO) => {
+                let _ = self.hello(link, packet);
+                false
+            }
             Some(&packet::DATA) => self.data(link, packet).is_ok(),
             // Everything about pairing needs the cable.
             Some(_) if link == Link::Usb => {
@@ -378,7 +387,8 @@ impl<P: Platform> Node<P> {
     /// Takes over new settings, but only when they will survive a restart. Otherwise something that
     /// looks revoked would come back, or a relay would start the wrong way round. With `wipe` the old
     /// secrets are gone from the flash too.
-    fn adopt(&mut self, config: Config, wipe: bool) -> Status {
+    fn adopt(&mut self, mut config: Config, wipe: bool) -> Status {
+        config.tidy();
         if !self.save(&config, wipe) {
             return Status::Failed;
         }
@@ -405,6 +415,7 @@ impl<P: Platform> Node<P> {
         }
         self.erased = true;
         self.trial = None;
+        self.keep_tries(0);
         self.reboot_at = Some(self.platform.now_ms() + GOODBYE_MS);
         Status::Ok
     }
@@ -618,12 +629,16 @@ impl<P: Platform> Node<P> {
         let Some(op) = Op::from_u8(op) else { return Ok(Status::Unsupported) };
         match op {
             Op::Info => {
-                let info = Info {
-                    name: &self.config.name,
-                    model: P::MODEL,
-                    firmware: self.platform.firmware(),
-                    mac: self.platform.mac(),
-                    revision: self.revision,
+                let info = match only {
+                    None => Info {
+                        name: &self.config.name,
+                        model: P::MODEL,
+                        firmware: self.platform.firmware(),
+                        mac: self.platform.mac(),
+                        revision: self.revision,
+                    },
+                    // Somebody with a link to one button does not have to know what it belongs to.
+                    Some(_) => Info { name: "", model: "", firmware: "", mac: [0; 6], revision: self.revision },
                 };
                 msg::encode_info(out, &info, &self.entities(only));
             }
@@ -747,6 +762,7 @@ impl<P: Platform> Node<P> {
         self.end_pulses(now);
         if [self.reboot_at, self.prove_until].into_iter().flatten().any(|at| now >= at) {
             self.rest();
+            self.keep_tries(0);
             self.platform.reboot();
             return;
         }
@@ -774,6 +790,7 @@ impl<P: Platform> Node<P> {
         if let Some(at) = self.sleep_at {
             if now >= at {
                 self.rest();
+                self.keep_tries(u64::from(SLEEP_SECONDS) * 1000);
                 self.platform.sleep(SLEEP_SECONDS);
             } else if now >= self.next_state_at {
                 self.next_state_at = now + FAREWELL_STEP_MS;

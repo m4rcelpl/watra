@@ -38,6 +38,9 @@ const RETRY: Duration = Duration::from_millis(400);
 const ATTEMPTS: u32 = 12;
 /// A Watra device answers on the cable at once, and starts in two seconds.
 const SILENT: Duration = Duration::from_secs(5);
+/// Somebody waits for the answer to a request. One that could not go out for this long is not sent any more: to the
+/// device it would look new, and a gate would move when nobody expects it.
+const PATIENCE: Duration = Duration::from_secs(3);
 const HISTORY_STEP_MS: u64 = 5_000;
 const HISTORY_MS: u64 = 3_600_000;
 /// A sleeping device may come back this much too early or too late: its clock is not exact, and
@@ -107,7 +110,9 @@ struct LinkState {
 struct Request {
     op: Op,
     args: Vec<u8>,
+    /// Nobody waits for the answers that the hub wants by itself.
     reply: Option<Sender<Result<Vec<u8>, String>>>,
+    since: Instant,
 }
 
 struct InFlight {
@@ -384,8 +389,9 @@ impl Hub {
     pub fn ble_found(&self, peer: BleId, name: &str) {
         let id = name.strip_prefix("Watra-").and_then(unhex::<4>);
         let mut i = self.lock();
+        // Anybody can take the name of a device. While the real one talks to us, nobody else has to be asked.
         if let (Some(id), Some(tx)) = (id, &i.ble)
-            && i.devices.iter().any(|d| d.id == id)
+            && i.devices.iter().any(|d| d.id == id && !d.has_other_peer(peer))
         {
             let _ = tx.send(BleCommand::Connect(peer));
             i.ble_names.insert(peer, id);
@@ -396,13 +402,22 @@ impl Hub {
         self.update(|i| {
             let Some(id) = i.ble_names.get(&peer).copied() else { return };
             if let Some(d) = i.devices.iter_mut().find(|d| d.id == id) {
+                if d.has_other_peer(peer) {
+                    if let Some(tx) = &i.ble {
+                        let _ = tx.send(BleCommand::Disconnect(peer));
+                    }
+                    return;
+                }
                 d.links[Link::Ble as usize] = LinkState { path: Some(Path::Ble(peer)), ..Default::default() };
             }
         });
     }
 
     pub fn ble_gone(&self, peer: BleId) {
-        self.update(|i| i.path_lost(&Path::Ble(peer)));
+        self.update(|i| {
+            i.ble_names.remove(&peer);
+            i.path_lost(&Path::Ble(peer));
+        });
     }
 
     /// Handles one packet from any transport.
@@ -466,7 +481,7 @@ impl Hub {
                 args.extend(clock.wrapping_add(until).to_le_bytes());
             }
             let (tx, rx) = channel();
-            d.queue.push_back(Request { op, args, reply: Some(tx) });
+            d.queue.push_back(Request { op, args, reply: Some(tx), since: Instant::now() });
             inner.tick();
             rx
         };
@@ -518,14 +533,19 @@ impl Hub {
     }
 
     /// Lets one more person use one control. Returns what the link has to carry: a new secret, which
-    /// is kept nowhere else, and the key of the device.
+    /// is kept nowhere else, and the key of the device. The link leads to the address at home, without HTTPS, so
+    /// its key works only there.
     pub fn share(&self, device: &str, control: u8, name: &str) -> Result<Vec<u8>, String> {
         let theirs = self.lock().device(device).ok_or("unknown_device")?.saved.public;
         let secret = random();
         let mut args = Keypair::from_secret(secret).public.to_vec();
         args.extend([control, u8::try_from(name.len()).map_err(|_| "bad_request")?]);
         args.extend(name.as_bytes());
-        self.request(device, Op::Share, args)?;
+        match self.request(device, Op::Share, [&args[..], &[1]].concat()) {
+            // Older firmware does not know the last byte. There every link works from everywhere.
+            Err(e) if e == "bad_request" => self.request(device, Op::Share, args)?,
+            other => other?,
+        };
         Ok([secret, theirs].concat())
     }
 
@@ -957,8 +977,14 @@ impl Device {
         self.live().first().copied()
     }
 
+    /// Whether the device has proven over Bluetooth that it is another one than `peer`.
+    fn has_other_peer(&self, peer: BleId) -> bool {
+        let l = &self.links[Link::Ble as usize];
+        l.session.is_some() && l.path.as_ref().is_some_and(|p| *p != Path::Ble(peer))
+    }
+
     fn enqueue(&mut self, op: Op) {
-        self.queue.push_back(Request { op, args: Vec::new(), reply: None });
+        self.queue.push_back(Request { op, args: Vec::new(), reply: None, since: Instant::now() });
     }
 
     fn tick(&mut self, keys: &Keypair, clock: &mut Clock, tx: &Outputs) -> bool {
@@ -973,6 +999,10 @@ impl Device {
                 l.session = None;
                 l.rtt_ms = None;
                 (l.failures, l.last_hello) = (0, None);
+                if link == Link::Wifi {
+                    // It may have another address now, so ask the whole network.
+                    l.path = None;
+                }
                 changed = true;
             }
             if l.session.is_none() || older(l.since, RENEW) {
@@ -1033,10 +1063,12 @@ impl Device {
 
     fn answered(&mut self, link: Link, from: Path, answer: &mut [u8]) -> Result<(), Rejected> {
         let l = &mut self.links[link as usize];
-        let h = l.handshake.take().ok_or(Rejected)?;
-        let (keys, _) = h.state.finish(answer)?;
+        let h = l.handshake.as_ref().ok_or(Rejected)?;
+        // Kept until an answer is good, or a forged one that comes first would end the handshake.
+        let (keys, _) = h.state.clone().finish(answer)?;
         let now = Some(Instant::now());
         l.session = Some(Session::new(h.session, keys));
+        l.handshake = None;
         l.path = Some(from);
         (l.since, l.last_rx, l.last_ping, l.failures) = (now, now, None, 0);
         // Perhaps the device restarted, with other firmware and settings, and numbers its
@@ -1045,7 +1077,7 @@ impl Device {
         self.wakes = None;
         if let Some(value) = self.power_save {
             let args = [&[msg::POWER_SAVE][..], &value.to_le_bytes()].concat();
-            self.queue.push_back(Request { op: Op::Set, args, reply: None });
+            self.queue.push_back(Request { op: Op::Set, args, reply: None, since: Instant::now() });
         }
         self.enqueue(Op::Info);
         self.enqueue(Op::Refresh);
@@ -1080,9 +1112,13 @@ impl Device {
             }
             return;
         }
-        if self.in_flight.is_none()
+        while self.in_flight.is_none()
             && let Some(request) = self.queue.pop_front()
         {
+            if let Some(reply) = request.reply.as_ref().filter(|_| request.since.elapsed() > PATIENCE) {
+                let _ = reply.send(Err("timeout".into()));
+                continue;
+            }
             self.in_flight =
                 Some(InFlight { id: clock.next(unix_ms(), Instant::now()), request, attempts: 0, sent: None });
         }

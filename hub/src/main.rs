@@ -9,7 +9,7 @@ mod udp;
 mod update;
 mod usb;
 
-use std::{env, path::PathBuf, process::ExitCode, sync::Arc, thread, time::Duration};
+use std::{env, io::IsTerminal, path::PathBuf, process::ExitCode, sync::Arc, thread, time::Duration};
 use watra_json::{self as json, map};
 
 const HELP: &str = "\
@@ -66,7 +66,7 @@ fn options() -> Result<Options, String> {
 fn run(o: Options) -> std::io::Result<()> {
     let store = store::Store::open(&o.data)?;
     let key = store.access_key()?;
-    let socket = store.path("bluetooth.sock");
+    let (socket, key_file) = (store.path("bluetooth.sock"), store.path("access.key"));
     let hub = Arc::new(core::Hub::new(store)?);
 
     let h = hub.clone();
@@ -91,8 +91,14 @@ fn run(o: Options) -> std::io::Result<()> {
         }
     });
 
-    // The key is behind '#', so the browser never sends it in an address.
-    println!("Watra: http://127.0.0.1:{}/#key={}", o.port, store::hex(&key));
+    let address = format!("http://127.0.0.1:{}/", o.port);
+    if std::io::stdout().is_terminal() {
+        // The key is behind '#', so the browser never sends it in an address.
+        println!("Watra: {address}#key={}", store::hex(&key));
+    } else {
+        // This goes to a file or to a log, which others may read.
+        println!("Watra: {address}, the access key is in {}", key_file.display());
+    }
     http::run(http::Server { hub, key, port: o.port, firmware: o.firmware, releases: o.releases, web: o.web })
 }
 

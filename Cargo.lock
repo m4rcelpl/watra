@@ -575,6 +575,9 @@ version = "0.1.0"
 [[package]]
 name = "watra-net"
 version = "0.1.0"
+dependencies = [
+ "watra-proto",
+]
 
 [[package]]
 name = "watra-node"

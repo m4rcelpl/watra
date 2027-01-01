@@ -32,7 +32,8 @@
   <p id="login-hint"></p>
   <form id="login-form">
     <label for="key" id="key-label">PIN</label>
-    <input id="key" aria-describedby="login-hint" name="key" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+    <input id="key" class="digits" inputmode="numeric" aria-describedby="login-hint" name="key" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+    <button id="letters" class="quiet letters" type="button"></button>
     <button class="primary" data-i18n>Zaloguj</button>
   </form>
   <details class="reset">

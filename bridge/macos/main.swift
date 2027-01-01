@@ -23,6 +23,9 @@ final class Peer {
     init(_ p: CBPeripheral) { peripheral = p }
 }
 
+/// More than any home has. Somebody near can invent devices without end.
+let mostPeers = 64
+
 final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     let socket: Int32
     var central: CBCentralManager!
@@ -125,6 +128,12 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     ) {
         guard let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? p.name else { return }
         if peers[p.identifier] == nil {
+            if peers.count >= mostPeers {
+                // A real one is found again at the next scan.
+                guard let old = peers.first(where: { $0.value.peripheral.state == .disconnected }) else { return }
+                peers[old.key] = nil
+                send(.gone, old.key)
+            }
             p.delegate = self
             peers[p.identifier] = Peer(p)
         }

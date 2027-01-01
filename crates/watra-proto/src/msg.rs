@@ -67,7 +67,8 @@ pub enum Op {
     /// `[entity or 0 u8][pin u8][1 if inverted u8][pulse in ms u16][name]`: gives a pin a name and
     /// a button, or changes that. Answers with the entity. `[entity]` alone removes it.
     Control = 20,
-    /// `[public key 32][entity u8][name]`: lets one more person use one control and nothing else.
+    /// `[public key 32][entity u8][name]`: lets one more person use one control and nothing else. With
+    /// `[1 u8]` at the end the key works only at home, because it was made or sent without HTTPS.
     /// `[device_id of the key 4]` alone ends that.
     Share = 21,
     /// Answers with `[count u8]([entity][pin][inverted][pulse u16][name])*`, and then with
@@ -156,12 +157,36 @@ pub mod update {
     }
 }
 
-/// Whether this may protect a device: not short, and not the first thing that everybody tries.
+/// What people take when they want a password that they cannot forget.
+const COMMON: [&str; 12] = [
+    "qwerty",
+    "asdfgh",
+    "zxcvbn",
+    "password",
+    "haslo",
+    "has\u{142}o",
+    "102030",
+    "123654",
+    "147258",
+    "147852",
+    "159357",
+    "159753",
+];
+
+/// Whether this may protect a device: not short, and not the first thing that everybody tries. The pages
+/// have the same rule, see `checkPassword` in `web/app.js`.
 pub fn is_good_password(p: &str) -> bool {
-    let steps = || p.bytes().zip(p.bytes().skip(1)).map(|(a, b)| b.wrapping_sub(a));
-    let first = steps().next().unwrap_or(0);
-    let pattern = matches!(first, 0 | 1 | 0xff) && steps().all(|s| s == first);
-    p.chars().count() >= 6 && p.len() <= 64 && !pattern
+    // 890123 is a row as well.
+    let next = |a: char, b: char| b as u32 == a as u32 + 1 || (a, b) == ('9', '0');
+    let pairs = || p.chars().zip(p.chars().skip(1));
+    let row = pairs().all(|(a, b)| next(a, b)) || pairs().all(|(a, b)| next(b, a));
+    // Without this, 112233 and 121212 would pass.
+    let different = p.chars().enumerate().filter(|(i, c)| !p.chars().take(*i).any(|o| o == *c)).count();
+    let part = |at: usize, len: usize| p.get(at..at + len);
+    let common = COMMON
+        .iter()
+        .any(|c| (0..p.len()).any(|at| part(at, c.len()).is_some_and(|part| part.eq_ignore_ascii_case(c))));
+    p.chars().count() >= 6 && p.len() <= 64 && different >= 4 && !row && !common
 }
 
 impl Op {
@@ -339,10 +364,29 @@ mod tests {
 
     #[test]
     fn obvious_passwords_are_refused() {
-        for bad in ["", "12345", "123456", "654321", "000000", "aaaaaaaa", "abcdef"] {
+        for bad in [
+            "",
+            "12345",
+            "123456",
+            "654321",
+            "000000",
+            "aaaaaaaa",
+            "abcdef",
+            "890123",
+            "210987",
+            "121212",
+            "123123",
+            "112233",
+            "111112",
+            "qwerty12",
+            "Password1",
+            "haslo123",
+            "Has\u{142}o123",
+            "147258",
+        ] {
             assert!(!is_good_password(bad), "{bad}");
         }
-        for good in ["123457", "284617", "brama7", "zażółć"] {
+        for good in ["123457", "284617", "brama7", "zażółć", "123321x", "garaz-77", "774615"] {
             assert!(is_good_password(good), "{good}");
         }
     }

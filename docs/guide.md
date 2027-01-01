@@ -15,7 +15,7 @@ tools/build-bridge.sh
 cargo run --release --locked -p watra-hub
 ```
 
-1. Open the private URL printed by the hub. Keep the access key out of screenshots and logs. The hub handles USB installation on this computer.
+1. Open the private URL that the hub prints in a terminal. When its output goes to a file or a log, it prints only the location of the key, `~/.watra/access.key`. Keep the access key out of screenshots and logs. The hub handles USB installation on this computer.
 2. Connect the board. The hub can reset an unrecognised board to identify the chip and flash size. Select **Standard ESP32-C6** (RGB on GPIO15) or **M5Stack NanoC6**. USB identification cannot distinguish them.
 3. Enter a name, 2.4 GHz Wi-Fi network, PIN and optionally a Bluetooth password. Select **Install Watra**. Confirm only after checking the model. This overwrites the firmware and may erase data.
 4. The hub pairs over USB after restart. If you skipped Wi-Fi or the PIN, set them in **Settings** while connected. The controller saves a network only after connecting successfully.
@@ -36,7 +36,7 @@ Open the controller IP address or `http://watra-<id>.local/` and enter the PIN. 
 - **Pins** lets you inspect individual pins, set outputs and measure voltage on supported inputs.
 - **Settings** includes connections, credentials, identification and firmware updates. The connection indicators open the corresponding settings.
 
-Use at least six characters for the PIN. Letters are allowed. Simple sequences are rejected. After five failures the wait starts at 30 seconds and increases up to an hour. Changing the PIN signs out other phones.
+Use at least six characters for the PIN, four of them different. Phones show a numeric keyboard. Select **PIN with letters** for the full one. Simple sequences and common patterns are rejected. After five failures the wait starts at 30 seconds and increases up to an hour. Changing the PIN signs out other phones.
 
 If you lose access, try the paired hub over USB or a previously authorised phone over Bluetooth. Holding BOOT for ten seconds resets the board and erases its configuration.
 

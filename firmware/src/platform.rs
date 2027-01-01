@@ -101,6 +101,14 @@ impl Platform for Esp {
         self.log.sleep(&mut self.power, seconds);
     }
 
+    fn tries(&mut self) -> watra_node::tries::Kept {
+        crate::tries::load()
+    }
+
+    fn keep_tries(&mut self, tries: watra_node::tries::Kept) {
+        crate::tries::keep(tries);
+    }
+
     fn history(&mut self, cursor: u32, out: &mut watra_proto::codec::Writer) -> Status {
         if self.log.page(&mut self.store.flash, cursor, out) { Status::Ok } else { Status::Failed }
     }

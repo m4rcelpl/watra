@@ -17,7 +17,7 @@ The panel sends encrypted Watra session packets to `POST /packet`. Cloudflare se
 
 The hub or authorised phone sends the token in an encrypted session. The hub does not retain it. Physical access to flash can expose it. Revoke a lost token in Cloudflare because it can be used to impersonate the panel.
 
-The controller verifies the pinned issuer, server name and handshake signature before sending tunnel credentials. It lacks a wall clock and does not check certificate dates or revocation. A CA change may require new firmware. Remote sign-in has its own rate limit and increasing delays after five incorrect PINs. Consider Cloudflare Access as an additional restriction.
+The controller verifies the pinned issuer, server name and handshake signature before sending tunnel credentials. It lacks a wall clock and does not check certificate dates or revocation. A CA change may require new firmware. Remote sign-in has its own rate limit and increasing delays after five incorrect PINs. Consider Cloudflare Access as an additional restriction. The hub shows the domain without a QR code: a mistyped one may belong to somebody who waits for the PIN.
 
 ## Implementation
 
@@ -27,7 +27,7 @@ These observations come from cloudflared and interoperability tests on 2026-12-2
 2. [watra-tunnel](../crates/watra-tunnel/) uses TLS 1.3, P-256, AES-128-GCM and the server name `h2.cftunnel.com`. There is no session resumption. Tests also accepted X25519MLKEM768 but rejected plain X25519, ChaCha20-Poly1305, TLS 1.2 and RSA server signatures. The tested CloudFlare Origin SSL ECC Certificate Authority expires on 2029-08-15.
 3. The controller acts as HTTP/2 server on its outbound connection. Cloudflare opens a control stream with `cf-cloudflared-proxy-connection-upgrade: control-stream`. Cap’n Proto RPC registers the account, secret and tunnel ID via `registerConnection`. The token encodes JSON fields `a`, `s` and `t` in base64.
 4. Each incoming request gets a stream. Response headers use `cf-cloudflared-response-headers`. The controller acknowledges configuration versions but ignores routing rules, serving only [panel assets and packets](../crates/watra-panel/).
-5. One connection retries with a delay of 2–60 seconds using a stable identifier. Incoming requests have bounded storage for eight incomplete streams, 128-byte header values and 1,536-byte bodies. The simulator can connect to the real service.
+5. One connection retries with a delay of 2–60 seconds using a stable identifier. Incoming requests have bounded storage for eight incomplete streams, 128-byte header values and 1,536-byte bodies. A request with more than 64 KB of headers is refused without ending the tunnel, and answers that nobody takes give way to new requests. The simulator can connect to the real service.
 
 ## Earlier measurements
 
