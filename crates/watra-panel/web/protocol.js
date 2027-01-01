@@ -95,12 +95,12 @@ export const unbase64 = (text) => Uint8Array.from(atob(text.replaceAll("-", "+")
 
 /** Takes one packet to the device and returns the answer. */
 export const http = {
-  async exchange(packet) {
+  async exchange(packet, batch = false) {
     const stop = new AbortController();
     this.current = { stop, since: Date.now() };
     const timer = setTimeout(() => stop.abort(fail("late")), 4000);
     try {
-      const r = await fetch("/packet", { method: "POST", body: packet, cache: "no-store", signal: stop.signal });
+      const r = await fetch(batch ? "/packets" : "/packet", { method: "POST", body: packet, cache: "no-store", signal: stop.signal });
       if (r.status === 403) throw fail("refused");
       // Cloudflare answers for a device that it cannot reach.
       if (r.status >= 502) throw fail("unreachable");
@@ -174,14 +174,21 @@ export class Session {
 
   /** Sends one request. After any failure the session is given up. An error with `sent` means that the
    *  device may have done it: anybody on the way can say no, or lose the answer. */
-  async ask(op, args = []) {
-    const id = new Uint8Array(8);
-    new DataView(id.buffer).setUint32(0, ++this.last, true);
-    const sealed = await run("seal", join([MSG.request], id, [op], args));
+  async ask(op, args = [], ...more) {
     this.close();
+    // In a batch each WRITE keeps its own authenticated request id and session counter.
+    const id = new Uint8Array(8);
+    const packets = [];
+    for (const body of [args, ...more]) {
+      new DataView(id.buffer).setUint32(0, ++this.last, true);
+      const packet = await run("seal", join([MSG.request], id, [op], body));
+      if (!packet) throw fail("bad_request");
+      packets.push(packet);
+    }
     let plain;
     try {
-      plain = await run("open", await this.way.exchange(sealed));
+      const reply = more.length ? await this.way.exchange(join(...packets), true) : await this.way.exchange(packets[0]);
+      plain = await run("open", reply);
       if (!plain || plain[0] !== MSG.response || id.some((b, i) => plain[1 + i] !== b)) throw fail("failed");
     } catch (e) {
       throw fail(e.code ?? "late", { sent: true });

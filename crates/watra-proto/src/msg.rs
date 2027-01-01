@@ -96,13 +96,15 @@ pub mod update {
     pub const BEGIN: u8 = 1;
     /// `[number u32][offset u32][piece]`, in order, each as long as [`PIECE`] except the last.
     pub const WRITE: u8 = 2;
-    /// `[number u32]`: checks the whole, and restarts into it.
+    /// `[number u32][optional expected SHA-256]`: checks the whole, and restarts into it.
     pub const INSTALL: u8 = 3;
     /// `[number u32]`: the firmware that runs is good. Without this the older one comes back.
     pub const CONFIRM: u8 = 4;
     pub const CHECK: u8 = 5;
     pub const DAILY: u8 = 6;
     pub const DOWNLOAD: u8 = 7;
+    /// `[number u32][expected SHA-256]`. Checks the complete transfer without making it bootable.
+    pub const VERIFY: u8 = 8;
     pub const PIECE: usize = 1024;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]

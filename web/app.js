@@ -1050,6 +1050,7 @@ function updateCard(device) {
   const bar = h("progress", { max: 1, hidden: true, ariaLabel: translate("Postęp aktualizacji") });
   const start = h("button.primary", { type: "button" }, connection.hub ? translate("Zaktualizuj") : translate("Wybierz plik wydania"));
   const file = h("input", { type: "file", hidden: true });
+  const activate = h("button.primary", { type: "button", hidden: true }, translate("Zainstaluj"));
   const keep = h("button.primary", { type: "button" }, translate("Zostaw nową wersję"));
   const back = h("button", { type: "button" }, translate("Wróć do poprzedniej"));
   const hint = h("p.muted.small", {}, translate("Podczas aktualizacji możesz dalej sterować. Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli nowa wersja się nie sprawdzi, sam wróci do poprzedniej."));
@@ -1059,7 +1060,7 @@ function updateCard(device) {
   const network = h("div", { hidden: true },
     h("div.row", {}, install, check),
     h("div.row", {}, h("label.switch", {}, daily), translate("Sprawdzaj codziennie na watra.cc")));
-  const part = setting("update", translate("Aktualizacja"), note, bar, network, h("div.row", {}, start, keep, back), file, hint);
+  const part = setting("update", translate("Aktualizacja"), note, bar, network, h("div.row", {}, activate, start, keep, back), file, hint);
   check.addEventListener("click", () => act(check, () => post(`${path}/update-check`)));
   daily.addEventListener("change", () => act(daily, () => post(`${path}/update-daily`, { on: daily.checked })));
   install.addEventListener("click", async () => {
@@ -1085,6 +1086,7 @@ function updateCard(device) {
     // So that the same file can be chosen again.
     file.value = "";
   });
+  activate.addEventListener("click", () => act(activate, () => connection.installFile()));
   keep.addEventListener("click", () => act(keep, () => post(`${path}/update-keep`)));
   back.addEventListener("click", () => act(back, () => post(`${path}/reboot`)));
 
@@ -1092,8 +1094,20 @@ function updateCard(device) {
     const what = running ? (english ? `release ${running}` : `wydanie ${running}`) : translate("wersja bez numeru wydania");
     if (job?.step === "send") {
       const percent = Math.floor(job.part * 100);
+      if (!connection.hub && job.size) {
+        const sent = Math.ceil(job.received / 1024);
+        const total = Math.ceil(job.size / 1024);
+        return ["busy", english ? `sending, ${percent}%` : `wysyłam, ${percent}%`, english
+          ? `Release ${job.number} · The controller has saved ${sent} of ${total} KiB. Keep this page open.`
+          : `Wydanie ${job.number} · Sterownik zapisał ${sent} z ${total} KiB. Zostaw stronę otwartą.`];
+      }
       return ["busy", (english ? `sending, ${percent}%` : `wysyłam, ${percent}%`), (english ? `Sending release ${job.number} (${percent}%).${connection.hub ? "" : " Keep this page open."}` : `Wysyłam wydanie ${job.number}: ${percent}%.${connection.hub ? "" : " Zostaw tę stronę otwartą."}`)];
     }
+    if (job?.step === "verify") return ["busy", translate("weryfikacja"), translate("Sterownik sprawdza integralność pliku…")];
+    if (job?.step === "ready") return ["good", translate("gotowe do instalacji"), english
+      ? `Release ${job.number} is ready to install. The controller verified the signature and the entire file. Installation will restart the controller and turn off the relays. Keep this page open.`
+      : `Wydanie ${job.number} jest gotowe do instalacji. Sterownik potwierdził podpis i integralność pliku. Instalacja uruchomi sterownik ponownie i wyłączy przekaźniki. Zostaw stronę otwartą.`];
+    if (job?.step === "install") return ["busy", translate("instalacja"), english ? `Installing release ${job.number}…` : `Instaluję wydanie ${job.number}…`];
     if (job?.step === "check") return ["busy", translate("sprawdzam nową wersję"), (english ? `Release ${job.number} is starting a trial run. It will be kept once all previous connections return.` : `Wydanie ${job.number} uruchamia się na próbę. Zostanie, gdy wróci wszystko, co działało przedtem.`)];
     if (left) return ["busy", translate("nowa wersja na próbie"), (english ? `Running ${what} on trial. Unless you keep it, the previous version will return in ${duration(left)}.` : `Działa ${what}, na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`)];
     if (job?.step === "failed") return ["bad", translate("nie udała się"), (english ? `Update to release ${job.number} failed. ${ERROR[job.error] ?? "Something went wrong."}` : `Aktualizacja do wydania ${job.number} nie udała się. ${ERROR[job.error] ?? "Coś poszło nie tak."}`)];
@@ -1110,7 +1124,8 @@ function updateCard(device) {
     update(d) {
       now = d;
       const u = d.update;
-      const busy = u?.job?.step === "send" || u?.job?.step === "check";
+      const busy = ["send", "verify", "install", "check"].includes(u?.job?.step);
+      const ready = u?.job?.step === "ready";
       // Also while somebody checks: without the internet for a moment, good firmware would go back.
       const trial = Boolean(u?.left) && u.job?.step !== "send";
       const [kind, short, long] = u ? describe(u) : ["off", d.firmware ? translate("tylko kablem") : translate("nie wiadomo"), translate("Ten firmware nie przyjmuje aktualizacji przez sieć. Wgraj nowszy raz, przez kabel USB.")];
@@ -1119,12 +1134,18 @@ function updateCard(device) {
       bar.hidden = u?.job?.step !== "send";
       if (!bar.hidden) bar.value = u.job.part;
       start.hidden = !u || busy || trial || (connection.hub && !u.offer);
-      network.hidden = !u?.online || busy || trial;
+      activate.hidden = !ready || trial;
+      hint.hidden = ready;
+      if (!connection.hub) {
+        start.classList.toggle("primary", !ready);
+        put(start, ready ? translate("Wybierz inny plik") : translate("Wybierz plik wydania"));
+      }
+      network.hidden = !u?.online || busy || trial || ready;
       install.hidden = !u?.online?.number || u.online.state === 7;
       daily.checked = Boolean(u?.online?.daily);
       for (const b of [daily, install, check]) enable(b, d.online && ![1, 4, 5].includes(u?.online?.state));
       keep.hidden = back.hidden = !trial;
-      for (const b of [start, keep, back]) enable(b, d.online);
+      for (const b of [start, activate, keep, back]) enable(b, d.online);
     },
   };
 }

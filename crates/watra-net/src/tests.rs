@@ -273,6 +273,20 @@ impl Client {
 }
 
 #[test]
+fn a_streaming_upload_learns_when_a_full_segment_fits_again() {
+    let mut c = Client::connect(bound(), 5000);
+    for _ in 0..3 {
+        c.say(&[0; 1072]);
+        c.seq = c.seq.wrapping_add(1072);
+    }
+    c.step(|| false);
+    c.conn().consume(1072);
+    let replies = run(|mut tx| c.s.poll(c.now + 1, &mut tx));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(u16::from_be_bytes([replies[0][48], replies[0][49]]) as usize, tcp::WINDOW - 2 * 1072);
+}
+
+#[test]
 fn tcp_delivers_everything_over_a_bad_network() {
     let file: Vec<u8> = (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect();
     for bad in [0, 3, 20] {

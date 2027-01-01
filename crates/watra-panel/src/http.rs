@@ -68,15 +68,38 @@ pub enum Content<'a> {
 
 pub struct Request<'a> {
     pub content: Content<'a>,
-    /// Bytes of the whole request.
+    /// Remaining packets in this request, if any.
+    pub next: Option<Batch>,
+    /// Bytes consumed up to and including this packet.
     pub len: usize,
     /// The browser may send another request on the same connection.
     pub keep: bool,
 }
 
+// A full WRITE has the request type, id, operation, step, release number and offset.
+const FRAME: usize = watra_proto::session::OVERHEAD + 1 + 8 + 1 + 1 + 4 + 4 + watra_proto::msg::update::PIECE;
+
+/// Leave the rest in TCP so that even a large upload takes only one packet per poll.
+#[derive(Clone, Copy)]
+pub struct Batch {
+    left: usize,
+    keep: bool,
+}
+
+impl Batch {
+    pub fn read(self, input: &[u8]) -> Option<Request<'_>> {
+        let data = input.get(..FRAME)?;
+        if data.first() != Some(&watra_proto::packet::DATA) {
+            return Some(Request { content: Content::Refused("400 Bad Request"), len: FRAME, keep: false, next: None });
+        }
+        let next = (self.left > 1).then(|| Self { left: self.left - 1, keep: self.keep });
+        Some(Request { content: Content::Packet(data), len: FRAME, keep: self.keep, next })
+    }
+}
+
 /// Returns None while the request is not complete. `portal` means the network of the device itself.
 pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
-    let refused = |status, len| Some(Request { content: Content::Refused(status), len, keep: false });
+    let refused = |status, len| Some(Request { content: Content::Refused(status), len, keep: false, next: None });
     let bad = refused("400 Bad Request", input.len());
     let end = input.windows(4).position(|w| w == b"\r\n\r\n")?;
     let Ok(head) = core::str::from_utf8(&input[..end]) else { return bad };
@@ -113,6 +136,18 @@ pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
     }
     let start = end + 4;
     let Some(len) = start.checked_add(length.unwrap_or(0)) else { return bad };
+    if method == "POST" && target == "/packets" {
+        if portal || !is_our_page(host, origin) {
+            return refused("403 Forbidden", input.len());
+        }
+        let bytes = len - start;
+        if !bytes.is_multiple_of(FRAME) || !(2..=16).contains(&(bytes / FRAME)) {
+            return bad;
+        }
+        let mut request = Batch { left: bytes / FRAME, keep }.read(input.get(start..)?)?;
+        request.len += start;
+        return Some(request);
+    }
     if len > watra_net::tcp::WINDOW {
         return refused("413 Content Too Large", input.len());
     }
@@ -122,7 +157,7 @@ pub fn parse(input: &[u8], portal: bool) -> Option<Request<'_>> {
         Content::Packet(_) if !is_our_page(host, origin) => Content::Refused("403 Forbidden"),
         content => content,
     };
-    Some(Request { content, len, keep })
+    Some(Request { content, len, keep, next: None })
 }
 
 /// Whether a packet comes from the page of this device. Any page in the browser can send requests here, and

@@ -155,7 +155,7 @@ async function settings() {
 }
 
 /** The steps of an update, and why the device refuses one. */
-const STEP = { begin: 1, write: 2, install: 3, confirm: 4, check: 5, daily: 6, download: 7 };
+const STEP = { begin: 1, write: 2, install: 3, confirm: 4, check: 5, daily: 6, download: 7, verify: 8 };
 const REFUSAL = ["not_signed", "other_model", "old_release", "too_big", "busy", "on_trial", "out_of_turn", "damaged", "failed"];
 /** The signed beginning of a file, and the pieces of the image after it. */
 const [HEAD, CHUNK] = [128, 1024];
@@ -170,12 +170,15 @@ let job = null;
 
 /** Asks about updates, or takes one step. A refusal is an error with the `report`. */
 async function updates(...args) {
-  const r = await session.ask(OP.update, join(...args));
+  const r = await session.ask(OP.update, ...args);
   const refusal = r.u8();
   const report = { left: r.u16(), running: r.u32(), coming: r.u32(), received: r.u32() };
   const online = r.empty ? null : { daily: Boolean(r.u8()), state: r.u8(), number: r.u32(), size: r.u32() };
   report.online = online;
   device.update = { running: report.running, left: report.left, offer: online?.number || null, online };
+  if (job?.step === "ready" && (report.coming !== job.number || report.received !== job.size)) {
+    job = { ...job, step: "failed", error: "out_of_turn" };
+  }
   if (refusal) throw fail(REFUSAL[refusal - 1] ?? "failed", { report });
   return report;
 }
@@ -188,41 +191,43 @@ const take = (...args) => exclusive(async () => {
 
 /** Sends the file. After every break the device says where to go on. */
 async function send(number, bytes) {
-  const begin = [[STEP.begin], bytes.subarray(0, HEAD)];
+  const begin = [join([STEP.begin], bytes.subarray(0, HEAD))];
   const image = bytes.subarray(HEAD);
+  const hash = bytes.slice(32, 64);
+  // Only the local HTTP server streams batches. The tunnel and Bluetooth take single packets.
+  let batch = location.protocol === "http:" ? 16 : 1;
   let args = begin;
   let moved = Date.now();
-  // Before that the device may run this number already, and has to refuse the file.
-  let accepted = false;
   while (Date.now() - moved < STILL) {
     try {
       const r = await take(...args);
-      accepted = true;
-      if (r.running === number || args[0]?.[0] === STEP.install) return;
-      // After a break the device has something else, or nothing.
-      if (!args.length && r.coming !== number) {
-        // Somebody else has started with another release. The last one counts.
-        if (r.coming) throw fail("updating", { report: r });
-        // Everything was there, so it was installed. If the old firmware is back already, the new one
-        // failed, and nobody asked for a second try.
-        if (job.part === 1) return;
-        args = begin;
-        continue;
+      if (args[0][0] === STEP.verify) return hash;
+      if (r.coming !== number || r.received > image.length) throw fail("updating", { report: r });
+      if (r.received !== job.received) moved = Date.now();
+      job.received = r.received;
+      job.part = r.received / image.length;
+      if (r.received === image.length) {
+        job.step = "verify";
+        args = [join([STEP.verify], u32(number), hash)];
+        show();
+      } else {
+        const full = Math.floor((image.length - r.received) / CHUNK);
+        const count = way === http ? Math.max(1, Math.min(batch, full)) : 1;
+        args = Array.from({ length: count }, (_, i) => {
+          const at = r.received + i * CHUNK;
+          return join([STEP.write], u32(number, at), image.subarray(at, at + CHUNK));
+        });
       }
-      const part = r.received / image.length;
-      if (part > job.part) [job.part, moved] = [part, Date.now()];
-      args = r.received < image.length
-        ? [[STEP.write], u32(number, r.received), image.subarray(r.received, r.received + CHUNK)]
-        : [[STEP.install], u32(number)];
-      continue;
     } catch (e) {
-      // The answer to the last step got lost, and the new firmware runs already.
-      if (accepted && e.report?.running === number) return;
-      if (e.report && e.code !== "busy" && !(e.code === "out_of_turn" && args !== begin)) throw e;
+      if (e.report && e.code !== "busy" && !(e.code === "out_of_turn" && args[0][0] === STEP.write)) throw e;
+      // Shorten the next batch on a slow link. A refusal inside a batch needs a single retry
+      // at the confirmed offset so we can see the original reason.
+      if (args.length > 1 && e.code !== "busy") batch = e.report ? 1 : batch / 2;
       if (e.code === "unsupported" || e.code === "bad_request") throw e;
-      if (e.code !== "busy") args = accepted ? [] : begin;
+      // Repeating BEGIN resumes this exact signed file even if a reply was lost.
+      if (e.code !== "busy" && args[0][0] !== STEP.verify) args = begin;
+      await sleep(500);
     }
-    await sleep(500);
   }
   throw fail("lost");
 }
@@ -237,7 +242,7 @@ async function prove(number, before) {
     try {
       r = await take();
       if (r.running === number && r.left && (await exclusive(async () => (await settings(), works()))).every((on, i) => on || !before[i]))
-        r = await take([STEP.confirm], u32(number));
+        r = await take(join([STEP.confirm], u32(number)));
     } catch (e) {
       if (e.report && e.code !== "busy") throw e;
     }
@@ -251,7 +256,7 @@ async function prove(number, before) {
 const works = () => [device.net?.state === 2, device.net?.tunnel.state === 2];
 
 async function download(number) {
-  await take([STEP.download], u32(number));
+  await take(join([STEP.download], u32(number)));
   const until = Date.now() + STILL;
   while (Date.now() < until) {
     await sleep(600);
@@ -269,7 +274,7 @@ async function download(number) {
     if (r.online.state !== 6) continue;
     if (job.part !== 1) throw fail("updating");
     try {
-      await take([STEP.install], u32(number));
+      await take(join([STEP.install], u32(number)));
       return;
     } catch (e) {
       if (e.report && e.code !== "busy") throw e;
@@ -288,22 +293,45 @@ export async function update(id, file) {
   const [number, size] = [24, 28].map((at) => new DataView(bytes.buffer).getUint32(at, true));
   // The device would wait for the rest of half a file.
   if (size !== bytes.length - HEAD) throw fail("not_signed");
-  return runUpdate(number, () => send(number, bytes));
+  if (job && !job.over) throw fail("updating");
+  return runUpdate(number, () => send(number, bytes), size);
 }
 
-async function runUpdate(number, transfer) {
-  job = { number, part: 0, step: "send", error: null, over: false };
+export function installFile() {
+  if (job?.step !== "ready") throw fail("out_of_turn");
+  const { number, hash } = job;
+  return runUpdate(number, async () => {
+    try {
+      await take(join([STEP.install], u32(number), hash));
+    } catch (e) {
+      // A restart may cut off the reply. Check the running version without retrying INSTALL.
+      if (e.report || e.code === "unsupported" || e.code === "bad_request") throw e;
+    }
+  }, 0, "install");
+}
+
+async function runUpdate(number, transfer, size = 0, step = "send") {
+  job = { number, size, received: 0, part: 0, step, error: null, over: false };
+  show();
   // A phone that falls asleep only makes a pause, but a long one.
   const awake = await navigator.wakeLock?.request("screen").catch(() => null);
   (async () => {
-    // What the page knows may be some seconds old.
+    if (size) {
+      job.hash = await transfer();
+      job.step = "ready";
+      return;
+    }
+    // Check the previous connections just before installation, even after a long pause.
     const before = await exclusive(async () => (await openAgain(), await settings(), works()));
     await transfer();
     job.step = "check";
+    show();
     await prove(number, before);
-  })().then(() => (job.step = "done"), (e) => ([job.step, job.error] = ["failed", e.code ?? "failed"])).finally(() => {
+    job.step = "done";
+  })().catch((e) => ([job.step, job.error] = ["failed", e.code ?? "failed"])).finally(() => {
     job.over = true;
     awake?.release();
+    show();
     rounds = 0;
     again();
   });
@@ -505,7 +533,7 @@ export async function request(path, body) {
         return;
       }
       if (what === "update-daily") return void (await updates([STEP.daily, Number(body.on)]));
-      if (what === "update-keep") return void (await updates([STEP.confirm], u32(device.update.running)));
+      if (what === "update-keep") return void (await updates(join([STEP.confirm], u32(device.update.running))));
       const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
       if (what === "controls") return readControls(answer);
       if (SAME[what] === "apple" || what === "apple")
