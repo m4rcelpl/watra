@@ -23,6 +23,7 @@ Open [the simulated controller](http://127.0.0.1:8480). Choose **Symulowana**, e
 | --- | --- |
 | Install firmware on an ESP32-C6 or M5Stack NanoC6 | [USB installation and first setup](docs/guide.md#install-over-usb) |
 | Control a relay or share access | [Buttons and revocable links](docs/guide.md#buttons-and-links) |
+| Install firmware over USB, or update over USB or the local network, from a local file | [Watra Flash](flasher/) for Windows, Linux and macOS |
 | Manage several boards from one computer | [Optional hub](docs/guide.md#desktop-hub) with USB, Wi-Fi and Bluetooth |
 | Use one button in the Home app | [Apple Home](docs/apple-home.en.md) over Wi-Fi, uncertified |
 | Reach the panel outside your home | [Cloudflare Tunnel](docs/tunnel.en.md), disabled by default |

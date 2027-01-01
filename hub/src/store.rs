@@ -5,12 +5,25 @@
 use crate::json::Json;
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 use watra_proto::{crypto::Key, noise::Keypair};
 
+#[cfg(unix)]
+use std::{
+    io::Read,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+};
+
+#[cfg(windows)]
+pub fn random() -> Key {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).expect("the system has a random source");
+    key
+}
+
+#[cfg(unix)]
 pub fn random() -> Key {
     let mut key = [0; 32];
     fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut key)).expect("the system has a random source");
@@ -46,7 +59,10 @@ pub struct Store {
 
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Self> {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(dir)?;
         Ok(Self { dir: dir.into() })
     }
 
@@ -110,9 +126,14 @@ impl Store {
     /// Replaces the file in one step, so a crash leaves the old or the new one.
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         let temp = self.path(&format!("{name}.new"));
-        let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temp)?;
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut f = options.write(true).create(true).truncate(true).open(&temp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
+        // Windows does not rename an open file.
+        drop(f);
         fs::rename(temp, self.path(name))
     }
 }

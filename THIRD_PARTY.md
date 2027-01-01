@@ -4,7 +4,7 @@
 
 ## Libraries
 
-The table lists direct dependencies. Run `node tools/licenses.mjs` to print the name, version and declared license of every external package across the [workspace](Cargo.lock), [firmware](firmware/Cargo.lock) and [browser](firmware/browser/Cargo.lock) lockfiles. The inventory includes tools and targets that may be absent from an individual binary.
+The table lists direct dependencies. Run `node tools/licenses.mjs` to print the name, version and declared license of every external package across the [workspace](Cargo.lock), [firmware](firmware/Cargo.lock), [browser](firmware/browser/Cargo.lock) and [Watra Flash](flasher/Cargo.lock) lockfiles. The inventory includes tools and targets that may be absent from an individual binary.
 
 | Library | Where | License |
 |---|---|---|
@@ -14,6 +14,11 @@ The table lists direct dependencies. Run `node tools/licenses.mjs` to print the 
 | `chacha20poly1305`, `sha2`, `p256` | firmware, hub, panel and simulator | MIT or Apache-2.0 |
 | `crypto-bigint` | Apple Home | MIT or Apache-2.0 |
 | `aes-gcm` | tunnel | MIT or Apache-2.0 |
+| [Rune](https://github.com/anomalyco/rune) | Watra Flash | MIT |
+| `espflash`, `getrandom` (Windows) | Watra Flash | MIT or Apache-2.0 |
+| [serialport](https://crates.io/crates/serialport/4.10.1) | Watra Flash | MPL-2.0 |
+
+Watra Flash links unmodified serialport. Make the [corresponding source](https://crates.io/api/v1/crates/serialport/4.10.1/download) and MPL-2.0 notice available to recipients. Include the [Rune notices](https://github.com/anomalyco/rune/blob/5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2/THIRD_PARTY_NOTICES.md) and licenses for embedded fonts.
 
 ## Redistributing binaries
 

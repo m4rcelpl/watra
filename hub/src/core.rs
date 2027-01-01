@@ -295,7 +295,13 @@ fn older(t: Option<Instant>, d: Duration) -> bool {
 
 impl Hub {
     pub fn new(store: Store) -> std::io::Result<Self> {
-        let devices = store.devices()?.into_iter().map(Device::new).collect();
+        let devices = store.devices()?;
+        Self::with_devices(store, devices)
+    }
+
+    /// Watra Flash gives its own hints where the devices are.
+    pub fn with_devices(store: Store, devices: Vec<Saved>) -> std::io::Result<Self> {
+        let devices = devices.into_iter().map(Device::new).collect();
         Ok(Self {
             inner: Mutex::new(Inner {
                 keys: store.identity()?,
@@ -1356,4 +1362,6 @@ impl Device {
 }
 
 #[cfg(test)]
+// Without the path, formatting Watra Flash looks for this file next to core.rs.
+#[path = "core/tests.rs"]
 mod tests;
