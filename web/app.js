@@ -1280,13 +1280,13 @@ class SetupPage {
     const fields = setupFields(true);
     this.status = h("p", { role: "status" });
     this.save = h("button.primary", {}, "Sprawdź i zapisz");
-    this.scan = h("button", { type: "button" }, "Szukaj sieci");
+    this.scan = h("button.quiet", { type: "button" }, "Szukaj sieci");
     this.list = networkList((name) => {
       this.form.ssid.value = name;
       this.form.password.focus();
     });
     const [name, ssid, ...rest] = fields.all;
-    this.form = h("form.card.lines", {}, name, ssid, h("div.row", {}, this.scan), this.list.root, ...rest, h("div.row", {}, this.save));
+    this.form = h("form.card.lines", {}, name, h("div.ssid", {}, ssid, this.scan), this.list.root, ...rest, this.save);
     this.done = h("section.card.lines", { hidden: true });
     const search = () => act(this.scan, () => post(`${path}/wifi-scan`));
     this.scan.addEventListener("click", search);
@@ -1297,9 +1297,11 @@ class SetupPage {
       });
     });
     this.root = h("div.device.setup", {},
-      h("h1", {}, "Nowy sterownik"),
-      h("p", {}, "Podaj sieć domową i ustal PIN. Sterownik zapisze wszystko dopiero wtedy, gdy uda mu się połączyć."),
-      this.status, this.form, this.done);
+      h("header.intro", {},
+        h("p.kicker", {}, "Pierwsza konfiguracja"),
+        h("h1", {}, "Nowy ", h("span", {}, "sterownik")),
+        h("p.muted", {}, "Wybierz domową sieć Wi-Fi i ustal PIN. Sterownik zapisze ustawienia po połączeniu z siecią.")),
+      h("div.panel", {}, this.status, this.form, this.done));
     search();
   }
 
@@ -1505,9 +1507,11 @@ function showLogin() {
   if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth();
   $("home").hidden = true;
   $("login").hidden = false;
-  put($("hub"), connection.hub ? "Wymagane logowanie" : "Podaj PIN");
+  $("hub").className = "hub";
+  put($("hub"), connection.hub ? "Wymagane logowanie" : "Logowanie");
   if (!connection.hub) {
     const radio = connection.overBluetooth();
+    put($("login-title"), radio ? "Podaj hasło Bluetooth" : "Podaj PIN sterownika");
     put($("key-label"), radio ? "Hasło Bluetooth" : "PIN");
     put($("login-hint"), radio ? "Hasło Bluetooth ustala się w panelu sterownika. Telefon zapamięta dostęp."
       : "PIN ustala się przy pierwszej konfiguracji. Telefon zapamięta dostęp.");
