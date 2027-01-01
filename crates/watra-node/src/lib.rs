@@ -79,6 +79,12 @@ pub struct AccessPoint {
 }
 
 pub trait Platform {
+    const ONLINE_UPDATES: bool = false;
+    /// Poll (release, image size), with (0, 0) for latest and None to cancel.
+    /// The first chunk is the signed header. Image chunks follow at flash boundaries.
+    fn download(&mut self, _target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, Rejected> {
+        Err(Rejected)
+    }
     const MODEL: &'static str;
     /// Whose signature new firmware needs. Everywhere but in a simulation this is [`release::KEY`].
     const KEY: &'static [u8];
@@ -214,6 +220,7 @@ pub struct Node<P> {
     /// Nobody has confirmed this firmware yet, so it saves nothing and ends here.
     prove_until: Option<u64>,
     transfer: Option<update::Transfer>,
+    online: update::Online,
     /// Everything was reset. Only the last answer may still get out, and nothing is saved again.
     erased: bool,
     /// With power saving on, sleep starts here.
@@ -253,6 +260,7 @@ impl<P: Platform> Node<P> {
             reboot_at: None,
             prove_until: None,
             transfer: None,
+            online: Default::default(),
             erased: false,
             contacted: false,
             sleep_at: None,
@@ -768,6 +776,7 @@ impl<P: Platform> Node<P> {
         }
         if self.sleep_at.is_none() {
             self.poll_apple(now);
+            self.poll_download(now);
         }
         if self.leave_at.is_some_and(|at| now >= at) {
             self.leave_at = None;
@@ -782,7 +791,7 @@ impl<P: Platform> Node<P> {
             self.watch_trial(now);
         }
         let leaving = self.reboot_at.is_some() || self.prove_until.is_some();
-        let tired = self.config.power_save && !leaving && now >= self.awake_until;
+        let tired = self.config.power_save && !self.online.active() && !leaving && now >= self.awake_until;
         if tired && self.sleep_at.is_none() {
             self.sleep_at = Some(now + FAREWELL_MS);
             self.next_state_at = now;

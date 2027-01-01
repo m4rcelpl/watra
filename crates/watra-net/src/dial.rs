@@ -1,4 +1,4 @@
-//! The one connection that the device opens itself: finds the address of a name, the way to
+//! A connection that the device opens itself: finds the address of a name, the way to
 //! it, and connects.
 
 use alloc::vec::Vec;

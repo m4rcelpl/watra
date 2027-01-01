@@ -1,6 +1,6 @@
 # Plan
 
-[English](docs/roadmap.md) · [Watra](README.pl.md)
+[English](roadmap.md) · [Watra](../README.pl.md)
 
 ## Zrobione (0.1)
 
@@ -14,14 +14,14 @@
 ## Dostęp bez huba
 
 - [x] Panel WWW na sterowniku w sieci domowej: własny TCP, HTTP i mDNS, sesja Noise w przeglądarce
-- [x] Dostęp z internetu przez Cloudflare Tunnel, zobacz [docs/tunnel.md](docs/tunnel.md)
+- [x] Dostęp z internetu przez Cloudflare Tunnel, zobacz [docs/tunnel.md](tunnel.md)
 - [x] Aktywacja: wgrywanie z panelu na komputerze, własna sieć nowego sterownika ze stroną konfiguracji, zapis dopiero po sprawdzeniu sieci
 - [x] PIN zamiast linku z kluczem, osobne hasło Bluetooth, wszystkie ustawienia i reset w panelu sterownika
 - [ ] **Do rozważenia po zmianie zasad parowania:** dodawanie sterownika do huba przez sieć, bez kabla, lżejszym protokołem niż HTTP, ale nadal szyfrowanym. Sesja po UDP już jest, brakuje parowania za zgodą kogoś, kto zna PIN
 - [ ] Bluetooth z iPhone'a, odłożony: Safari go nie obsługuje, więc potrzebna byłaby mała aplikacja. Na razie iPhone łączy się przez sieć
 - [x] Przyciski z impulsem na wyjściu, potrzebne do bramy, i linki do jednego przycisku dla rodziny
 - [ ] Jeszcze szybsze otwieranie bramy, zobacz niżej
-- [x] Jeden przycisk w Apple Home, bez huba, zobacz [docs/apple-home.md](docs/apple-home.md)
+- [x] Jeden przycisk w Apple Home, bez huba, zobacz [docs/apple-home.md](apple-home.md)
 
 ### Jak otwierać bramę jeszcze szybciej
 
@@ -81,7 +81,7 @@ Gotowy bootloader nie cofa wersji, która się zawiesza, więc robi to sam firmw
 
 - [x] Powrót do starej wersji. Sprawdzony na płytce w trzech przypadkach (awaria, zawieszenie, brak potwierdzenia): `tools/test-rollback.sh`
 - [x] Ustawienia: nowa tożsamość tylko wtedy, gdy nic nie zapisano, żadnych zapisów w trakcie próby, format rośnie tylko na końcu. Na płytce sprawdzone, że wersja, która nie umie ich odczytać, niczego nie kasuje, a na próbie ustępuje starej
-- [x] Wydanie: `tools/release.sh` buduje firmware z numerem, uruchamia go na płytce i dopiero wtedy podpisuje. Klucz jest w `~/.watra-release`, hasło do niego w pęku kluczy macOS. Wydanie 1 zrobione na płytce. Obejmuje każdą płytkę z `firmware/boards.txt`. Z drugą płytką (NanoC6) sprawdzone tylko na atrapach
+- [x] Wydanie: `tools/release.sh` buduje firmware z numerem, uruchamia go na płytce i dopiero wtedy podpisuje. Klucz jest w `~/.watra-release`, hasło do niego w pęku kluczy macOS. Wydanie 1 zrobione na płytce. Obejmuje wybrane modele z `firmware/boards.txt` lub wszystkie (`all`). [Aktualizacje z watra.cc](updates.md) wymagają jeszcze próby na sprzęcie. Z drugą płytką (NanoC6) sprawdzone tylko na atrapach
 - [x] Sterownik: `Op::Update`, zapis do wolnego miejsca, jawne potwierdzenie. Na płytce: USB 50 s, Wi-Fi 60 s, Bluetooth 157 s, oba miejsca i powrót bez potwierdzenia: `tools/test-update.sh`
 - [x] Hub: przycisk, postęp, wynik próby. Potwierdza sam, gdy wróci wszystko, co działało przedtem. Na płytce: z wydania 3 do 4 w 64 s, a gdy hub zniknął w trakcie próby, sterownik po 10 minutach sam wrócił z 5 do 4
 - [x] Panel: wybór pliku w telefonie, wznawianie, ekran wersji na próbie. Na płytce: z wydania 4 do 5 przez Wi-Fi w Chrome, ze stroną przeładowaną w połowie, w niecałe 2 minuty. Na samym telefonie jeszcze nie

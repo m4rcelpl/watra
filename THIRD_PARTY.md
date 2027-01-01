@@ -13,6 +13,7 @@ The table lists direct dependencies. Run `node tools/licenses.mjs` to print the 
 | `ed25519-dalek` | Apple Home (firmware and simulator) | BSD-3-Clause |
 | `chacha20poly1305`, `sha2`, `p256` | firmware, hub, panel and simulator | MIT or Apache-2.0 |
 | `crypto-bigint` | Apple Home | MIT or Apache-2.0 |
+| `p384` | firmware, HTTPS update signatures | MIT or Apache-2.0 |
 | `aes-gcm` | tunnel | MIT or Apache-2.0 |
 | [Rune](https://github.com/anomalyco/rune) | Watra Flash | MIT |
 | `espflash`, `getrandom` (Windows) | Watra Flash | MIT or Apache-2.0 |

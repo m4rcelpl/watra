@@ -100,6 +100,9 @@ pub mod update {
     pub const INSTALL: u8 = 3;
     /// `[number u32]`: the firmware that runs is good. Without this the older one comes back.
     pub const CONFIRM: u8 = 4;
+    pub const CHECK: u8 = 5;
+    pub const DAILY: u8 = 6;
+    pub const DOWNLOAD: u8 = 7;
     pub const PIECE: usize = 1024;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]

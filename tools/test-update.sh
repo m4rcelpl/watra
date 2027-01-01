@@ -5,7 +5,7 @@
 # Two releases are needed to use both places for firmware. The second one stays on the board.
 # Usage: tools/test-update.sh FILE NEWER_FILE
 #
-# WATRA_BRIDGE is the Bluetooth helper, if it is not in bridge/macos/build.
+# WATRA_BRIDGE is the Bluetooth helper, if it is not in hub/bridge/macos/build.
 set -eu
 [ -r "${1:-}" ] && [ -r "${2:-}" ] || { sed -n '2,6s/^# //p' "$0" >&2; exit 2; }
 if pgrep -x watra >/dev/null; then
@@ -15,7 +15,7 @@ fi
 first=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 second=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
-export WATRA_BRIDGE="${WATRA_BRIDGE:-$PWD/bridge/macos/build/WatraBluetooth.app}"
+export WATRA_BRIDGE="${WATRA_BRIDGE:-$PWD/hub/bridge/macos/build/WatraBluetooth.app}"
 
 run() { # link, what happens to the new firmware, file
     echo "== $1 $2"

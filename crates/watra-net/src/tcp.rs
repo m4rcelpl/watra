@@ -1,6 +1,6 @@
 //! TCP for a small server, RFC 9293, reduced to what a page and short requests need.
 //!
-//! The other side opens connections, and we open only the one of [`crate::dial`]. Segments that arrive out of order are dropped and
+//! The other side opens connections, and we use [`crate::dial`] for outgoing connections. Segments that arrive out of order are dropped and
 //! asked for again. What we send stays in place until it is confirmed, so a file in flash
 //! needs no copy in memory.
 

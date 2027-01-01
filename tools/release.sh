@@ -1,8 +1,6 @@
 #!/bin/sh
-# Makes a signed release of the firmware for every board in firmware/boards.txt, for updates without
-# the cable. It first has to run on each of them: firmware that fails in its first moments cannot be
-# taken back over the network. A board that is not at hand can follow later, from the same commit.
-# Usage: tools/release.sh [port]
+# Stable builds boot on each target before signing. A preview is for manual testing only.
+# Usage: tools/release.sh [--preview] all | BOARD [BOARD ...]
 #        tools/release.sh key    makes the key, once
 #
 # The key and the releases are in ~/.watra-release. The key opens with a password from the keychain of
@@ -34,43 +32,81 @@ if [ "${1:-}" = key ]; then
     exit
 fi
 
+preview=no
+if [ "${1:-}" = --preview ]; then
+    preview=yes
+    shift
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [ "$#" -eq 1 ] && [ "$1" = all ]; then
+    cp boards.txt "$work/selected"
+else
+    [ "$#" -gt 0 ] || { echo "Choose all or one or more boards from boards.txt" >&2; exit 2; }
+    for id do
+        awk -v id="$id" '$1 == id {print; found=1} END {exit !found}' boards.txt ||
+            { echo "Unknown board: $id" >&2; exit 2; }
+    done >"$work/requested"
+    sort -u "$work/requested" >"$work/selected"
+fi
 [ -e "$key" ] || { echo "No key. Make it with: tools/release.sh key" >&2; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "Commit first: a release has to be found again" >&2; exit 1; }
-wanted_port=${1:-}
+wanted_port=${WATRA_PORT:-}
 
-file() { echo "$home/$1-$number.watra"; } # model
-missing() {
-    while read -r _ model; do [ -e "$(file "$model")" ] || echo "$model"; done <boards.txt
+file() {
+    if [ "$preview" = yes ]; then echo "$home/release-$number/$1-$number.watra"
+    else echo "$home/$1-$number.watra"; fi
 }
+missing() {
+    while read -r _ model; do [ -e "$(file "$model")" ] || echo "$model"; done <"$work/selected"
+}
+git fetch origin main --tags
 commit=$(git rev-parse HEAD)
+[ "$commit" = "$(git rev-parse origin/main)" ] || { echo "Publish the source on main first" >&2; exit 1; }
 last=$(git tag --list 'release-*' | sed 's/^release-//' | sort -n | tail -n 1)
 number=${last:-0}
-if [ "$number" -gt 0 ] && [ "$(git rev-parse "release-$number^{commit}")" = "$commit" ] && [ -n "$(missing)" ]; then
+if [ "$preview" = no ] && [ ! -e "$home/release-$number/preview" ] && [ "$number" -gt 0 ] && [ "$(git rev-parse "release-$number^{commit}")" = "$commit" ] && [ -n "$(missing)" ]; then
     new=
     echo "Release $number goes on with the boards that it lacks"
 else
     new=yes
     number=$((number + 1))
     # As in a clone without the tags. Two different images must never have the same number.
-    [ "$(missing)" = "$(cut -d ' ' -f 2- boards.txt)" ] || { echo "Release $number is there already, but its tag is not" >&2; exit 1; }
+    for existing in "$home/release-$number"/*.watra "$home"/*-"$number".watra ../landing/firmware/*/"$number".watra; do
+        if [ -e "$existing" ]; then
+            echo "Release $number is there already, but its tag is not" >&2
+            exit 1
+        fi
+    done
     echo "Release $number"
 fi
+archive="$home/release-$number"
+mkdir -p "$archive"
+if [ "$preview" = yes ]; then
+    touch "$archive/preview"
+elif [ -e "$archive/preview" ]; then
+    echo "A preview already reserved this number" >&2
+    exit 1
+fi
+if [ -e "$archive/boards" ]; then
+    cmp "$work/selected" "$archive/boards" || { echo "Resume with the same board selection" >&2; exit 1; }
+else
+    cp "$work/selected" "$archive/boards"
+fi
 ../tools/check.sh
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 # Not from here, where cargo builds for the board.
 release() { (cd .. && cargo run --quiet -p watra-node --example release "$@"); }
 # All of them before the first board is touched: one that cannot be built stops the release.
 while read -r board model <&3; do
     [ ! -e "$(file "$model")" ] || continue
     echo "Building for $model"
-    WATRA_RELEASE=$number cargo build --release --features "$board" --target-dir "target/$board"
-    espflash save-image --chip esp32c6 "target/$board/riscv32imac-unknown-none-elf/release/watra-esp32c6" "$work/$board" >/dev/null
+    WATRA_RELEASE=$number cargo build --locked --release --features "$board" --target-dir "target/$board"
+    cp "target/$board/riscv32imac-unknown-none-elf/release/watra-esp32c6" "$work/$board.elf"
+    espflash save-image --chip esp32c6 "$work/$board.elf" "$work/$board" >/dev/null
     # As in partitions.csv.
     [ "$(wc -c <"$work/$board")" -le $((0x1F0000)) ] || { echo "The image for $model is too big" >&2; exit 1; }
     release "$model" "$number" "$work/$board" >"$work/$board.head"
-done 3<boards.txt
+done 3<"$work/selected"
 
 # Runs the very bytes that get signed, not another build of them.
 try() ( # board, model
@@ -98,6 +134,10 @@ try() ( # board, model
 )
 while read -r board model <&3; do
     [ -e "$work/$board" ] || continue
+    if [ "$preview" = yes ]; then
+        touch "$work/$board.ready"
+        continue
+    fi
     printf 'Connect the %s alone and press Enter, or type s to leave it for later: ' "$model"
     # Without anybody to answer, nothing is known about what is on the cable.
     read -r answer || answer=s
@@ -111,9 +151,9 @@ while read -r board model <&3; do
     status=$?
     set -e
     [ "$status" -eq 0 ] || { echo "FAILED on $model, so nothing is signed for any board" >&2; exit 1; }
-    touch "$work/$board.runs"
-done 3<boards.txt
-if [ -z "$(find "$work" -name '*.runs')" ]; then
+    touch "$work/$board.ready"
+done 3<"$work/selected"
+if [ -z "$(find "$work" -name '*.ready')" ]; then
     echo "It ran on no board, so there is nothing to sign" >&2
     exit 1
 fi
@@ -121,21 +161,24 @@ fi
 echo "macOS now asks for the password of the key"
 password=$(security find-generic-password -s "$item" -w)
 while read -r board model <&3; do
-    [ -e "$work/$board.runs" ] || continue
+    [ -e "$work/$board.ready" ] || continue
     printf '%s\n' "$password" | openssl dgst -sha256 -sign "$key" -passin stdin -out "$work/signature" "$work/$board.head"
     release "$model" "$number" "$work/$board" "$work/signature" >"$work/$board.watra"
-done 3<boards.txt
+done 3<"$work/selected"
 # Fails if somebody else took the number meanwhile.
 [ -z "$new" ] || git tag "release-$number" "$commit"
 while read -r board model <&3; do
     [ -e "$work/$board.watra" ] || continue
+    mv "$work/$board.elf" "$archive/$board-$number.elf"
     mv "$work/$board.watra" "$(file "$model")"
     echo "OK: $(file "$model")"
-done 3<boards.txt
+done 3<"$work/selected"
 if [ -n "$(missing)" ]; then
     echo "Release $number is NOT COMPLETE. These boards get no update yet:" >&2
     missing >&2
     echo "Run tools/release.sh again before the next commit, with such a board on the cable" >&2
     exit 1
 fi
-echo "Release $number is complete, for every board"
+unset password
+cd ..
+exec tools/publish.sh "$number"

@@ -96,6 +96,7 @@ pub struct Wifi {
     task: Option<Pin<Box<dyn Future<Output = ()>>>>,
     linked: bool,
     tunnel: Client,
+    download: watra_tunnel::download::Download,
     tunnel_to: Option<config::Tunnel>,
     /// Last address the hub proved to own.
     pub hub: Option<Endpoint>,
@@ -121,6 +122,7 @@ impl Wifi {
             task: None,
             linked: false,
             tunnel: Client::default(),
+            download: Default::default(),
             tunnel_to: None,
             hub: None,
             answer_to: None,
@@ -189,9 +191,40 @@ impl Wifi {
         self.tunnel_to = to.cloned();
     }
 
+    pub fn download(
+        &mut self,
+        target: Option<(u32, u32)>,
+        random: &mut impl FnMut() -> Key,
+    ) -> Result<Option<Vec<u8>>, watra_proto::crypto::Rejected> {
+        use watra_proto::crypto::Rejected;
+        let Side { port, stack } = &mut self.home;
+        let now = now_ms();
+        let connected = stack.ip().is_some();
+        let mut line = Line { dial: &mut stack.download, tcp: &mut stack.tcp, now, tx: |f: &[u8]| transmit(port, f) };
+        let Some((number, size)) = target else {
+            self.download.stop(&mut line);
+            return Ok(None);
+        };
+        if !connected {
+            return Err(Rejected);
+        }
+        let board = include_str!("../boards.txt")
+            .lines()
+            .filter_map(|s| s.split_once(' '))
+            .find(|(_, model)| *model == crate::board::MODEL)
+            .ok_or(Rejected)?
+            .0;
+        self.download.poll(now, board, number, size, random, &mut line).map_err(|_| Rejected)
+    }
+
     fn stop_tunnel(&mut self) {
         let Self { home: Side { port, stack }, tunnel, .. } = self;
-        tunnel.stop(&mut Line { stack, now: now_ms(), tx: |f: &[u8]| transmit(port, f) });
+        tunnel.stop(&mut Line {
+            dial: &mut stack.dial,
+            tcp: &mut stack.tcp,
+            now: now_ms(),
+            tx: |f: &[u8]| transmit(port, f),
+        });
     }
 
     /// The same for browsers that come from the internet. Every packet comes with the number
@@ -203,7 +236,13 @@ impl Wifi {
             return Vec::new();
         };
         let to = Credentials { account: &to.account, secret: &to.secret, id: &to.id };
-        tunnel::poll(tunnel, now, to, random, &mut Line { stack, now, tx: |f: &[u8]| transmit(port, f) })
+        tunnel::poll(
+            tunnel,
+            now,
+            to,
+            random,
+            &mut Line { dial: &mut stack.dial, tcp: &mut stack.tcp, now, tx: |f: &[u8]| transmit(port, f) },
+        )
     }
 
     pub fn answer_tunnel(&mut self, stream: u32, answer: Option<Vec<u8>>) {

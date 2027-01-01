@@ -1,7 +1,7 @@
 //! Bluetooth, through a small helper program.
 //!
 //! macOS gives Bluetooth only to applications that the user allowed, so the helper is an
-//! application of its own (bridge/macos). It carries pieces of packets that are already
+//! application of its own (hub/bridge/macos). It carries pieces of packets that are already
 //! encrypted and knows nothing about them.
 //!
 //! Frames on the socket, both ways: `[length u16][type u8][peer 16][data]`.

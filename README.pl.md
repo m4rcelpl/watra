@@ -29,10 +29,16 @@ Otwórz [panel symulatora](http://127.0.0.1:8480). Wybierz sieć **Symulowana**,
 
 **Stan projektu.** Watra jest w rozwoju i nie przeszła niezależnego audytu. Polecenia są szyfrowane, ale lokalna strona panelu jest dostarczana przez HTTP. Korzystaj z zaufanej sieci i zachowaj inny sposób otwierania bramy. [Luki zgłaszaj prywatnie](SECURITY.md).
 
+## Aktualizacja sterownika
+
+W panelu sterownika otwórz **Ustawienia → Aktualizacja**. Wybierz **Sprawdź teraz** lub włącz codzienne sprawdzanie na watra.cc. Domyślnie sterownik nie sprawdza aktualizacji w internecie. Po wybraniu **Pobierz i zainstaluj** zostaw stronę otwartą do końca próby. Restart wyłączy wyjścia. Bez internetu możesz wybrać plik wydania albo użyć huba. [Przygotowanie i publikacja wydań](docs/updates.md).
+
 ## Jak działa Watra
 
 [Firmware](firmware/) i [symulator](crates/watra-sim/) korzystają z tej samej [logiki sterownika](crates/watra-node/) w Ruście. [Hub](hub/) i płytka udostępniają [wspólny interfejs](web/). Panel płytki obsługuje [protokół Watry](docs/protocol.md) przez WebAssembly.
 
-[Plan i testy sprzętowe](PLAN.md) · [Zależności](THIRD_PARTY.md) · [Użycie komercyjne](COMMERCIAL.md) · [Nazwa i logo](TRADEMARKS.md)
+Na macOS uruchom `tools/build-dist.sh` w katalogu projektu. W `dist/` znajdziesz aplikację **Watra Flash.app**, hub `watra` i pomocnika Bluetooth. Do pierwszej instalacji wybierz w Watra Flash plik `dist/firmware/<model>.elf` odpowiedni dla swojej płytki. Skrypt nie łączy się z płytką.
+
+[Plan i testy sprzętowe](docs/roadmap.pl.md) · [Zależności](THIRD_PARTY.md) · [Użycie komercyjne](COMMERCIAL.md) · [Nazwa i logo](TRADEMARKS.md)
 
 Watrę stworzył Marcel Garbarczyk (Babui). Kod i przykłady są dostępne na [BSD-3-Clause](LICENSE.md), a dokumentacja na [CC BY 4.0](DOCUMENTATION-LICENSE.md).

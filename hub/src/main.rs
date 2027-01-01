@@ -19,7 +19,7 @@ Usage: watra [options]
   --web <dir>       serve the front end from a directory instead of the built-in copy
   --firmware <dir>  source of the firmware, for writing it to new boards (firmware)
   --releases <dir>  signed firmware for updates (~/.watra-release)
-  --bridge <app>    Bluetooth helper (bridge/macos/build/WatraBluetooth.app)
+  --bridge <app>    Bluetooth helper (hub/bridge/macos/build/WatraBluetooth.app)
   --simulator <s>   also connect to a simulated device on a Unix socket";
 
 struct Options {
@@ -40,7 +40,7 @@ fn options() -> Result<Options, String> {
         web: None,
         firmware: "firmware".into(),
         releases: home.join(".watra-release"),
-        bridge: "bridge/macos/build/WatraBluetooth.app".into(),
+        bridge: "hub/bridge/macos/build/WatraBluetooth.app".into(),
         simulator: None,
     };
     let mut args = env::args().skip(1);

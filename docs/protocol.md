@@ -171,8 +171,13 @@ Plik wydania to 128 bajtów nagłówka i obraz: `WATRAFW1`, model (16 bajtów), 
 | 2, kawałek | `[numer u32][miejsce u32][1024 bajty]` | Zapisuje i odczytuje z powrotem. Ostatni kawałek może być krótszy |
 | 3, instalacja | `[numer u32]` | Sprawdza sumę całości i uruchamia nową wersję na próbę |
 | 4, potwierdzenie | `[numer u32]` | Zostawia wersję, która działa |
+| 5, sprawdzenie | | Pobiera podpisany nagłówek z watra.cc |
+| 6, sprawdzanie codzienne | `[0 lub 1]` | Zapisuje zgodę w ustawieniach, domyślnie wyłączone |
+| 7, pobranie | `[numer u32]` | Pobiera wyłącznie wcześniej sprawdzone wydanie. Do instalacji nadal potrzeba kroku 3 |
 
 Każda odpowiedź jest taka sama: `[0 albo powód odmowy][sekundy do końca próby u16][działający numer u32][przesyłany numer u32][ile bajtów już jest u32]`. Po zerwanym połączeniu wystarczy więc powtórzyć początek i wysyłać od wskazanego miejsca, także innym łączem albo z innego urządzenia. Postęp jest tylko w pamięci, restart zaczyna przesyłanie od zera.
+
+Sterowniki z [obsługą HTTPS](updates.md) dopisują do raportu `[codziennie u8][stan u8][numer oferty u32][rozmiar obrazu u32]`. Stany od 0 do 7 oznaczają kolejno brak sprawdzenia, sprawdzanie, brak nowszej wersji, ofertę, rozpoczęcie pobierania, zapis, gotowość do instalacji i błąd.
 
 - **Aktualizacja wymaga podpisanego obrazu.** Pierwsze 4 bajty sterownik zapisuje dopiero po sprawdzeniu całości. Bez nich bootloader nie uruchomi obrazu, nawet gdy drugi jest uszkodzony.
 - **Poprzedni obraz pozostaje na płytce.** Awaria przed uruchomieniem mechanizmu powrotu może wymagać kabla USB. Nowa wersja trafia do miejsca, z którego nic nie działa. Dopóki jest na próbie, sterownik nie przyjmie następnej, bo skasowałaby poprzednią.

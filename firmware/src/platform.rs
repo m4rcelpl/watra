@@ -42,6 +42,10 @@ pub const FIRMWARE: &str = match option_env!("WATRA_RELEASE") {
 };
 
 impl Platform for Esp {
+    const ONLINE_UPDATES: bool = true;
+    fn download(&mut self, target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, watra_proto::crypto::Rejected> {
+        self.wifi.download(target, &mut || random_key(&mut self.random))
+    }
     const MODEL: &'static str = crate::board::MODEL;
     const KEY: &'static [u8] = watra_node::release::KEY;
     const IMAGE_SIZE: u32 = slots::SIZE;

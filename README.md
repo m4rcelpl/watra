@@ -34,6 +34,8 @@ Open [the simulated controller](http://127.0.0.1:8480). Choose **Symulowana**, e
 
 The [Rust firmware](firmware/) and [simulator](crates/watra-sim/) share the [controller logic](crates/watra-node/). The [hub](hub/) and controller serve the same [web interface](web/). The controller uses WebAssembly for the [Watra protocol](docs/protocol.en.md).
 
+On macOS, run `tools/build-dist.sh` from the repository root. It builds **Watra Flash.app**, the `watra` hub and the Bluetooth helper in `dist/` without connecting to a board. For a full install in Watra Flash, choose the matching `dist/firmware/<board>.elf` file.
+
 [Roadmap and hardware tests](docs/roadmap.md) · [Third-party notices](THIRD_PARTY.md) · [Commercial use](COMMERCIAL.md) · [Name and logo](TRADEMARKS.md)
 
 Created by Marcel Garbarczyk (Babui). Code and examples use [BSD-3-Clause](LICENSE.md). Documentation uses [CC BY 4.0](DOCUMENTATION-LICENSE.md).

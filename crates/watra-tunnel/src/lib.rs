@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod cert;
 mod crypto;
+pub mod download;
 mod h2;
 mod hpack;
 mod rpc;

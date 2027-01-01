@@ -33,6 +33,7 @@ fn network(state: NetState, detail: &str) -> Net {
 
 #[derive(Default)]
 struct Fake {
+    download: VecDeque<Vec<u8>>,
     now: Cell<u64>,
     rng: u8,
     sent: Vec<(Link, Vec<u8>)>,
@@ -54,6 +55,14 @@ struct Fake {
 }
 
 impl Platform for Fake {
+    const ONLINE_UPDATES: bool = true;
+    fn download(&mut self, target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, Rejected> {
+        if target.is_none() {
+            self.download.clear();
+            return Ok(None);
+        }
+        self.download.pop_front().map(Some).ok_or(Rejected)
+    }
     const MODEL: &'static str = "fake";
     const KEY: &'static [u8] = include_bytes!("test.pub");
     const IMAGE_SIZE: u32 = 0x4000;
@@ -1716,7 +1725,7 @@ impl Sender {
         let mut a = Reader(&answer);
         let left = |a: &mut Reader| a.array().map(u16::from_le_bytes).unwrap();
         let out = (a.u8().unwrap(), left(&mut a), a.u32().unwrap(), a.u32().unwrap(), a.u32().unwrap());
-        assert!(a.0.is_empty());
+        assert_eq!(a.0.len(), 10);
         out
     }
     fn piece(&mut self, r: &mut Rig, number: u32, offset: usize, piece: &[u8]) -> Report {
@@ -1901,4 +1910,70 @@ fn nobody_confirms_what_somebody_has_just_rejected() {
     r.tick(GOODBYE_MS);
     r.node.poll();
     assert!(r.node.platform.rebooted && !r.node.platform.confirmed);
+}
+
+#[test]
+fn an_online_offer_is_bound_to_the_model_image_and_owner_decision() {
+    let (mut r, mut s) = Sender::new();
+    let image = image();
+    let number = 4u32.to_le_bytes();
+    let offer = head(4, &image, "fake");
+    let mut bad = offer.clone();
+    bad[100] ^= 1;
+    for invalid in [bad, head(4, &image, "other"), head(3, &image, "fake")] {
+        r.node.platform.download.push_back(invalid);
+        assert_eq!(s.send(&mut r, update::CHECK, &[]).0, 0);
+        r.node.poll();
+        assert_eq!(s.send(&mut r, update::DOWNLOAD, &[&number]).0, Refusal::Unexpected as u8);
+    }
+    assert_eq!(s.send(&mut r, update::DAILY, &[&[2]]).0, Refusal::Unexpected as u8);
+    assert!(!r.node.config.daily);
+    r.node.platform.download.push_back(offer.clone());
+    r.node.poll();
+    assert_eq!(r.node.platform.download.len(), 1);
+    assert_eq!(s.send(&mut r, update::CHECK, &[]).0, 0);
+    r.node.poll();
+    assert!(r.node.platform.image.is_empty());
+    assert_eq!(s.send(&mut r, update::DOWNLOAD, &[&5u32.to_le_bytes()]).0, Refusal::Unexpected as u8);
+    r.node.platform.download.push_back(head(4, &[1; 16], "fake"));
+    assert_eq!(s.send(&mut r, update::DOWNLOAD, &[&number]).0, 0);
+    r.node.poll();
+    assert!(r.node.platform.image.is_empty());
+    r.node.platform.download.push_back(offer);
+    r.node.platform.download.extend(image.chunks(update::PIECE).map(<[u8]>::to_vec));
+    assert_eq!(s.send(&mut r, update::DOWNLOAD, &[&number]).0, 0);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&number]).0, Refusal::Busy as u8);
+    while !r.node.platform.download.is_empty() {
+        r.node.poll();
+    }
+    assert_eq!(r.node.platform.installed, None);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&number]).0, 0);
+    assert_eq!(r.node.platform.installed, Some(4));
+    assert_eq!(&r.node.platform.image[..image.len()], image);
+}
+
+#[test]
+fn daily_checks_are_opt_in_and_never_request_the_image() {
+    let mut offline = Rig::new();
+    let offer = head(4, &image(), "fake");
+    offline.node.platform.download.push_back(offer.clone());
+    offline.tick(90_000_000);
+    offline.node.poll();
+    assert_eq!(offline.node.platform.download.len(), 1);
+    let (mut r, mut s) = Sender::new();
+    r.node.platform.download.extend([offer.clone(), offer]);
+    assert_eq!(s.send(&mut r, update::DAILY, &[&[1]]).0, 0);
+    assert!(r.node.platform.saved.as_ref().unwrap().0.daily);
+    r.node.poll();
+    r.tick(320_000);
+    r.node.poll();
+    assert_eq!(r.node.platform.download.len(), 1);
+    r.tick(86_399_999);
+    r.node.poll();
+    assert_eq!(r.node.platform.download.len(), 1);
+    r.tick(260_000);
+    r.node.poll();
+    assert!(r.node.platform.download.is_empty());
+    assert!(r.node.platform.image.is_empty());
+    assert!(r.node.platform.installed.is_none());
 }

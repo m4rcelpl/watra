@@ -48,6 +48,7 @@ pub struct Config {
     pub name: String,
     pub wifi: Option<Wifi>,
     pub power_save: bool,
+    pub daily: bool,
     /// Public keys of the phones that logged in with the PIN, the newest one last.
     pub phones: Vec<Key>,
     /// And of those that only know the password for Bluetooth.
@@ -80,6 +81,7 @@ impl Config {
             name: String::new(),
             wifi: None,
             power_save: false,
+            daily: false,
             phones: Vec::new(),
             bluetooth_phones: Vec::new(),
             tunnel: None,
@@ -128,6 +130,7 @@ impl Config {
             a.write(&mut w);
         }
         w.bytes(&self.at_home.concat());
+        w.u8(self.daily as u8);
         let len = w.finish()?;
         buf.truncate(len);
         Ok(buf)
@@ -171,6 +174,7 @@ impl Config {
             name,
             wifi,
             power_save,
+            daily: matches!(r.u8(), Ok(1)),
             phones,
             bluetooth_phones,
             tunnel,
@@ -326,6 +330,7 @@ mod tests {
         let old = Config::new([7; 32]);
         let mut body = old.encode().unwrap();
         for _ in [
+            "daily",
             "at_home",
             "apple",
             "shares",
@@ -404,6 +409,9 @@ mod tests {
         let mut body = parts.concat();
         assert!(c.encode().unwrap().starts_with(&body));
         assert!(Config::decode(&body).unwrap() == c);
+        body.push(1);
+        let c = Config { daily: true, ..c };
+        assert_eq!(c.encode().unwrap(), body);
         // What newer firmware adds.
         body.extend([1, 2, 3]);
         assert!(Config::decode(&body).unwrap() == c);

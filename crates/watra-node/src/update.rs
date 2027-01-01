@@ -41,6 +41,10 @@ impl<P: Platform> Node<P> {
             received,
         };
         report.write(out);
+        if P::ONLINE_UPDATES {
+            let (number, size) = self.online.offer.map_or((0, 0), |r| (r.number, r.size));
+            out.u8(self.config.daily as u8).u8(self.online.state as u8).u32(number).u32(size);
+        }
     }
 
     fn step(&mut self, args: &mut Reader) -> Result<(), Refusal> {
@@ -57,7 +61,36 @@ impl<P: Platform> Node<P> {
         if self.prove_until.is_some() {
             return Err(Refusal::OnTrial);
         }
+        if self.online.active() {
+            return Err(Refusal::Busy);
+        }
         match step {
+            update::CHECK if P::ONLINE_UPDATES && args.0.is_empty() => {
+                self.online.state = State::Checking;
+                Ok(())
+            }
+            update::DAILY if P::ONLINE_UPDATES => {
+                let daily = match args.0 {
+                    [0] => false,
+                    [1] => true,
+                    _ => return Err(Refusal::Unexpected),
+                };
+                let mut config = self.config.clone();
+                config.daily = daily;
+                if self.adopt(config, false) != crate::Status::Ok {
+                    return Err(Refusal::Failed);
+                }
+                self.online.next = 0;
+                Ok(())
+            }
+            update::DOWNLOAD if P::ONLINE_UPDATES && args.0.len() == 4 => {
+                let n = args.u32().map_err(wrong)?;
+                if self.online.offer.is_none_or(|r| r.number != n) {
+                    return Err(Refusal::Unexpected);
+                }
+                self.online.state = State::Starting;
+                Ok(())
+            }
             update::BEGIN => {
                 let head = args.array().map_err(wrong)?;
                 let release = Release::open(&head, P::KEY, P::MODEL, self.release())?;
@@ -125,6 +158,106 @@ impl<P: Platform> Node<P> {
             // Phones that logged in meanwhile. If this fails, they have to do it again.
             let config = self.config.clone();
             self.save(&config, false);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum State {
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Offered,
+    Starting,
+    Receiving,
+    Ready,
+    Failed,
+}
+
+#[derive(Default)]
+pub(crate) struct Online {
+    state: State,
+    offer: Option<Release>,
+    next: u64,
+}
+
+impl Online {
+    pub fn active(&self) -> bool {
+        matches!(self.state, State::Checking | State::Starting | State::Receiving)
+    }
+}
+
+impl<P: Platform> Node<P> {
+    pub(crate) fn poll_download(&mut self, now: u64) {
+        if !P::ONLINE_UPDATES || self.reboot_at.is_some() || self.prove_until.is_some() || self.is_pulsing() {
+            return;
+        }
+        if self.config.daily && self.online.next == 0 {
+            self.online.next = now + 60_000 + u64::from(self.platform.random()[0]) * 1000;
+        }
+        if self.config.daily && now >= self.online.next && !self.online.active() && self.transfer.is_none() {
+            self.online.state = State::Checking;
+        }
+        if !self.online.active() {
+            return;
+        }
+        let checking = self.online.state == State::Checking;
+        if self.download_step().is_err() {
+            let _ = self.platform.download(None);
+            if checking {
+                self.online.offer = None;
+            }
+            if self.online.state == State::Receiving {
+                self.transfer = None;
+            }
+            self.online.state = State::Failed;
+        }
+        if checking && !self.online.active() {
+            self.online.next = now + 86_400_000 + u64::from(self.platform.random()[0]) * 1000;
+        }
+    }
+
+    fn download_step(&mut self) -> Result<(), Refusal> {
+        let target = if self.online.state == State::Checking {
+            (0, 0)
+        } else {
+            let r = self.online.offer.ok_or(Refusal::Unexpected)?;
+            (r.number, r.size)
+        };
+        let Some(bytes) = self.platform.download(Some(target)).map_err(|_| Refusal::Failed)? else { return Ok(()) };
+        if self.online.state == State::Receiving {
+            let at = self.transfer.as_ref().ok_or(Refusal::Unexpected)?.received;
+            self.write_piece(target.0, at, &bytes)?;
+            // Only the owner session may request INSTALL, even after the last byte.
+            if self.transfer.as_ref().is_some_and(|t| t.received == target.1) {
+                self.online.state = State::Ready;
+            }
+            return Ok(());
+        }
+        let head = bytes.as_slice().try_into().map_err(|_| Refusal::Damaged)?;
+        let release = match Release::open(head, P::KEY, P::MODEL, self.release()) {
+            Err(Refusal::Old) if self.online.state == State::Checking => {
+                self.online.offer = None;
+                self.online.state = State::Current;
+                return Ok(());
+            }
+            other => other?,
+        };
+        if release.size == 0 || release.size > P::IMAGE_SIZE || !release.size.is_multiple_of(4) {
+            return Err(Refusal::TooBig);
+        }
+        if self.online.state == State::Checking {
+            self.online.offer = Some(release);
+            self.online.state = State::Offered;
+        } else {
+            if Some(release) != self.online.offer {
+                return Err(Refusal::Damaged);
+            }
+            self.transfer = Some(Transfer { release, received: 0, hash: Hash::default(), first: [0; 4] });
+            self.online.state = State::Receiving;
         }
         Ok(())
     }

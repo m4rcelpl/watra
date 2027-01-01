@@ -9,11 +9,18 @@ use crate::crypto::verify;
 
 /// Whom to believe.
 pub struct Trust {
-    /// Public key of the authority, a point on P-256.
+    /// Public key of the authority, an uncompressed P-256 or P-384 point.
     pub authority: &'static [u8],
     pub name: &'static str,
 }
 
+impl Trust {
+    pub(crate) fn p384(&self) -> bool {
+        self.authority.len() == 97
+    }
+}
+
+const P384_KEY: &[u8] = &[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 5, 0x2b, 0x81, 4, 0, 0x22];
 const SEQUENCE: u8 = 0x30;
 const BITS: u8 = 0x03;
 const OCTETS: u8 = 0x04;
@@ -65,7 +72,11 @@ pub fn check<'a>(certificate: &'a [u8], trust: &Trust) -> Result<&'a [u8], Rejec
     }
     all.expect(SEQUENCE)?;
     let signature = bits(all.expect(BITS)?)?;
-    verify(trust.authority, &sha256(&[signed]), signature)?;
+    if trust.p384() {
+        crate::crypto::verify384(trust.authority, signed, signature)?;
+    } else {
+        verify(trust.authority, &sha256(&[signed]), signature)?;
+    }
 
     // Version, serial number, algorithm, issuer, dates and subject.
     let mut fields = Der(body);
@@ -73,7 +84,7 @@ pub fn check<'a>(certificate: &'a [u8], trust: &Trust) -> Result<&'a [u8], Rejec
         fields.next()?;
     }
     let mut key = Der(fields.expect(SEQUENCE)?);
-    if key.expect(SEQUENCE)? != P256_KEY {
+    if key.expect(SEQUENCE)? != if trust.p384() { P384_KEY } else { P256_KEY } {
         return Err(Rejected);
     }
     let key = bits(key.expect(BITS)?)?;

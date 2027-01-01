@@ -1,6 +1,6 @@
 # Watra roadmap and test coverage
 
-[Polski](../PLAN.md) · [Watra](../README.md)
+[Polski](roadmap.pl.md) · [Watra](../README.md)
 
 ## Available today
 

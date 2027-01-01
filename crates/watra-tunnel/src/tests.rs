@@ -475,12 +475,21 @@ fn registration_answers() {
 
 /// Plays the network and Cloudflare for a whole [`Client`].
 #[derive(Default)]
-struct Net {
+pub(super) struct Net {
     open: bool,
     opened: usize,
     arrived: Vec<u8>,
     /// Written, but not taken by the other side.
     stuck: usize,
+}
+
+pub(super) fn download_session() -> (Tls, Net) {
+    let (tls, mut server) = handshake(Lie::None).unwrap();
+    let mut record = |data: &[u8]| sealed(&mut server.writing, 23, data);
+    let arrived =
+        [record(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n"), record(&[b"\r\n".as_slice(), &[1; 128]].concat())]
+            .concat();
+    (tls, Net { open: true, arrived, ..Default::default() })
 }
 
 impl Carrier for Net {

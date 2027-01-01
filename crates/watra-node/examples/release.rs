@@ -25,6 +25,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let signed =
         Release::new(number, &image).and_then(|r| r.encode(model)).map_err(|_| "the image or the name is too long")?;
     let mut out = signed.to_vec();
+    if let [flag, file] = signature
+        && flag == "--verify"
+    {
+        let bytes = fs::read(file)?;
+        let (head, payload) = bytes.split_first_chunk().ok_or("short release")?;
+        let verified = Release::open(head, KEY, model, 0).map_err(|e| format!("invalid release: {e:?}"))?;
+        if number != verified.number || image != payload || head.first_chunk() != Some(&signed) {
+            return Err("release does not match the ELF".into());
+        }
+        return Ok(());
+    }
     if let [signature] = signature {
         out.extend(p256::ecdsa::Signature::from_der(&fs::read(signature)?)?.to_bytes());
         let head = out[..].try_into()?;

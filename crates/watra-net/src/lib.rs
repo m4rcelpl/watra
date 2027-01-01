@@ -71,6 +71,7 @@ pub struct Stack {
     /// Connections to the service. Their numbers have nothing to do with those in `tcp`.
     pub streams: Tcp,
     pub dial: dial::Dial,
+    pub download: dial::Dial,
     /// Without `.local`.
     pub name: String,
     next_announcement: u64,
@@ -103,6 +104,7 @@ impl Stack {
             gone: None,
             streams: Tcp::streams(),
             dial: Default::default(),
+            download: Default::default(),
             name: String::new(),
             next_announcement: 0,
             repeat: false,
@@ -181,6 +183,7 @@ impl Stack {
         }
         if let Some(lease) = self.dhcp.lease() {
             self.dial.poll(now_ms, self.mac, &lease, &mut self.tcp, tx);
+            self.download.poll(now_ms, self.mac, &lease, &mut self.tcp, tx);
         }
         self.tcp.poll(now_ms, tx);
         self.streams.poll(now_ms, tx);
@@ -231,6 +234,7 @@ impl Stack {
     fn arp(&mut self, p: &[u8], tx: &mut impl Transmit) {
         let Some(ip) = self.ip() else { return };
         self.dial.arp(p, ip);
+        self.download.arp(p, ip);
         // Request for our address over Ethernet and IPv4.
         if p.len() < 28 || p[..8] != [0, 1, 8, 0, 6, 4, 0, 1] || p[24..28] != ip {
             return;
@@ -313,6 +317,7 @@ impl Stack {
                 }
                 if to_us && sport == dns::PORT {
                     self.dial.answer(self.dhcp.lease()?.dns, src, dport, data);
+                    self.download.answer(self.dhcp.lease()?.dns, src, dport, data);
                     return None;
                 }
                 let from = Endpoint { mac: src_mac, ip: src, port: sport };

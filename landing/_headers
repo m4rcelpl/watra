@@ -4,3 +4,7 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/firmware/*
+  Cache-Control: no-cache, no-transform
+  Content-Type: application/octet-stream

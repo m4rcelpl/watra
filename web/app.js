@@ -1053,7 +1053,19 @@ function updateCard(device) {
   const keep = h("button.primary", { type: "button" }, translate("Zostaw nową wersję"));
   const back = h("button", { type: "button" }, translate("Wróć do poprzedniej"));
   const hint = h("p.muted.small", {}, translate("Podczas aktualizacji możesz dalej sterować. Na końcu sterownik uruchomi się ponownie i wyłączy przekaźniki. Jeśli nowa wersja się nie sprawdzi, sam wróci do poprzedniej."));
-  const part = setting("update", translate("Aktualizacja"), note, bar, h("div.row", {}, start, keep, back), file, hint);
+  const check = h("button", { type: "button" }, translate("Sprawdź teraz"));
+  const install = h("button.primary", { type: "button" }, translate("Pobierz i zainstaluj"));
+  const daily = h("input", { type: "checkbox", role: "switch", ariaLabel: translate("Sprawdzaj codziennie") });
+  const network = h("div", { hidden: true },
+    h("div.row", {}, install, check),
+    h("div.row", {}, h("label.switch", {}, daily), translate("Sprawdzaj codziennie na watra.cc")));
+  const part = setting("update", translate("Aktualizacja"), note, bar, network, h("div.row", {}, start, keep, back), file, hint);
+  check.addEventListener("click", () => act(check, () => post(`${path}/update-check`)));
+  daily.addEventListener("change", () => act(daily, () => post(`${path}/update-daily`, { on: daily.checked })));
+  install.addEventListener("click", async () => {
+    const { offer } = now.update;
+    if (offer && await confirm(english ? `Install release ${offer}?` : `Zainstalować wydanie ${offer}?`, translate("Zostaw stronę otwartą do końca aktualizacji. Sterownik uruchomi się ponownie i wyłączy przekaźniki."), translate("Zainstaluj"))) run(offer);
+  });
   let now = device;
   const run = (from) => act(start, async () => {
     try {
@@ -1076,7 +1088,7 @@ function updateCard(device) {
   keep.addEventListener("click", () => act(keep, () => post(`${path}/update-keep`)));
   back.addEventListener("click", () => act(back, () => post(`${path}/reboot`)));
 
-  function describe({ running, left, offer, job }) {
+  function describe({ running, left, offer, job, online }) {
     const what = running ? (english ? `release ${running}` : `wydanie ${running}`) : translate("wersja bez numeru wydania");
     if (job?.step === "send") {
       const percent = Math.floor(job.part * 100);
@@ -1086,6 +1098,10 @@ function updateCard(device) {
     if (left) return ["busy", translate("nowa wersja na próbie"), (english ? `Running ${what} on trial. Unless you keep it, the previous version will return in ${duration(left)}.` : `Działa ${what}, na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`)];
     if (job?.step === "failed") return ["bad", translate("nie udała się"), (english ? `Update to release ${job.number} failed. ${ERROR[job.error] ?? "Something went wrong."}` : `Aktualizacja do wydania ${job.number} nie udała się. ${ERROR[job.error] ?? "Coś poszło nie tak."}`)];
     if (job?.step === "done") return ["good", what, (english ? `Now running ${what}.${connection.hub ? "" : " Reload this page to load the new panel."}` : `Gotowe, działa ${what}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`)];
+    if (online?.state === 1) return ["busy", translate("sprawdzam"), translate("Sprawdzam dostępność aktualizacji na watra.cc…")];
+    if (online?.state === 7) return ["bad", translate("brak odpowiedzi"), translate("Nie udało się pobrać aktualizacji z watra.cc. Spróbuj ponownie później.")];
+    if (online?.state === 2) return ["good", what, english ? `Running ${what}. You have the latest version.` : `Działa ${what}. Masz najnowszą wersję.`];
+    if (online?.number) return ["good", english ? `release ${offer} available` : `gotowe wydanie ${offer}`, english ? `Running ${what}. Release ${offer} is available (${Math.ceil(online.size / 1024)} KiB).` : `Działa ${what}. Dostępne wydanie ${offer} (${Math.ceil(online.size / 1024)} KiB).`];
     if (offer) return ["good", (english ? `release ${offer} available` : `gotowe wydanie ${offer}`), (english ? `Running ${what}. You can install release ${offer}.` : `Działa ${what}. Możesz zainstalować wydanie ${offer}.`)];
     return ["good", what, (english ? `Running ${what}.${connection.hub ? " No newer release on this computer." : ""}` : `Działa ${what}.${connection.hub ? " Nowszego nie ma na tym komputerze." : ""}`)];
   }
@@ -1103,6 +1119,10 @@ function updateCard(device) {
       bar.hidden = u?.job?.step !== "send";
       if (!bar.hidden) bar.value = u.job.part;
       start.hidden = !u || busy || trial || (connection.hub && !u.offer);
+      network.hidden = !u?.online || busy || trial;
+      install.hidden = !u?.online?.number || u.online.state === 7;
+      daily.checked = Boolean(u?.online?.daily);
+      for (const b of [daily, install, check]) enable(b, d.online && ![1, 4, 5].includes(u?.online?.state));
       keep.hidden = back.hidden = !trial;
       for (const b of [start, keep, back]) enable(b, d.online);
     },

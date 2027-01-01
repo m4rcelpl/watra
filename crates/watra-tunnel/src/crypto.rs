@@ -34,6 +34,13 @@ pub fn verify(public: &[u8], hash: &Key, signature: &[u8]) -> Result<(), Rejecte
     key.verify_prehash(hash, &signature).map_err(|_| Rejected)
 }
 
+pub fn verify384(public: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Rejected> {
+    use p384::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+    let key = VerifyingKey::from_sec1_bytes(public).map_err(|_| Rejected)?;
+    let signature = Signature::from_der(signature).map_err(|_| Rejected)?;
+    key.verify(message, &signature).map_err(|_| Rejected)
+}
+
 /// `HKDF-Expand-Label`. No output of TLS with SHA-256 is longer than 32 bytes.
 pub fn expand(secret: &Key, label: &str, context: &[u8], len: u8) -> Key {
     let label_len = 6 + label.len() as u8;

@@ -1,7 +1,7 @@
 //! The same panel, for people who come from the internet through Cloudflare Tunnel.
 
 use alloc::vec::Vec;
-use watra_net::{Stack, Transmit};
+use watra_net::{Transmit, dial::Dial, tcp::Tcp};
 use watra_proto::crypto::Key;
 use watra_tunnel::{Carrier, Client, Credentials, Wire};
 
@@ -51,21 +51,22 @@ fn respond(client: &mut Client, stream: u32, r: Response) {
 
 /// The connection of the device itself, over its own TCP.
 pub struct Line<'a, T> {
-    pub stack: &'a mut Stack,
+    pub dial: &'a mut Dial,
+    pub tcp: &'a mut Tcp,
     pub now: u64,
     pub tx: T,
 }
 
 impl<T: Transmit> Carrier for Line<'_, T> {
     fn open(&mut self, host: &str, port: u16, random: Key) {
-        self.stack.dial.start(self.now, host, port, [random[0], random[1], random[2], random[3]]);
+        self.dial.start(self.now, host, port, [random[0], random[1], random[2], random[3]]);
     }
 
     fn wire(&mut self) -> Wire {
-        if self.stack.dial.is_looking() {
+        if self.dial.is_looking() {
             return Wire::Opening;
         }
-        match self.stack.dial.connection(&mut self.stack.tcp) {
+        match self.dial.connection(self.tcp) {
             Some(c) if c.is_open() && (!c.peer_done() || !c.input().is_empty()) => Wire::Open,
             Some(c) if !c.is_open() => Wire::Opening,
             _ => Wire::Closed,
@@ -73,23 +74,23 @@ impl<T: Transmit> Carrier for Line<'_, T> {
     }
 
     fn read(&mut self) -> Vec<u8> {
-        let Some(c) = self.stack.dial.connection(&mut self.stack.tcp) else { return Vec::new() };
+        let Some(c) = self.dial.connection(self.tcp) else { return Vec::new() };
         let data = c.input().to_vec();
         c.consume(data.len());
         data
     }
 
     fn waiting(&mut self) -> usize {
-        self.stack.dial.connection(&mut self.stack.tcp).map_or(0, |c| c.waiting())
+        self.dial.connection(self.tcp).map_or(0, |c| c.waiting())
     }
 
     fn write(&mut self, data: Vec<u8>) {
-        if let Some(c) = self.stack.dial.connection(&mut self.stack.tcp) {
+        if let Some(c) = self.dial.connection(self.tcp) {
             c.send(data);
         }
     }
 
     fn close(&mut self) {
-        self.stack.dial.stop(&mut self.stack.tcp, &mut self.tx);
+        self.dial.stop(self.tcp, &mut self.tx);
     }
 }

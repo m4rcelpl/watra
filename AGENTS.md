@@ -5,7 +5,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 ## Najważniejsze zasady
 
 1. **Piszemy sami.** Biblioteka zewnętrzna wchodzi tylko wtedy, gdy jest niezbędna i wyraźnie zmniejsza ilość kodu, który utrzymujemy. Każda nowa zależność wymaga zgody właściciela, licencji bez obowiązku otwierania kodu (na przykład MIT, Apache-2.0, BSD) i wpisu w tabeli poniżej oraz w `THIRD_PARTY.md`.
-2. **Żadnej chmury i żadnego cudzego oprogramowania w działaniu.** System ma działać w całości bez internetu. Jedyny wyjątek to dostęp z internetu przez Cloudflare Tunnel: domyślnie wyłączony i nic od niego nie zależy.
+2. **Żadnej chmury i żadnego cudzego oprogramowania w działaniu.** System ma działać w całości bez internetu. Wyjątki to Cloudflare Tunnel i pobieranie podpisanych aktualizacji z watra.cc. Oba są opcjonalne i domyślnie wyłączone.
 3. **Bezpieczeństwo przed wygodą.** Nie wolno dodać ścieżki, która omija szyfrowaną sesję, nawet tymczasowo i do testów.
 4. **Redundancja.** Każda funkcja sterownika działa tak samo przez USB, Wi-Fi i Bluetooth. Nic nie może zależeć od jednego łącza.
 5. **Prosto.** Najpierw szukamy rozwiązania, które usuwa kod. Bez warstw i opcji „na przyszłość”.
@@ -20,6 +20,7 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `x25519-dalek`, `chacha20poly1305`, `sha2` | protokół | Prymitywy kryptograficzne. Tych nie piszemy sami nigdy: błąd w nich jest niewidoczny, a skutki pełne |
 | `p256` | protokół, tunel, sterownik, symulator | Prymityw: logowanie PIN-em (SPAKE2), TLS do Cloudflare i podpis wydań firmware'u |
 | `ed25519-dalek`, `crypto-bigint` | Apple Home | Prymitywy, których wymaga Apple: podpisy i liczby 3072-bitowe do parowania kodem. `crypto-bigint` i tak wchodzi już z `p256` |
+| `p384` | firmware | Podpisy TLS serwera aktualizacji watra.cc |
 | `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
 | `rune`, `espflash`, `serialport`, `getrandom` | Watra Flash | Natywne okno, wgrywanie, porty USB i losowość na Windows. Zatwierdzony wyjątek dla niezmienionego `serialport` (MPL-2.0) |
 
@@ -46,9 +47,10 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `landing` | Strona projektu dla Cloudflare Pages: same pliki statyczne, bez budowania. Katalog wyjściowy to `landing`, a nagłówki bezpieczeństwa są w `_headers` |
-| `bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
+| `dist` | Lokalne aplikacje macOS i obrazy ELF z `tools/build-dist.sh`, pomijane przez Git |
+| `hub/bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
-`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `PLAN.md` kolejne kroki. `LICENSE.md` to licencja kodu BSD-3-Clause, `DOCUMENTATION-LICENSE.md` określa licencję dokumentacji CC BY 4.0, `CONTRIBUTING.md` opisuje zasady przyjmowania zmian, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.
+`docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `docs/roadmap.pl.md` kolejne kroki. `LICENSE.md` to licencja kodu BSD-3-Clause, `DOCUMENTATION-LICENSE.md` określa licencję dokumentacji CC BY 4.0, `CONTRIBUTING.md` opisuje zasady przyjmowania zmian, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.
 
 ## Zasady kodu
 
@@ -79,7 +81,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 
 - Przed commitem: `tools/check.sh`. Zmianę w firmwarze sprawdzamy też na płytce: `tools/flash.sh esp32c6` albo `nanoc6` (najpierw zatrzymaj hub).
 - Nowa płytka z ESP32-C6 to wiersz w `firmware/boards.txt` (nazwa cechy i model), taka sama cecha w `firmware/Cargo.toml` oraz jej piny i model w `firmware/src/board.rs`. Budowanie, testy, instalator w panelu, wydania i aktualizacje bez kabla biorą ją z tej listy. Nie wpisujemy płytek nigdzie indziej.
-- Wydanie (`tools/release.sh`) obejmuje wszystkie płytki z listy, a każda musi najpierw uruchomić swój obraz. Bez kompletu wydanie jest niedokończone.
+- Wydanie (`tools/release.sh`) obejmuje wybrane modele lub wszystkie (`all`). Wydanie stabilne wymaga uruchomienia obrazu na każdym wybranym modelu. Wydanie wstępne (`--preview`) można podpisać bez sprzętu i opublikować jako GitHub prerelease do ręcznych testów, bez aktualizacji kanału stabilnego. Zmiany wspólne wydajemy dla wszystkich modeli, których dotyczą.
 - Bez sprzętu: `cargo run -p watra-sim -- /tmp/sim.sock "Test"` i `cargo run -p watra-hub -- --simulator /tmp/sim.sock`.
 - Panel bez sprzętu: symulator podaje go na `http://127.0.0.1:8480`.
 - Aktualizacja bez sprzętu: `cargo run -p watra-sim --example simulated_release -- 1 /tmp/wydania` robi wydanie dla symulatora, a hub czyta je z `--releases /tmp/wydania`.

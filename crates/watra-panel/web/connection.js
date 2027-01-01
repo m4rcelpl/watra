@@ -155,7 +155,7 @@ async function settings() {
 }
 
 /** The steps of an update, and why the device refuses one. */
-const STEP = { begin: 1, write: 2, install: 3, confirm: 4 };
+const STEP = { begin: 1, write: 2, install: 3, confirm: 4, check: 5, daily: 6, download: 7 };
 const REFUSAL = ["not_signed", "other_model", "old_release", "too_big", "busy", "on_trial", "out_of_turn", "damaged", "failed"];
 /** The signed beginning of a file, and the pieces of the image after it. */
 const [HEAD, CHUNK] = [128, 1024];
@@ -173,7 +173,9 @@ async function updates(...args) {
   const r = await session.ask(OP.update, join(...args));
   const refusal = r.u8();
   const report = { left: r.u16(), running: r.u32(), coming: r.u32(), received: r.u32() };
-  device.update = { running: report.running, left: report.left, offer: null };
+  const online = r.empty ? null : { daily: Boolean(r.u8()), state: r.u8(), number: r.u32(), size: r.u32() };
+  report.online = online;
+  device.update = { running: report.running, left: report.left, offer: online?.number || null, online };
   if (refusal) throw fail(REFUSAL[refusal - 1] ?? "failed", { report });
   return report;
 }
@@ -248,22 +250,55 @@ async function prove(number, before) {
 /** Whether Wi-Fi works, and the way from the internet. */
 const works = () => [device.net?.state === 2, device.net?.tunnel.state === 2];
 
+async function download(number) {
+  await take([STEP.download], u32(number));
+  const until = Date.now() + STILL;
+  while (Date.now() < until) {
+    await sleep(600);
+    let r;
+    try {
+      r = await take();
+    } catch (e) {
+      if (e.report || e.code === "refused") throw e;
+      continue;
+    }
+    // A restart can win the race with the reply to INSTALL.
+    if (r.running === number) return;
+    if (r.online?.number !== number || ![4, 5, 6].includes(r.online.state)) throw fail("failed");
+    job.part = r.coming === number ? r.received / r.online.size : 0;
+    if (r.online.state !== 6) continue;
+    if (job.part !== 1) throw fail("updating");
+    try {
+      await take([STEP.install], u32(number));
+      return;
+    } catch (e) {
+      if (e.report && e.code !== "busy") throw e;
+    }
+  }
+  throw fail("lost");
+}
+
 /** Brings a release from a file. How it goes is part of the state, so this returns at once. */
 export async function update(id, file) {
   if (job && !job.over) throw fail("updating");
+  if (typeof file === "number") return runUpdate(file, () => download(file));
   const bytes = new Uint8Array(await file.arrayBuffer());
   // The device checks the signature. This only keeps the number of some other file off the screen.
   if (bytes.length <= HEAD || new TextDecoder().decode(bytes.subarray(0, 8)) !== "WATRAFW1") throw fail("not_signed");
   const [number, size] = [24, 28].map((at) => new DataView(bytes.buffer).getUint32(at, true));
   // The device would wait for the rest of half a file.
   if (size !== bytes.length - HEAD) throw fail("not_signed");
+  return runUpdate(number, () => send(number, bytes));
+}
+
+async function runUpdate(number, transfer) {
   job = { number, part: 0, step: "send", error: null, over: false };
   // A phone that falls asleep only makes a pause, but a long one.
   const awake = await navigator.wakeLock?.request("screen").catch(() => null);
   (async () => {
     // What the page knows may be some seconds old.
     const before = await exclusive(async () => (await openAgain(), await settings(), works()));
-    await send(number, bytes);
+    await transfer();
     job.step = "check";
     await prove(number, before);
   })().then(() => (job.step = "done"), (e) => ([job.step, job.error] = ["failed", e.code ?? "failed"])).finally(() => {
@@ -464,6 +499,12 @@ export async function request(path, body) {
     try {
       if (what === "set") return void (await session.set(body.entity, body.value, press));
       if (what === "share") return await share(body);
+      if (what === "update-check") {
+        await updates([STEP.check]);
+        if (job?.over) job = null;
+        return;
+      }
+      if (what === "update-daily") return void (await updates([STEP.daily, Number(body.on)]));
       if (what === "update-keep") return void (await updates([STEP.confirm], u32(device.update.running)));
       const answer = await session.ask(OP[SAME[what] ?? what], ARGS[what]?.(body));
       if (what === "controls") return readControls(answer);

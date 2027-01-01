@@ -3,7 +3,7 @@ target/
 /data/
 *.key
 .DS_Store
-/bridge/macos/build/
+/hub/bridge/macos/build/
 .seacret
 .secret
 .watra/
@@ -13,3 +13,4 @@ target/
 .env
 .env.*
 !.env.example
+/dist/

@@ -27,7 +27,9 @@ const FINISHED: u8 = 20;
 const KEY_UPDATE: u8 = 24;
 
 const P256: [u8; 2] = [0, 23];
-const ECDSA_P256_SHA256: [u8; 2] = [4, 3];
+fn signature_scheme(trust: &Trust) -> [u8; 2] {
+    if trust.p384() { [5, 3] } else { [4, 3] }
+}
 const AES_128_GCM_SHA256: [u8; 2] = [0x13, 1];
 const TLS_1_3: [u8; 2] = [3, 4];
 
@@ -126,7 +128,7 @@ impl Tls {
                     })
                 });
                 extension(10, &|m| list::<2>(m, |m| m.extend(P256)));
-                extension(13, &|m| list::<2>(m, |m| m.extend(ECDSA_P256_SHA256)));
+                extension(13, &|m| list::<2>(m, |m| m.extend(signature_scheme(trust))));
                 extension(43, &|m| list::<1>(m, |m| m.extend(TLS_1_3)));
                 extension(51, &|m| {
                     list::<2>(m, |m| {
@@ -314,10 +316,14 @@ impl Tls {
     }
 
     fn signature(&self, mut m: &[u8]) -> Result<(), Rejected> {
-        if array(&mut m)? != ECDSA_P256_SHA256 {
+        if array(&mut m)? != signature_scheme(self.trust) {
             return Err(Rejected);
         }
         let hash = sha256(&[&self.transcript]);
+        if self.trust.p384() {
+            let bytes = [&[b' '; 64][..], b"TLS 1.3, server CertificateVerify\0", &hash].concat();
+            return crypto::verify384(&self.server_key, &bytes, take::<2>(&mut m)?);
+        }
         let signed = sha256(&[&[b' '; 64], b"TLS 1.3, server CertificateVerify\0", &hash]);
         crypto::verify(&self.server_key, &signed, take::<2>(&mut m)?)
     }

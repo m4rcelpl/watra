@@ -2,7 +2,7 @@
 
 Copyright (c) 2026, Babui Marcel Garbarczyk (Watra) and respective contributors.
 
-The original prose and illustrations in both versions of the README ([English](README.md), [Polish](README.pl.md)), [PLAN.md](PLAN.md)
+The original prose and illustrations in both versions of the README ([English](README.md), [Polish](README.pl.md))
 and the Markdown files under [docs](docs/) are licensed under
 [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
 The [legal code](https://creativecommons.org/licenses/by/4.0/legalcode.en) governs.
