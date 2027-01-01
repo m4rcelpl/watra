@@ -63,6 +63,7 @@ const messages = {
   "Sterownik jest teraz zajęty. Spróbuj za chwilę.": "Controller busy. Try again shortly.",
   "Poprzednia aktualizacja czeka jeszcze na potwierdzenie.": "The previous update still needs confirmation.",
   "Na sterowniku działa już inna wersja.": "The controller is already running a different version.",
+  "Przygotowany plik nie jest już dostępny. Wybierz go ponownie.": "The staged file is no longer available. Choose it again.",
   "Wydanie dotarło uszkodzone. Działa poprzednia wersja, spróbuj ponownie.": "Damaged release. The previous version is running. Try again.",
   "Nowa wersja się nie sprawdziła, więc wróciła poprzednia.": "The new version failed. The previous version has been restored.",
   "Sterownik przestał odpowiadać. Jeśli nowa wersja nie działa, w ciągu 10 minut wróci poprzednia.": "The controller stopped responding. If the new version fails, the previous version should return within 10 minutes.",

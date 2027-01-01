@@ -177,7 +177,7 @@ async function updates(...args) {
   report.online = online;
   device.update = { running: report.running, left: report.left, offer: online?.number || null, online };
   if (job?.step === "ready" && (report.coming !== job.number || report.received !== job.size)) {
-    job = { ...job, step: "failed", error: "out_of_turn" };
+    job = { ...job, step: "failed", error: "staged_file_lost" };
   }
   if (refusal) throw fail(REFUSAL[refusal - 1] ?? "failed", { report });
   return report;
@@ -246,7 +246,8 @@ async function prove(number, before) {
     } catch (e) {
       if (e.report && e.code !== "busy") throw e;
     }
-    if (r && r.running !== number) throw fail("went_back");
+    // INSTALL clears the transfer before rebooting. A staged image never started a trial.
+    if (r && r.running !== number) throw fail(r.coming === number ? "failed" : "went_back");
     if (r && !r.left) return;
     await sleep(1000);
   }
@@ -298,12 +299,13 @@ export async function update(id, file) {
 }
 
 export function installFile() {
-  if (job?.step !== "ready") throw fail("out_of_turn");
+  if (job?.step !== "ready") throw fail("staged_file_lost");
   const { number, hash } = job;
   return runUpdate(number, async () => {
     try {
       await take(join([STEP.install], u32(number), hash));
     } catch (e) {
+      if (e.code === "out_of_turn") throw fail("staged_file_lost");
       // A restart may cut off the reply. Check the running version without retrying INSTALL.
       if (e.report || e.code === "unsupported" || e.code === "bad_request") throw e;
     }

@@ -70,6 +70,7 @@ const ERROR = {
   busy: translate("Sterownik jest teraz zajęty. Spróbuj za chwilę."),
   on_trial: translate("Poprzednia aktualizacja czeka jeszcze na potwierdzenie."),
   out_of_turn: translate("Na sterowniku działa już inna wersja."),
+  staged_file_lost: translate("Przygotowany plik nie jest już dostępny. Wybierz go ponownie."),
   damaged: translate("Wydanie dotarło uszkodzone. Działa poprzednia wersja, spróbuj ponownie."),
   went_back: translate("Nowa wersja się nie sprawdziła, więc wróciła poprzednia."),
   lost: translate("Sterownik przestał odpowiadać. Jeśli nowa wersja nie działa, w ciągu 10 minut wróci poprzednia."),
