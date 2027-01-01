@@ -19,8 +19,14 @@ The repository must allow GitHub Actions. Only the local Mac signs firmware.
   build failed, rerun it in Actions first. Never reuse a published number.
 - Stable publishing needs an authenticated Wrangler CLI and WATRA_PAGES_PROJECT
   for a Pages project whose production branch is main. This deploys the entire
-  site. Use this as the only production deployment path to preserve updates.
-  Retry only the deployment with `tools/deploy-firmware.sh N`. It restores all
+  site.
+- Cloudflare Pages also deploys by itself when a push to main changes the site.
+  Connect the repository to Pages (not Workers) with the build command
+  `node tools/build-site.mjs`, the output directory `dist/site` and the watch
+  paths `landing/*` and `tools/build-site.mjs`. The build restores the firmware
+  of all stable releases from GitHub. Never publish `landing` alone: a
+  deployment replaces the whole site, and controllers would lose updates.
+- Retry only the deployment with `tools/deploy-firmware.sh N`. It restores all
   stable packages from GitHub and verifies the served files on watra.cc.
   Each model gets `firmware/<id>/<N>.watra` and a 128-byte signed header at
   `firmware/<id>/latest`. Serve both over HTTP/1.1 with Content-Length, no

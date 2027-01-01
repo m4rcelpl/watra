@@ -46,7 +46,7 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `flasher` | Watra Flash, osobny workspace dla Windows, Linuksa i macOS |
 | `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
-| `landing` | Strona projektu dla Cloudflare Pages: same pliki statyczne, bez budowania. Katalog wyjściowy to `landing`, a nagłówki bezpieczeństwa są w `_headers` |
+| `landing` | Strona projektu dla Cloudflare Pages: same pliki statyczne. Po zmianie na `main` Pages uruchamia `tools/build-site.mjs`, który dokłada firmware stabilnych wydań i zapisuje całość w `dist/site`. Nagłówki bezpieczeństwa są w `_headers` |
 | `dist` | Lokalne aplikacje macOS i obrazy ELF z `tools/build-dist.sh`, pomijane przez Git |
 | `hub/bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
