@@ -225,6 +225,10 @@ fn bring(hub: &Hub, id: &str, number: u32, bytes: &[u8], stage: Stage) -> Result
 /// The address as people copy it from the browser, or a name that the network knows.
 fn resolve(address: &str) -> Option<Ipv4Addr> {
     let host = address.trim().trim_start_matches("http://").trim_end_matches('/');
+    // Windows resolves an empty host to the local machine.
+    if host.is_empty() || host.contains([':', '/']) {
+        return None;
+    }
     (host, UDP_PORT).to_socket_addrs().ok()?.find_map(|a| match a {
         SocketAddr::V4(a) => Some(*a.ip()),
         SocketAddr::V6(_) => None,
@@ -382,7 +386,7 @@ mod tests {
         for text in ["192.168.1.20", " http://192.168.1.20/ "] {
             assert_eq!(resolve(text), Some(Ipv4Addr::new(192, 168, 1, 20)));
         }
-        for text in ["", "http://", "192.168.1.20:80", "fe80::1"] {
+        for text in ["", "  ", "http://", "http:///", "192.168.1.20:80", "fe80::1", "host/path"] {
             assert_eq!(resolve(text), None);
         }
     }
