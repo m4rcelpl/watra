@@ -102,3 +102,5 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 ## Watra visual identity
 
 Keep the existing logo paths and proportions in sync across both landing pages, the panels and icons. Design mobile first, with local fonts, light and dark themes and 44px touch targets. Check both languages at 320px.
+
+Watra is in beta. The “Beta” badge (`.beta`) stands next to the logo, never inside it, on both landing pages, the hub, the controller panel and the shared button page. Remove it everywhere at once, together with the notices in both READMEs.
