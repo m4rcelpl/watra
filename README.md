@@ -1,8 +1,11 @@
-# Watra
+# Watra (beta)
 
 **English** · [Polski](README.pl.md)
 
 Control a light, pulse a gate relay or share one button with a neighbour. Watra runs on an ESP32-C6 and serves its own web panel over your home Wi-Fi. Once configured, it works without an account, internet access or a computer.
+
+> [!IMPORTANT]
+> **Watra is in beta.** Features, settings and the protocol can still change between releases, and some combinations are [not yet tested on hardware](docs/roadmap.md). Always keep another way to open a gate or door. Found a problem? [Open an issue](https://github.com/m4rcelpl/watra/issues), or [report a vulnerability privately](SECURITY.md).
 
 [Install on a board](docs/guide.md) · [Security limits](docs/protocol.en.md#known-limits) · [Contribute](CONTRIBUTING.md)
 
@@ -28,7 +31,7 @@ Open [the simulated controller](http://127.0.0.1:8480). Choose **Symulowana**, e
 | Use one button in the Home app | [Apple Home](docs/apple-home.en.md) over Wi-Fi, uncertified |
 | Reach the panel outside your home | [Cloudflare Tunnel](docs/tunnel.en.md), disabled by default |
 
-**Development status.** Watra has no independent security audit. Commands use encrypted sessions, but the local panel page loads over HTTP. Use a trusted network and keep a separate way to open any gate. [Report vulnerabilities privately](SECURITY.md).
+**Security status.** Watra has no independent security audit. Commands use encrypted sessions, but the local panel page loads over HTTP. Use a trusted network.
 
 ## Inside the project
 

@@ -1,8 +1,11 @@
-# Watra
+# Watra (beta)
 
 [English](README.md) · **Polski**
 
 Włącz światło, otwórz bramę krótkim impulsem lub udostępnij sąsiadowi jeden przycisk. Watra działa na ESP32-C6 i udostępnia własny panel w domowej sieci Wi-Fi. Po konfiguracji nie potrzebujesz konta, internetu ani włączonego komputera.
+
+> [!IMPORTANT]
+> **Watra jest w fazie beta.** Funkcje, ustawienia i protokół mogą się jeszcze zmieniać między wydaniami, a części konfiguracji [nie sprawdzono na sprzęcie](docs/roadmap.pl.md). Zawsze zachowaj inny sposób otwierania bramy lub drzwi. Coś nie działa? [Zgłoś problem](https://github.com/m4rcelpl/watra/issues), a [lukę w zabezpieczeniach zgłoś prywatnie](SECURITY.md).
 
 [Instalacja na płytce](docs/guide.pl.md) · [Ograniczenia bezpieczeństwa](docs/protocol.md#czego-jeszcze-nie-chronimy) · [Współpraca](CONTRIBUTING.md)
 
@@ -27,7 +30,7 @@ Otwórz [panel symulatora](http://127.0.0.1:8480). Wybierz sieć **Symulowana**,
 | Jeden przycisk w aplikacji Dom | [Apple Home](docs/apple-home.md) przez Wi-Fi, bez certyfikatu Apple |
 | Sterowanie poza domem | [Cloudflare Tunnel](docs/tunnel.md), domyślnie wyłączony |
 
-**Stan projektu.** Watra jest w rozwoju i nie przeszła niezależnego audytu. Polecenia są szyfrowane, ale lokalna strona panelu jest dostarczana przez HTTP. Korzystaj z zaufanej sieci i zachowaj inny sposób otwierania bramy. [Luki zgłaszaj prywatnie](SECURITY.md).
+**Stan zabezpieczeń.** Watra nie przeszła niezależnego audytu. Polecenia są szyfrowane, ale lokalna strona panelu jest dostarczana przez HTTP. Korzystaj z zaufanej sieci.
 
 ## Aktualizacja sterownika
 

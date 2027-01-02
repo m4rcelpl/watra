@@ -120,8 +120,10 @@ a { color: inherit; }
 /* First screen */
 .first { width: min(88%, 1280px); margin: auto; min-height: 100vh; min-height: 100svh; display: grid; align-content: space-between; gap: 12px; padding: 14px 0 20px; }
 header { display: flex; align-items: center; }
-.brand { width: clamp(94px, 28vw, 126px); margin-right: auto; }
-.brand svg { width: 100%; }
+.brand { flex: none; display: flex; align-items: center; gap: 8px; margin-right: auto; }
+.brand svg { width: clamp(94px, 28vw, 126px); }
+/* The release stage, next to the logo and never part of it. */
+.beta { flex: none; padding: .125rem .5rem; border-radius: 1rem; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: .75rem; font-weight: 600; line-height: 1.125rem; }
 .origin { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft); }
 .flag { flex: none; width: 33px; height: 22px; border-radius: 2px; }
 #theme { display: grid; place-items: center; width: 44px; height: 44px; margin: 0 -11px 0 4px; padding: 0; border: 0; border-radius: 50%; color: inherit; background: none; cursor: pointer; }
@@ -300,7 +302,7 @@ footer a { grid-column: 2; justify-self: start; display: flex; align-items: cent
 @media (min-width: 850px) {
   .first { grid-template: auto 1fr auto auto 1fr auto / 46% 54%; gap: 0; padding: clamp(20px, 4vh, 52px) 0 clamp(24px, 4vh, 48px); }
   header, .facts { grid-column: 1 / -1; }
-  .brand { width: 154px; }
+  .brand svg { width: 154px; }
   .origin { gap: 12px; font-size: 17px; }
   .flag { width: 48px; height: 32px; }
   #theme { margin-left: 16px; }
@@ -337,7 +339,7 @@ html:lang(en) .say h1 { font-size: min(11.5vw, 64px); }
 }
 .language { display: grid; place-items: center; min-width: 44px; min-height: 44px; margin-left: 8px; color: var(--accent); font-weight: 550; text-decoration: none; }
 .language:hover { text-decoration: underline; }
-@media (max-width: 440px) {
+@media (max-width: 520px) {
   header .origin { display: none; }
 }
 
