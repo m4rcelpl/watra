@@ -11,6 +11,9 @@ pub const NAK: u8 = 6;
 pub const COOKIE: [u8; 4] = [99, 130, 83, 99];
 pub const OPTIONS: usize = 240;
 
+/// What the other options leave free in a message.
+const NAME_MAX: usize = 32;
+
 const RETRY_MIN_MS: u64 = 1_000;
 const RETRY_MAX_MS: u64 = 4_000;
 
@@ -70,7 +73,8 @@ impl Client {
         self.lease
     }
 
-    pub fn poll(&mut self, now: u64, tx: &mut impl Transmit) {
+    /// `name` is how the router lists this device.
+    pub fn poll(&mut self, now: u64, name: &str, tx: &mut impl Transmit) {
         if let Some(l) = self.lease {
             if now >= l.expires_at {
                 self.lease = None;
@@ -86,7 +90,7 @@ impl Client {
         }
         match &mut self.state {
             State::Stopped | State::Bound => return,
-            State::Discovering => self.send(DISCOVER, None, tx),
+            State::Discovering => self.send(DISCOVER, None, name, tx),
             // While renewing the lease stays valid, so keep asking until it expires.
             State::Requesting { tries, .. } if *tries >= 4 && self.lease.is_none() => {
                 self.discover(now);
@@ -95,7 +99,7 @@ impl Client {
             State::Requesting { ip, server, tries } => {
                 *tries = tries.saturating_add(1);
                 let ask = (*ip, *server);
-                self.send(REQUEST, Some(ask), tx);
+                self.send(REQUEST, Some(ask), name, tx);
             }
         }
         self.broadcast = !self.broadcast;
@@ -112,7 +116,7 @@ impl Client {
     /// Asks for an answer to our own address first. An access point repeats such a frame until
     /// it is confirmed, but sends a broadcast only once, and that one is lost when the shared
     /// radio is busy with Bluetooth. Some servers can only broadcast, so the next try allows it.
-    fn send(&self, kind: u8, ask: Option<(Ip, Ip)>, tx: &mut impl Transmit) {
+    fn send(&self, kind: u8, ask: Option<(Ip, Ip)>, name: &str, tx: &mut impl Transmit) {
         let mut m = [0u8; 300];
         m[..4].copy_from_slice(&[1, 1, 6, 0]);
         m[4..8].copy_from_slice(&self.xid.to_be_bytes());
@@ -131,14 +135,17 @@ impl Client {
             option(50, &ip);
             option(54, &server);
         }
-        option(12, b"watra");
+        // A longer one would not fit in the message.
+        if (1..=NAME_MAX).contains(&name.len()) {
+            option(12, name.as_bytes());
+        }
         option(55, &[1, 3, 6, 51, 58]);
         m[at] = 255;
         let all = Endpoint { mac: [0xff; 6], ip: [255; 4], port: 67 };
         udp(self.mac, [0; 4], 68, all, &m, tx);
     }
 
-    pub fn receive(&mut self, now: u64, m: &[u8], tx: &mut impl Transmit) {
+    pub fn receive(&mut self, now: u64, m: &[u8], name: &str, tx: &mut impl Transmit) {
         if m.len() < OPTIONS
             || m[0] != 2
             || m[4..8] != self.xid.to_be_bytes()
@@ -182,7 +189,7 @@ impl Client {
             (State::Discovering, OFFER) if ip != [0; 4] => {
                 self.state = State::Requesting { ip, server, tries: 0 };
                 (self.next_at, self.backoff) = (now, RETRY_MIN_MS);
-                self.poll(now, tx);
+                self.poll(now, name, tx);
             }
             (State::Requesting { ip: asked, server: from, .. }, ACK) if ip == asked && server == from => {
                 let renew = renew_s.unwrap_or(lease_s / 2).clamp(30, lease_s);

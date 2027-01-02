@@ -869,6 +869,38 @@ function waysRow(go) {
   };
 }
 
+/** Where the panel is, at home and from the internet. What would not open is no link. */
+function addressCard() {
+  const row = (name) => {
+    const value = h("dd");
+    return { value, root: h("div", {}, h("dt", {}, name), value), shown: null };
+  };
+  const [home, internet] = [row(translate("W domu")), row(translate("Z internetu"))];
+  // The state comes every second, and a new link would end the long press that copies it.
+  const draw = (r, url, text, note = "") => {
+    const key = [url, text, note].join(" ");
+    if (r.shown === key) return;
+    r.shown = key;
+    r.value.replaceChildren(url ? h("a", { href: url }, text) : h("span", {}, text), h("span.muted.small", {}, note));
+  };
+  return {
+    root: h("dl.card.addresses", {}, home.root, internet.root),
+    update(d) {
+      const n = d.net;
+      const { wifi, internet: tunnel } = ways(d);
+      if (!d.online || n?.state !== 2) draw(home, null, wifi[1]);
+      else if (n.web) draw(home, `http://${n.ip}/`, n.ip, `watra-${d.id}.local`);
+      else draw(home, null, n.ip, translate("panel wyłączony"));
+      const domain = n?.tunnel?.domain;
+      const works = d.online && n?.web && n.tunnel?.state === 2;
+      if (domain) draw(internet, works ? `https://${domain}/` : null, domain, works ? "" : n.web ? tunnel[1] : translate("panel wyłączony"));
+      else draw(internet, null, tunnel[1]);
+      // Older firmware has no tunnel.
+      internet.root.hidden = Boolean(n) && n.tunnel == null;
+    },
+  };
+}
+
 /** The page that the device serves by itself, for phones without the hub. */
 function panelCard(device) {
   const note = h("p");
@@ -1229,6 +1261,7 @@ class DevicePage {
       this.choose("settings");
       part.scrollIntoView({ block: "start" });
     });
+    this.addresses = addressCard();
     // Who came with the password of Bluetooth may use the device, but not change it.
     const actions = device.limited ? [] : [rename, reboot, reset, ...(connection.hub ? [forget] : [])];
     this.whole = [
@@ -1273,6 +1306,7 @@ class DevicePage {
       h("header.device-head", {}, this.head),
       // The hub already shows its own links to the device here.
       ...(connection.hub ? [this.links.root] : device.limited ? [] : [this.ways.root]),
+      ...(device.limited ? [] : [this.addresses.root]),
       tabs, ...Object.values(this.panels));
     this.choose(view.tab);
   }
@@ -1320,6 +1354,7 @@ class DevicePage {
     this.wasOnline = d.online;
     if (connection.hub) this.links.update(d, state.hub);
     this.ways.update(d);
+    this.addresses.update(d);
     for (const [id, part] of this.parts) part.update(d.entities.find((e) => e.id === id), state.now, d.online, d);
     for (const p of this.whole) p.update(d);
   }

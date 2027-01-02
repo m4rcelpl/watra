@@ -69,6 +69,38 @@ fn dhcp_asks_for_unicast_first_and_accepts_it() {
 }
 
 #[test]
+fn dhcp_tells_the_router_our_name() {
+    let asks = |name: &str| {
+        let mut s = Stack::new(US, 1, 80);
+        s.name = name.into();
+        s.link_up(0, [7; 32]);
+        let discover = run(|mut tx| s.poll(0, &mut tx));
+        let request = run(|mut tx| assert!(s.receive(1, &reply(&discover[0], 2), &mut tx).is_none()));
+        [discover[0].clone(), request[0].clone()]
+    };
+    let option = |frame: &[u8]| {
+        let mut rest = &frame[HEADERS + 240..];
+        while rest[0] != 255 {
+            let (this, next) = rest.split_at(2 + rest[1] as usize);
+            if this[0] == 12 {
+                return Some(this[2..].to_vec());
+            }
+            rest = next;
+        }
+        None
+    };
+    for frame in asks("watra-01020304") {
+        assert_eq!(option(&frame).as_deref(), Some(&b"watra-01020304"[..]));
+    }
+    // The longest one that fits, and two that are left out.
+    for (name, sent) in [("a".repeat(32), true), ("a".repeat(33), false), ("".into(), false)] {
+        for frame in asks(&name) {
+            assert_eq!(option(&frame), sent.then(|| name.clone().into_bytes()));
+        }
+    }
+}
+
+#[test]
 fn dhcp_ignores_other_transactions_and_restarts_on_nak() {
     let mut s = Stack::new(US, 1, 80);
     s.link_up(0, [7; 32]);
