@@ -40,14 +40,15 @@ after 24 hours plus random jitter. Timers run only while awake. Devices in
 deep sleep may need a manual check. The host sees the source IP, board ID and
 requested file. There is no device identifier in the request.
 
-The TLS client checks the hostname and the certificate chain up to one of two
-roots: GTS Root R4 (Google Trust Services) and Root YE (Let's Encrypt).
-Cloudflare picks the issuer and may change it at any renewal, so never pin an
-intermediate. Cloudflare can also use SSL.com, which the client does not
-trust: with such a certificate controllers need a local update. Like the
-tunnel client it has no wall clock, so it checks neither dates nor revocation.
-The independent P-256 release signature binds model, number, length and image
-hash. Both local and online updates use the same release key.
+The TLS client checks the hostname and the certificate chain up to one of
+three roots: GTS Root R4 (Google Trust Services), Root YE (Let's Encrypt) and
+SSL.com TLS ECC Root CA 2022. Cloudflare picks the issuer and may change it at
+any renewal, so never pin an intermediate. These are all the authorities
+Cloudflare uses for such certificates now. A new one would need a local
+update. Like the tunnel client it has no wall clock, so it checks neither
+dates nor revocation. The independent P-256 release signature binds model,
+number, length and image hash. Both local and online updates use the same
+release key.
 
 Keep the panel open after approving installation. The controller downloads
 the image over Wi-Fi while the authenticated panel monitors progress and
