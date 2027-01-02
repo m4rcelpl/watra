@@ -32,6 +32,9 @@ const SIGNATURES: [[u8; 2]; 2] = [[4, 3], [5, 3]];
 const AES_128_GCM_SHA256: [u8; 2] = [0x13, 1];
 const TLS_1_3: [u8; 2] = [3, 4];
 
+/// The caller can suggest a local file instead of opening a second TLS connection.
+pub const NO_MEMORY: &str = "Memory";
+
 /// Longest content of a record.
 const MAX_RECORD: usize = 1 << 14;
 /// What the server says before the connection is open.
@@ -163,8 +166,12 @@ impl Tls {
         self.step == Step::Open
     }
 
-    pub fn receive(&mut self, data: &[u8]) {
-        self.input.extend(data);
+    pub fn receive(&mut self, data: &[u8]) -> Result<(), Failure> {
+        // Doubling a nearly complete record can require over 30 KiB of contiguous RAM.
+        // Leave the connection cleanly if even the exact size no longer fits.
+        self.input.try_reserve_exact(data.len()).map_err(|_| NO_MEMORY)?;
+        self.input.extend_from_slice(data);
+        Ok(())
     }
 
     /// Bytes that wait to be sent.
@@ -229,7 +236,7 @@ impl Tls {
 
     /// The next whole record, decrypted.
     fn record(&mut self) -> Result<Option<(u8, Vec<u8>)>, Failure> {
-        let [kind, 3, _, a, b, rest @ ..] = &self.input[..] else {
+        let [kind, 3, minor, a, b, rest @ ..] = &self.input[..] else {
             return if self.input.len() < 5 { Ok(None) } else { Err("TlsRecord".into()) };
         };
         let (kind, len) = (*kind, usize::from(*a) << 8 | usize::from(*b));
@@ -237,10 +244,18 @@ impl Tls {
             return Err("TlsRecord".into());
         }
         if rest.len() < len {
+            // Reserve once for this validated length instead of moving the record on every TCP read.
+            self.input.try_reserve_exact(len - rest.len()).map_err(|_| NO_MEMORY)?;
             return Ok(None);
         }
-        let mut body = self.input.split_off(5);
-        let head = core::mem::replace(&mut self.input, body.split_off(len));
+        // Decrypt in the receive buffer. Only the beginning of the next record needs a copy.
+        let head = [kind, 3, *minor, *a, *b];
+        let mut next = Vec::new();
+        next.try_reserve_exact(rest.len() - len).map_err(|_| NO_MEMORY)?;
+        next.extend_from_slice(&rest[len..]);
+        let mut body = core::mem::replace(&mut self.input, next);
+        body.truncate(5 + len);
+        body.drain(..5);
         let Some(cipher) = self.reading.as_mut().filter(|_| kind != CHANGE_CIPHER) else {
             return Ok(Some((kind, body)));
         };

@@ -71,6 +71,9 @@ const ERROR = {
   busy: translate("Sterownik jest teraz zajęty. Spróbuj za chwilę."),
   on_trial: translate("Poprzednia aktualizacja czeka jeszcze na potwierdzenie."),
   out_of_turn: translate("Na sterowniku działa już inna wersja."),
+  download_restarted: translate("Sterownik uruchomił się ponownie i nadal działa na poprzedniej wersji. Pobierz plik .watra dla tego modelu z watra.cc i wybierz go w panelu."),
+  download_memory: translate("Sterownikowi zabrakło pamięci RAM podczas pobierania. Obecna wersja nadal działa. Pobierz z watra.cc plik .watra dla swojego modelu. W domowej sieci Wi-Fi kliknij „Wybierz plik wydania”."),
+  download_failed: translate("Sterownik nie dokończył pobierania lub zapisu. Spróbuj ponownie albo pobierz plik .watra dla tego modelu z watra.cc i wybierz go w panelu."),
   staged_file_lost: translate("Przygotowany plik nie jest już dostępny. Wybierz go ponownie."),
   damaged: translate("Wydanie dotarło uszkodzone. Działa poprzednia wersja, spróbuj ponownie."),
   went_back: translate("Nowa wersja się nie sprawdziła, więc wróciła poprzednia."),
@@ -1126,6 +1129,7 @@ function updateCard(device) {
 
   function describe({ running, left, offer, job, online }) {
     const what = running ? (english ? `release ${running}` : `wydanie ${running}`) : translate("wersja bez numeru wydania");
+    const installed = running ? `Zainstalowana wersja ${running}` : `Działa ${what}`;
     if (job?.step === "send") {
       const percent = Math.floor(job.part * 100);
       if (!connection.hub && job.size) {
@@ -1135,7 +1139,12 @@ function updateCard(device) {
           ? `Release ${job.number} · The controller has saved ${sent} of ${total} KiB. Keep this page open.`
           : `Wydanie ${job.number} · Sterownik zapisał ${sent} z ${total} KiB. Zostaw stronę otwartą.`];
       }
-      return ["busy", (english ? `sending, ${percent}%` : `wysyłam, ${percent}%`), (english ? `Sending release ${job.number} (${percent}%).${connection.hub ? "" : " Keep this page open."}` : `Wysyłam wydanie ${job.number}: ${percent}%.${connection.hub ? "" : " Zostaw tę stronę otwartą."}`)];
+      if (!connection.hub) return ["busy", english ? `downloading, ${percent}%` : `pobieranie, ${percent}%`, english
+        ? `The controller is downloading release ${job.number} from watra.cc (${percent}%). Keep this page open.`
+        : `Sterownik pobiera wydanie ${job.number} z watra.cc (${percent}%). Zostaw tę stronę otwartą.`];
+      return ["busy", english ? `sending, ${percent}%` : `wysyłam, ${percent}%`, english
+        ? `Sending release ${job.number} (${percent}%).`
+        : `Wysyłam wydanie ${job.number}: ${percent}%.`];
     }
     if (job?.step === "verify") return ["busy", translate("weryfikacja"), translate("Sterownik sprawdza integralność pliku…")];
     if (job?.step === "ready") return ["good", translate("gotowe do instalacji"), english
@@ -1143,16 +1152,17 @@ function updateCard(device) {
       : `Wydanie ${job.number} jest gotowe do instalacji. Sterownik potwierdził podpis i integralność pliku. Instalacja uruchomi sterownik ponownie i wyłączy przekaźniki. Zostaw stronę otwartą.`];
     if (job?.step === "install") return ["busy", translate("instalacja"), english ? `Installing release ${job.number}…` : `Instaluję wydanie ${job.number}…`];
     if (job?.step === "check") return ["busy", translate("sprawdzam nową wersję"), (english ? `Release ${job.number} is starting a trial run. It will be kept once all previous connections return.` : `Wydanie ${job.number} uruchamia się na próbę. Zostanie, gdy wróci wszystko, co działało przedtem.`)];
-    if (left) return ["busy", translate("nowa wersja na próbie"), (english ? `Running ${what} on trial. Unless you keep it, the previous version will return in ${duration(left)}.` : `Działa ${what}, na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`)];
+    if (left) return ["busy", translate("nowa wersja na próbie"), (english ? `Running ${what} on trial. Unless you keep it, the previous version will return in ${duration(left)}.` : `${installed} na próbę. Jeśli jej nie zostawisz, za ${duration(left)} wróci poprzednia.`)];
     if (job?.step === "failed") return ["bad", translate("nie udała się"), (english ? `Update to release ${job.number} failed. ${ERROR[job.error] ?? "Something went wrong."}` : `Aktualizacja do wydania ${job.number} nie udała się. ${ERROR[job.error] ?? "Coś poszło nie tak."}`)];
-    if (job?.step === "done") return ["good", what, (english ? `Now running ${what}.${connection.hub ? "" : " Reload this page to load the new panel."}` : `Gotowe, działa ${what}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`)];
+    if (job?.step === "done") return ["good", what, (english ? `Now running ${what}.${connection.hub ? "" : " Reload this page to load the new panel."}` : `${installed}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`)];
     if (online?.state === 1) return ["busy", translate("sprawdzam"), translate("Sprawdzam dostępność aktualizacji na watra.cc…")];
     if (online?.state === 7) return ["bad", translate("brak odpowiedzi"), translate("Nie udało się pobrać aktualizacji z watra.cc. Spróbuj ponownie później.")];
-    if (online?.state === 8) return ["good", what, english ? `Running ${what}. watra.cc has no release for this controller yet.` : `Działa ${what}. Na watra.cc nie ma jeszcze wydania dla tego sterownika.`];
-    if (online?.state === 2) return ["good", what, english ? `Running ${what}. You have the latest version.` : `Działa ${what}. Masz najnowszą wersję.`];
-    if (online?.number) return ["good", english ? `release ${offer} available` : `gotowe wydanie ${offer}`, english ? `Running ${what}. Release ${offer} is available (${Math.ceil(online.size / 1024)} KiB).` : `Działa ${what}. Dostępne wydanie ${offer} (${Math.ceil(online.size / 1024)} KiB).`];
-    if (offer) return ["good", (english ? `release ${offer} available` : `gotowe wydanie ${offer}`), (english ? `Running ${what}. You can install release ${offer}.` : `Działa ${what}. Możesz zainstalować wydanie ${offer}.`)];
-    return ["good", what, (english ? `Running ${what}.${connection.hub ? " No newer release on this computer." : ""}` : `Działa ${what}.${connection.hub ? " Nowszego nie ma na tym komputerze." : ""}`)];
+    if (online?.state === 9) return ["bad", translate("Brak wolnej pamięci RAM"), ERROR.download_memory];
+    if (online?.state === 8) return ["good", what, english ? `Running ${what}. watra.cc has no release for this controller yet.` : `${installed}. Na watra.cc nie ma jeszcze wydania dla tego sterownika.`];
+    if (online?.state === 2) return ["good", what, english ? `Running ${what}. You have the latest version.` : `${installed}. Masz najnowszą wersję.`];
+    if (online?.number) return ["good", english ? `release ${offer} available` : `gotowe wydanie ${offer}`, english ? `Running ${what}. Release ${offer} is available (${Math.ceil(online.size / 1024)} KiB).` : `${installed}. Dostępne wydanie ${offer} (${Math.ceil(online.size / 1024)} KiB).`];
+    if (offer) return ["good", (english ? `release ${offer} available` : `gotowe wydanie ${offer}`), (english ? `Running ${what}. You can install release ${offer}.` : `${installed}. Możesz zainstalować wydanie ${offer}.`)];
+    return ["good", what, (english ? `Running ${what}.${connection.hub ? " No newer release on this computer." : ""}` : `${installed}${connection.hub ? ". Na tym komputerze nie ma nowszej wersji." : ""}`)];
   }
   return {
     root: part.root,
@@ -1176,7 +1186,7 @@ function updateCard(device) {
         put(start, ready ? translate("Wybierz inny plik") : translate("Wybierz plik wydania"));
       }
       network.hidden = !u?.online || busy || trial || ready;
-      install.hidden = !u?.online?.number || u.online.state === 7;
+      install.hidden = !u?.online?.number || [7, 9].includes(u.online.state);
       daily.checked = Boolean(u?.online?.daily);
       for (const b of [daily, install, check]) enable(b, d.online && ![1, 4, 5].includes(u?.online?.state));
       keep.hidden = back.hidden = !trial;

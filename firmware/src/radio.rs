@@ -214,8 +214,10 @@ impl Wifi {
             .find(|(_, model)| *model == crate::board::MODEL)
             .ok_or(NoDownload::Failed)?
             .0;
-        self.download.poll(now, board, number, size, random, &mut line).map_err(|why| {
-            if why == watra_tunnel::download::MISSING { NoDownload::Missing } else { NoDownload::Failed }
+        self.download.poll(now, board, number, size, random, &mut line).map_err(|why| match why.as_ref() {
+            watra_tunnel::download::MISSING => NoDownload::Missing,
+            watra_tunnel::tls::NO_MEMORY => NoDownload::Memory,
+            _ => NoDownload::Failed,
         })
     }
 

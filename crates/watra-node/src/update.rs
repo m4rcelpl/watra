@@ -192,6 +192,7 @@ enum State {
     Failed,
     /// Nobody has published a release for this model yet.
     Nothing,
+    NoMemory,
 }
 
 #[derive(Default)]
@@ -199,6 +200,14 @@ pub(crate) struct Online {
     state: State,
     offer: Option<Release>,
     next: u64,
+    retry: Option<Retry>,
+}
+
+struct Retry {
+    // watra.cc can return the whole file even for a range request. After checking
+    // the signed header again, skip the prefix already written and hashed.
+    skip: u32,
+    wifi_until: u64,
 }
 
 impl Online {
@@ -222,22 +231,35 @@ impl<P: Platform> Node<P> {
             return;
         }
         let checking = self.online.state == State::Checking;
-        if self.download_step().is_err() {
-            let _ = self.platform.download(None);
-            if checking {
-                self.online.offer = None;
+        if let Some(retry) = &mut self.online.retry
+            && retry.wifi_until != 0
+        {
+            if now < retry.wifi_until && self.platform.net().state != crate::NetState::Online {
+                return;
             }
-            if self.online.state == State::Receiving {
-                self.transfer = None;
-            }
-            self.online.state = State::Failed;
+            retry.wifi_until = 0;
+        }
+        if self.download_step(now).is_err() {
+            self.fail_download(State::Failed);
         }
         if checking && !self.online.active() {
             self.online.next = now + 86_400_000 + u64::from(self.platform.random()[0]) * 1000;
         }
     }
 
-    fn download_step(&mut self) -> Result<(), Refusal> {
+    fn fail_download(&mut self, state: State) {
+        let _ = self.platform.download(None);
+        if self.online.state == State::Checking {
+            self.online.offer = None;
+        }
+        let retrying = self.online.retry.take().is_some();
+        if self.online.state == State::Receiving || retrying {
+            self.transfer = None;
+        }
+        self.online.state = state;
+    }
+
+    fn download_step(&mut self, now: u64) -> Result<(), Refusal> {
         let target = if self.online.state == State::Checking {
             (0, 0)
         } else {
@@ -247,18 +269,39 @@ impl<P: Platform> Node<P> {
         let bytes = match self.platform.download(Some(target)) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Ok(()),
+            Err(NoDownload::Memory) => {
+                self.fail_download(State::NoMemory);
+                return Ok(());
+            }
             Err(NoDownload::Missing) if self.online.state == State::Checking => {
                 self.online.offer = None;
                 self.online.state = State::Nothing;
+                return Ok(());
+            }
+            Err(NoDownload::Failed) if self.online.state == State::Receiving && self.online.retry.is_none() => {
+                let received = self.transfer.as_ref().ok_or(Refusal::Unexpected)?.received;
+                let _ = self.platform.download(None);
+                self.online.retry = Some(Retry { skip: received, wifi_until: now + 30_000 });
+                self.online.state = State::Starting;
                 return Ok(());
             }
             Err(_) => return Err(Refusal::Failed),
         };
         if self.online.state == State::Receiving {
             let at = self.transfer.as_ref().ok_or(Refusal::Unexpected)?.received;
+            if let Some(Retry { skip, .. }) = &mut self.online.retry
+                && *skip > 0
+            {
+                if bytes.len() != PIECE {
+                    return Err(Refusal::Damaged);
+                }
+                *skip = skip.checked_sub(PIECE as u32).ok_or(Refusal::Damaged)?;
+                return Ok(());
+            }
             self.write_piece(target.0, at, &bytes)?;
             // Only the owner session may request INSTALL, even after the last byte.
             if self.transfer.as_ref().is_some_and(|t| t.received == target.1) {
+                self.online.retry = None;
                 self.online.state = State::Ready;
             }
             return Ok(());
@@ -282,7 +325,9 @@ impl<P: Platform> Node<P> {
             if Some(release) != self.online.offer {
                 return Err(Refusal::Damaged);
             }
-            self.transfer = Some(Transfer { release, received: 0, hash: Hash::default(), first: [0; 4] });
+            if self.online.retry.is_none() {
+                self.transfer = Some(Transfer { release, received: 0, hash: Hash::default(), first: [0; 4] });
+            }
             self.online.state = State::Receiving;
         }
         Ok(())

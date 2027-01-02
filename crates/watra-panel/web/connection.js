@@ -257,8 +257,8 @@ const works = () => [device.net?.state === 2, device.net?.tunnel.state === 2];
 
 async function download(number) {
   await take(join([STEP.download], u32(number)));
-  const until = Date.now() + STILL;
-  while (Date.now() < until) {
+  let moved = Date.now();
+  while (Date.now() - moved < STILL) {
     await sleep(600);
     let r;
     try {
@@ -269,8 +269,13 @@ async function download(number) {
     }
     // A restart can win the race with the reply to INSTALL.
     if (r.running === number) return;
+    if (r.online?.state === 0) throw fail("download_restarted");
+    if (r.online?.state === 7) throw fail("download_failed");
+    if (r.online?.state === 9) throw fail("download_memory");
     if (r.online?.number !== number || ![4, 5, 6].includes(r.online.state)) throw fail("failed");
-    job.part = r.coming === number ? r.received / r.online.size : 0;
+    const part = r.coming === number ? r.received / r.online.size : 0;
+    if (part > job.part) moved = Date.now();
+    job.part = part;
     if (r.online.state !== 6) continue;
     if (job.part !== 1) throw fail("updating");
     try {
