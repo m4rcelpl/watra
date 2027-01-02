@@ -72,7 +72,7 @@ pub struct Stack {
     pub streams: Tcp,
     pub dial: dial::Dial,
     pub download: dial::Dial,
-    /// Without `.local`.
+    /// Without `.local`. The router gets it too, with the request for an address.
     pub name: String,
     next_announcement: u64,
     /// Whether the next announcement repeats the last news.
@@ -176,7 +176,7 @@ impl Stack {
     /// Drives the timers and sends what TCP has to send. Call often.
     pub fn poll(&mut self, now_ms: u64, tx: &mut impl Transmit) {
         let before = self.ip();
-        self.dhcp.poll(now_ms, tx);
+        self.dhcp.poll(now_ms, &self.name, tx);
         if before != self.ip() {
             self.tcp.clear();
             self.streams.clear();
@@ -301,7 +301,7 @@ impl Stack {
                 }
                 let (sport, dport, data) = (be16(udp, 0)?, be16(udp, 2)?, &udp[8..]);
                 if (sport, dport) == (67, 68) {
-                    self.dhcp.receive(now_ms, data, tx);
+                    self.dhcp.receive(now_ms, data, &self.name, tx);
                     return None;
                 }
                 if let Some(host) = &mut self.host {

@@ -12,6 +12,9 @@ function preference() {
 export const locale = preference();
 export const english = locale === "en";
 const messages = {
+  "W domu": "At home",
+  "Z internetu": "Remote",
+  "panel wyłączony": "panel off",
   "PIN z literami": "PIN with letters",
   "PIN z samych cyfr": "PIN with digits only",
   "Z internetu: ": "From the internet: ",
