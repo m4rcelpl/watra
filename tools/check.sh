@@ -27,6 +27,7 @@ flasher() {
 scripts() {
     for f in web/*.js crates/watra-panel/web/*.js landing/*.js tools/*.mjs; do node --check "$f"; done
     node tools/check-language.mjs
+    node tools/check-offline.mjs
 }
 
 # The parts that the files on the input can break.

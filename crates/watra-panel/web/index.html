@@ -2,9 +2,11 @@
 <html lang="pl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title data-i18n>Watra · Panel sterownika</title>
+<link rel="manifest" href="/panel.webmanifest">
+<script defer src="/recovery.js"></script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="stylesheet" href="/style.css">
@@ -46,6 +48,13 @@
   <main id="device"></main>
 </div>
 
+<details class="application" id="application" hidden>
+  <summary data-i18n>Aplikacja Watra</summary>
+  <p class="small muted" id="install-help"></p>
+  <button type="button" id="install" hidden data-i18n>Zainstaluj aplikację</button>
+  <button type="button" id="repair" data-i18n>Pobierz panel ponownie</button>
+  <p class="small" role="status" id="diagnosis"></p>
+</details>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <dialog id="confirm">
   <form method="dialog">

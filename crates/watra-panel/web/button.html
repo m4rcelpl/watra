@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Watra</title>
+<link rel="manifest" href="/button.webmanifest">
+<script defer src="/recovery.js"></script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="stylesheet" href="/style.css">
@@ -26,7 +28,20 @@
   <h1 id="name" data-i18n>Przycisk</h1>
   <button id="press" class="press" type="button" disabled data-i18n>Naciśnij</button>
   <p id="result" class="result" role="status" aria-live="assertive"></p>
+  <form id="activate" hidden>
+    <label for="shared" data-i18n>Wklej link do przycisku z tej domeny</label>
+    <input id="shared" type="password" autocomplete="off" required>
+    <button class="primary" data-i18n>Zapisz przycisk</button>
+  </form>
   <p id="hint" class="muted small" hidden data-i18n>Żeby mieć ten przycisk pod ręką, dodaj stronę do ekranu głównego telefonu. Link działa jak klucz, więc nie przekazuj go dalej.</p>
+<details class="application" id="application" hidden>
+  <summary data-i18n>Aplikacja Watra</summary>
+  <p class="small muted" id="install-help"></p>
+  <button type="button" id="install" hidden data-i18n>Zainstaluj aplikację</button>
+  <button type="button" id="change-link" hidden data-i18n>Zmień link do przycisku</button>
+  <button type="button" id="repair" data-i18n>Pobierz panel ponownie</button>
+  <p class="small" role="status" id="diagnosis"></p>
+</details>
 </main>
 </body>
 </html>

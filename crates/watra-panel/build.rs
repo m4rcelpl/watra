@@ -34,6 +34,11 @@ fn main() {
     for (name, source) in [
         ("index.html", "web/index.html"),
         ("button.html", "web/button.html"),
+        ("recovery.js", "web/recovery.js"),
+        ("panel.webmanifest", "web/panel.webmanifest"),
+        ("button.webmanifest", "web/button.webmanifest"),
+        ("icon192.png", "web/icon192.png"),
+        ("icon512.png", "web/icon512.png"),
         ("offline.js", "web/offline.js"),
         ("connection.js", "web/connection.js"),
         ("protocol.js", "web/protocol.js"),
@@ -59,7 +64,7 @@ fn main() {
     println!("cargo::rustc-env=PANEL_VERSION={version}");
     let names: Vec<_> = files.iter().map(|f| f.0).filter(|n| !n.ends_with(".html") && *n != "offline.js").collect();
     for (name, mut data) in files {
-        if name.ends_with(".html") || name.ends_with(".js") {
+        if name.ends_with(".html") || (name.ends_with(".js") && name != "offline.js") {
             let mut text = String::from_utf8(data).expect("the page is text");
             for n in &names {
                 for start in ["\"/", "\"./"] {

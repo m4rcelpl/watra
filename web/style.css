@@ -355,3 +355,14 @@ dialog p { margin: .5rem 0 1.25rem; }
 }
 
 #language { min-width: 44px; padding-inline: .5rem; color: var(--ember); }
+
+.controller { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.controller .toasts { bottom: calc(1rem + env(safe-area-inset-bottom)); }
+.application { color: var(--muted); font-size: .9375rem; text-align: center; }
+.controller .application { max-width: 30rem; margin: 0 auto; padding: 0 1rem 1rem; }
+.application summary { cursor: pointer; min-height: 44px; padding: .75rem; }
+.application button { margin: .5rem .25rem; max-width: calc(100% - .5rem); color: var(--text); }
+.application #install { color: var(--ember); }
+.application #diagnosis { color: var(--text); }
+#activate { display: grid; align-content: center; gap: .75rem; }
+#activate input { width: 100%; min-width: 0; }

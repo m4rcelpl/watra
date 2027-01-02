@@ -24,11 +24,15 @@ let wasm = null;
 /** Asked for once. A bad moment of the network must not last until somebody reloads the page. */
 const load = () => (wasm ??= (async () => {
   const r = await fetch("/protocol.bin");
-  if (!r.ok) throw fail("unreachable");
+  if (!r.ok) throw fail(r.status >= 502 ? "unreachable" : "module");
   const { instance } = await WebAssembly.instantiate(await r.arrayBuffer());
   return instance.exports;
 })().catch((e) => {
   wasm = null;
+  if (e.code === "module" || e instanceof WebAssembly.CompileError || e instanceof WebAssembly.LinkError) {
+    dispatchEvent(new Event("watra-damaged"));
+    throw fail("module");
+  }
   throw e;
 }));
 // Whoever needs it learns about a failure. Until then it is not an error of its own.
@@ -231,12 +235,12 @@ export function line() {
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** Keeps a copy of this page in the phone, so that it opens at once next time. Only with HTTPS. */
-export async function keepPage() {
-  if (!("serviceWorker" in navigator)) return;
+// Reloading during a command loses its result. A firmware transfer can outlive the initiating click.
+export async function protect(work) {
+  dispatchEvent(new CustomEvent("watra-busy", { detail: 1 }));
   try {
-    // Written so that the build leaves it alone: this address must stay the same.
-    await navigator.serviceWorker.register("/offline.js", { updateViaCache: "none" });
-    (await navigator.serviceWorker.ready).active?.postMessage(location.pathname);
-  } catch {}
+    return await work();
+  } finally {
+    dispatchEvent(new CustomEvent("watra-busy", { detail: -1 }));
+  }
 }
