@@ -79,7 +79,8 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 
 ## Praca
 
-- Przed commitem: `tools/check.sh --changed`, czyli tylko to, co zmiana mogła zepsuć. Przed scaleniem do `main` raz pełne `tools/check.sh`. Nie powtarzamy sprawdzenia, jeśli od ostatniego nic się nie zmieniło.
+- Przed commitem uruchamiamy `tools/check.sh --changed`, czyli tylko to, co zmiana mogła zepsuć. Przed scaleniem do `main` uruchamiamy raz pełne `tools/check.sh`. Nie powtarzamy sprawdzenia, jeśli od ostatniego nic się nie zmieniło.
+- Wyjątek dla strony projektu. Jeśli każdy zmieniony plik znajduje się w `landing/` lub jest nim `tools/build-site.mjs`, przed scaleniem do `main` wystarczą `tools/check.sh --changed` i udane zbudowanie strony poleceniem `node tools/build-site.mjs`. Pomijamy wtedy pełne `tools/check.sh`.
 - Płytka: raz, na końcu zadania, gdy kod jest gotowy i przeszedł `tools/check.sh`, i tylko gdy zmiana trafia do firmware'u. Wtedy `tools/flash.sh esp32c6` albo `nanoc6` (najpierw zatrzymaj hub). Wcześniej używamy symulatora. Częściej wgrywamy tylko wtedy, gdy błąd widać wyłącznie na sprzęcie (radio, usypianie, piny).
 - Recenzja przez innego agenta, zawsze jeden recenzent naraz. Te limity mają pierwszeństwo przed skillami (`sol-loop`, `full-send`), a więcej rund lub recenzentów tylko na wyraźną prośbę właściciela:
 
