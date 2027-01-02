@@ -78,12 +78,20 @@ pub struct AccessPoint {
     pub secured: bool,
 }
 
+/// Why nothing came from the internet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoDownload {
+    /// The server works, but has no such file.
+    Missing,
+    Failed,
+}
+
 pub trait Platform {
     const ONLINE_UPDATES: bool = false;
     /// Poll (release, image size), with (0, 0) for latest and None to cancel.
     /// The first chunk is the signed header. Image chunks follow at flash boundaries.
-    fn download(&mut self, _target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, Rejected> {
-        Err(Rejected)
+    fn download(&mut self, _target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, NoDownload> {
+        Err(NoDownload::Failed)
     }
     const MODEL: &'static str;
     /// Whose signature new firmware needs. Everywhere but in a simulation this is [`release::KEY`].

@@ -56,12 +56,14 @@ struct Fake {
 
 impl Platform for Fake {
     const ONLINE_UPDATES: bool = true;
-    fn download(&mut self, target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, Rejected> {
+    fn download(&mut self, target: Option<(u32, u32)>) -> Result<Option<Vec<u8>>, NoDownload> {
         if target.is_none() {
             self.download.clear();
             return Ok(None);
         }
-        self.download.pop_front().map(Some).ok_or(Rejected)
+        // An empty one stands for a file that the server does not have.
+        let bytes = self.download.pop_front().ok_or(NoDownload::Failed)?;
+        if bytes.is_empty() { Err(NoDownload::Missing) } else { Ok(Some(bytes)) }
     }
     const MODEL: &'static str = "fake";
     const KEY: &'static [u8] = include_bytes!("test.pub");
@@ -1974,6 +1976,26 @@ fn an_online_offer_is_bound_to_the_model_image_and_owner_decision() {
     assert_eq!(s.send(&mut r, update::INSTALL, &[&number]).0, 0);
     assert_eq!(r.node.platform.installed, Some(4));
     assert_eq!(&r.node.platform.image[..image.len()], image);
+}
+
+#[test]
+fn no_release_yet_is_something_else_than_no_answer() {
+    let (mut r, mut s) = Sender::new();
+    let mut check = |answers: &[Vec<u8>], step: u8, args: &[&[u8]]| {
+        r.node.platform.download.extend(answers.iter().cloned());
+        assert_eq!(s.send(&mut r, step, args).0, 0);
+        r.node.poll();
+        s.id += 1;
+        let (_, report) = web(&mut r, &mut s.phone, s.id, Op::Update, &[]).unwrap();
+        // State and number, behind the report and the daily checks.
+        (report[16], report[17])
+    };
+    assert_eq!(check(&[vec![]], update::CHECK, &[]), (8, 0));
+    assert_eq!(check(&[], update::CHECK, &[]), (7, 0));
+    assert_eq!(check(&[head(4, &image(), "fake")], update::CHECK, &[]), (3, 4));
+    // It was offered a moment ago, so now something is wrong.
+    assert_eq!(check(&[vec![]], update::DOWNLOAD, &[&4u32.to_le_bytes()]).0, 7);
+    assert_eq!(check(&[vec![]], update::CHECK, &[]), (8, 0));
 }
 
 #[test]
