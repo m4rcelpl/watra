@@ -1,4 +1,4 @@
-//! Client of TLS 1.3, RFC 8446, with one cipher suite, one curve and one authority.
+//! Client of TLS 1.3, RFC 8446, with one cipher suite and one curve for the keys.
 //!
 //! No resumption, no early data, no client certificate. What does not fit ends the connection.
 
@@ -27,9 +27,8 @@ const FINISHED: u8 = 20;
 const KEY_UPDATE: u8 = 24;
 
 const P256: [u8; 2] = [0, 23];
-fn signature_scheme(trust: &Trust) -> [u8; 2] {
-    if trust.p384() { [5, 3] } else { [4, 3] }
-}
+/// Signatures on P-256 with SHA-256, and on P-384 with SHA-384.
+const SIGNATURES: [[u8; 2]; 2] = [[4, 3], [5, 3]];
 const AES_128_GCM_SHA256: [u8; 2] = [0x13, 1];
 const TLS_1_3: [u8; 2] = [3, 4];
 
@@ -60,6 +59,8 @@ pub struct Tls {
     /// All messages of the handshake so far, which its keys and signatures cover.
     transcript: Vec<u8>,
     server_key: Vec<u8>,
+    /// Signatures under the certificates, not checked yet. Until then nothing else happens.
+    unchecked: Vec<cert::Signature>,
     handshake_secret: Key,
     server_secret: Key,
     client_secret: Key,
@@ -128,7 +129,7 @@ impl Tls {
                     })
                 });
                 extension(10, &|m| list::<2>(m, |m| m.extend(P256)));
-                extension(13, &|m| list::<2>(m, |m| m.extend(signature_scheme(trust))));
+                extension(13, &|m| list::<2>(m, |m| m.extend(SIGNATURES.as_flattened())));
                 extension(43, &|m| list::<1>(m, |m| m.extend(TLS_1_3)));
                 extension(51, &|m| {
                     list::<2>(m, |m| {
@@ -146,6 +147,7 @@ impl Tls {
             messages: Vec::new(),
             transcript: hello.clone(),
             server_key: Vec::new(),
+            unchecked: Vec::new(),
             handshake_secret: [0; 32],
             server_secret: [0; 32],
             client_secret: [0; 32],
@@ -193,9 +195,12 @@ impl Tls {
         self.out.extend(body);
     }
 
-    /// Does one step, so that the calculations of a handshake come in pieces: one message, or
-    /// one record. Returns the data in it, and None when there is nothing more to do.
+    /// Does one step, so that the calculations of a handshake come in pieces: one signature,
+    /// one message, or one record. Returns the data in it, and None when there is nothing more to do.
     pub fn poll(&mut self) -> Result<Option<Vec<u8>>, Failure> {
+        if let Some(signature) = self.unchecked.pop() {
+            return signature.check().map(|()| Some(Vec::new())).map_err(|_| "TlsCertificate".into());
+        }
         if let Some(message) = self.message()? {
             let done = if self.is_open() { self.later(&message) } else { self.handshake(&message) };
             return done.map(|()| Some(Vec::new()));
@@ -268,7 +273,8 @@ impl Tls {
             }
             (Step::Extensions, EXTENSIONS) => self.step = Step::Certificate,
             (Step::Certificate, CERTIFICATE) => {
-                self.server_key = self.certificate(body).map_err(|_| "TlsCertificate")?;
+                let chain = self.certificates(body).map_err(|_| "TlsCertificate")?;
+                (self.server_key, self.unchecked) = (chain.key, chain.signatures);
                 self.step = Step::Verify;
             }
             (Step::Verify, VERIFY) => {
@@ -306,25 +312,27 @@ impl Tls {
         crypto::agree(&self.secret, take::<2>(&mut share)?)
     }
 
-    fn certificate(&self, mut m: &[u8]) -> Result<Vec<u8>, Rejected> {
+    fn certificates(&self, mut m: &[u8]) -> Result<cert::Chain, Rejected> {
         if !take::<1>(&mut m)?.is_empty() {
             return Err(Rejected);
         }
-        // The first one belongs to the server. We know who signed it, so the others are useless.
-        let first = take::<3>(&mut take::<3>(&mut m)?)?;
-        cert::check(first, self.trust).map(<[u8]>::to_vec)
+        let mut entries = take::<3>(&mut m)?;
+        let mut list = Vec::new();
+        // Nobody is authenticated yet, so a long list must not fill the memory.
+        while !entries.is_empty() && list.len() <= cert::MAX_BETWEEN {
+            list.push(take::<3>(&mut entries)?);
+            // Extensions, and we asked for none.
+            take::<2>(&mut entries)?;
+        }
+        cert::chain(&list, self.trust)
     }
 
     fn signature(&self, mut m: &[u8]) -> Result<(), Rejected> {
-        if array(&mut m)? != signature_scheme(self.trust) {
+        if array(&mut m)? != SIGNATURES[usize::from(self.server_key.len() == 97)] {
             return Err(Rejected);
         }
         let hash = sha256(&[&self.transcript]);
-        if self.trust.p384() {
-            let bytes = [&[b' '; 64][..], b"TLS 1.3, server CertificateVerify\0", &hash].concat();
-            return crypto::verify384(&self.server_key, &bytes, take::<2>(&mut m)?);
-        }
-        let signed = sha256(&[&[b' '; 64], b"TLS 1.3, server CertificateVerify\0", &hash]);
+        let signed = [&[b' '; 64][..], b"TLS 1.3, server CertificateVerify\0", &hash].concat();
         crypto::verify(&self.server_key, &signed, take::<2>(&mut m)?)
     }
 

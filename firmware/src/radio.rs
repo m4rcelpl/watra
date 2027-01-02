@@ -19,7 +19,7 @@ use esp_radio::{
     },
 };
 use watra_net::{Endpoint, Service, Stack};
-use watra_node::{AccessPoint, Net, config};
+use watra_node::{AccessPoint, Net, NoDownload, config};
 use watra_panel::tunnel::{self, Line};
 use watra_proto::{
     UDP_PORT,
@@ -196,8 +196,7 @@ impl Wifi {
         &mut self,
         target: Option<(u32, u32)>,
         random: &mut impl FnMut() -> Key,
-    ) -> Result<Option<Vec<u8>>, watra_proto::crypto::Rejected> {
-        use watra_proto::crypto::Rejected;
+    ) -> Result<Option<Vec<u8>>, NoDownload> {
         let Side { port, stack, .. } = &mut self.home;
         let now = now_ms();
         let connected = stack.ip().is_some();
@@ -207,15 +206,17 @@ impl Wifi {
             return Ok(None);
         };
         if !connected {
-            return Err(Rejected);
+            return Err(NoDownload::Failed);
         }
         let board = include_str!("../boards.txt")
             .lines()
             .filter_map(|s| s.split_once(' '))
             .find(|(_, model)| *model == crate::board::MODEL)
-            .ok_or(Rejected)?
+            .ok_or(NoDownload::Failed)?
             .0;
-        self.download.poll(now, board, number, size, random, &mut line).map_err(|_| Rejected)
+        self.download.poll(now, board, number, size, random, &mut line).map_err(|why| {
+            if why == watra_tunnel::download::MISSING { NoDownload::Missing } else { NoDownload::Failed }
+        })
     }
 
     fn stop_tunnel(&mut self) {

@@ -1147,6 +1147,7 @@ function updateCard(device) {
     if (job?.step === "done") return ["good", what, (english ? `Now running ${what}.${connection.hub ? "" : " Reload this page to load the new panel."}` : `Gotowe, działa ${what}.${connection.hub ? "" : " Odśwież stronę, żeby wczytać nowy panel."}`)];
     if (online?.state === 1) return ["busy", translate("sprawdzam"), translate("Sprawdzam dostępność aktualizacji na watra.cc…")];
     if (online?.state === 7) return ["bad", translate("brak odpowiedzi"), translate("Nie udało się pobrać aktualizacji z watra.cc. Spróbuj ponownie później.")];
+    if (online?.state === 8) return ["good", what, english ? `Running ${what}. watra.cc has no release for this controller yet.` : `Działa ${what}. Na watra.cc nie ma jeszcze wydania dla tego sterownika.`];
     if (online?.state === 2) return ["good", what, english ? `Running ${what}. You have the latest version.` : `Działa ${what}. Masz najnowszą wersję.`];
     if (online?.number) return ["good", english ? `release ${offer} available` : `gotowe wydanie ${offer}`, english ? `Running ${what}. Release ${offer} is available (${Math.ceil(online.size / 1024)} KiB).` : `Działa ${what}. Dostępne wydanie ${offer} (${Math.ceil(online.size / 1024)} KiB).`];
     if (offer) return ["good", (english ? `release ${offer} available` : `gotowe wydanie ${offer}`), (english ? `Running ${what}. You can install release ${offer}.` : `Działa ${what}. Możesz zainstalować wydanie ${offer}.`)];

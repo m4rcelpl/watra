@@ -1,7 +1,7 @@
 //! A small server that speaks for Cloudflare, and lies on request.
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use p256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use watra_proto::{
     crypto::{Key, hmac, sha256},
     msg::TunnelState,
@@ -9,7 +9,7 @@ use watra_proto::{
 
 use crate::{
     Carrier, Client, Credentials, Failure, QUEUE, Request, Session, Wire,
-    cert::{self, Trust},
+    cert::{self, Authority, Trust},
     crypto::{self, Cipher, expand},
     h2::Http2,
     hpack, rpc,
@@ -26,8 +26,8 @@ fn der(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     [head, body].concat()
 }
 
-fn sign(secret: &Key, hash: &Key) -> Vec<u8> {
-    let signature: Signature = SigningKey::from_slice(secret).unwrap().sign_prehash(hash).unwrap();
+fn sign(secret: &Key, message: &[u8]) -> Vec<u8> {
+    let signature: Signature = SigningKey::from_slice(secret).unwrap().sign(message);
     signature.to_der().as_bytes().to_vec()
 }
 
@@ -35,22 +35,70 @@ fn point(secret: &Key) -> Vec<u8> {
     crypto::public(&crypto::secret(secret).unwrap()).as_bytes().to_vec()
 }
 
-fn certificate(authority: &Key, name: &str) -> Vec<u8> {
-    let empty = der(0x30, &[]);
+/// An extension, critical or not.
+fn extension(id: u8, critical: bool, value: &[u8]) -> Vec<u8> {
+    let critical = if critical { der(1, &[&[0xff]]) } else { Vec::new() };
+    der(0x30, &[&der(6, &[&[0x55, 0x1d, id]]), &critical, &der(4, &[value])])
+}
+
+fn names(name: &str) -> Vec<u8> {
+    extension(0x11, false, &der(0x30, &[&der(0x82, &[b"other.example"]), &der(0x82, &[name.as_bytes()])]))
+}
+
+fn purpose(last: u8) -> Vec<u8> {
+    extension(0x25, false, &der(0x30, &[&der(6, &[&[0x2b, 6, 1, 5, 5, 7, 3, last]])]))
+}
+
+/// What an authority has: permission to sign, and how many others may stand below it.
+fn may_sign(below: u8) -> Vec<u8> {
+    let basic = der(0x30, &[&der(1, &[&[0xff]]), &der(2, &[&[below]])]);
+    [extension(0x0f, true, &[3, 2, 1, 6]), extension(0x13, true, &basic)].concat()
+}
+
+fn issue(by: (&str, &Key), to: (&str, &Key), extensions: &[u8]) -> Vec<u8> {
     let algorithm =
         der(0x30, &[&[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7]]);
-    let key = der(0x30, &[&algorithm, &der(3, &[&[0], &point(&SERVER)])]);
-    let names = der(0x30, &[&der(0x82, &[b"other.example"]), &der(0x82, &[name.as_bytes()])]);
-    let other = der(0x30, &[&der(6, &[&[0x55, 0x1d, 0x0f]]), &der(1, &[&[0xff]]), &der(4, &[&[3, 2, 1, 6]])]);
-    let extension = der(0x30, &[&der(6, &[&[0x55, 0x1d, 0x11]]), &der(4, &[&names])]);
-    let extensions = der(0xa3, &[&der(0x30, &[&other, &extension])]);
+    issue_key(by, to.0, &der(0x30, &[&algorithm, &der(3, &[&[0], &point(to.1)])]), extensions)
+}
+
+fn server384() -> p384::ecdsa::SigningKey {
+    p384::ecdsa::SigningKey::from_slice(&[4; 48]).unwrap()
+}
+
+/// As watra.cc does it: an authority between, and a server with a key on P-384.
+fn long_chain(middle: &Key) -> Vec<Vec<u8>> {
+    let algorithm = der(0x30, &[&[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 5, 0x2b, 0x81, 4, 0, 0x22]]);
+    let point = server384().verifying_key().to_sec1_point(false);
+    let key = der(0x30, &[&algorithm, &der(3, &[&[0], point.as_bytes()])]);
+    vec![
+        issue_key(("Middle", middle), "server", &key, &names("*.cftunnel.com")),
+        issue(("Test Root", &AUTHORITY), ("Middle", &[5; 32]), &may_sign(0)),
+    ]
+}
+
+fn issue_key(by: (&str, &Key), subject: &str, key: &[u8], extensions: &[u8]) -> Vec<u8> {
+    let empty = der(0x30, &[]);
+    let extensions = der(0xa3, &[&der(0x30, &[extensions])]);
     let version = der(0xa0, &[&[2, 1, 2]]);
-    let signed = der(0x30, &[&version, &der(2, &[&[5]]), &empty, &empty, &empty, &empty, &key, &extensions]);
-    der(0x30, &[&signed, &empty, &der(3, &[&[0], &sign(authority, &sha256(&[&signed]))])])
+    let (issuer, subject) = (der(0x30, &[by.0.as_bytes()]), der(0x30, &[subject.as_bytes()]));
+    let signed = der(0x30, &[&version, &der(2, &[&[5]]), &empty, &issuer, &empty, &subject, key, &extensions]);
+    der(0x30, &[&signed, &empty, &der(3, &[&[0], &sign(by.1, &signed)])])
+}
+
+fn certificate(authority: &Key, name: &str) -> Vec<u8> {
+    let usage = extension(0x0f, true, &[3, 2, 7, 0x80]);
+    issue(("Test Root", authority), ("server", &SERVER), &[usage, purpose(1), names(name)].concat())
 }
 
 fn trust() -> &'static Trust {
-    Box::leak(Box::new(Trust { authority: point(&AUTHORITY).leak(), name: "h2.cftunnel.com" }))
+    let authorities = Box::leak(Box::new([Authority { name: "Test Root", key: point(&AUTHORITY).leak() }]));
+    Box::leak(Box::new(Trust { authorities, name: "h2.cftunnel.com" }))
+}
+
+/// The key of the server, when everything is right.
+fn checked(list: &[&[u8]]) -> Option<Vec<u8>> {
+    let chain = cert::chain(list, trust()).ok()?;
+    chain.signatures.iter().all(|s| s.check().is_ok()).then_some(chain.key)
 }
 
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
@@ -80,6 +128,12 @@ enum Lie {
     Signature,
     Finished,
     NoCertificate,
+    /// No lie, but a chain and P-384.
+    Chain,
+    /// The same, and only the certificate of the server is forged.
+    Leaf,
+    /// As many empty certificates as fit.
+    Flood,
 }
 
 struct Server {
@@ -110,14 +164,27 @@ fn handshake(lie: Lie) -> Result<(Tls, Server), Failure> {
     transcript.extend(&flight);
     if lie != Lie::NoCertificate {
         let authority = if lie == Lie::Authority { [5; 32] } else { AUTHORITY };
-        let c = certificate(&authority, if lie == Lie::Name { "*.example.com" } else { "*.cftunnel.com" });
-        let entry = [&[0, (c.len() >> 8) as u8, c.len() as u8], &c[..], &[0, 0]].concat();
+        let long = matches!(lie, Lie::Chain | Lie::Leaf);
+        let list = match lie {
+            Lie::Chain => long_chain(&[5; 32]),
+            Lie::Leaf => long_chain(&[6; 32]),
+            Lie::Flood => vec![Vec::new(); 3000],
+            Lie::Name => vec![certificate(&authority, "*.example.com")],
+            _ => vec![certificate(&authority, "*.cftunnel.com")],
+        };
+        let entry: Vec<u8> =
+            list.iter().flat_map(|c| [&[0, (c.len() >> 8) as u8, c.len() as u8], &c[..], &[0, 0]].concat()).collect();
         let m = message(11, &[&[0, 0, (entry.len() >> 8) as u8, entry.len() as u8], &entry[..]].concat());
         transcript.extend(&m);
         flight.extend(m);
-        let signed = sha256(&[&[b' '; 64], b"TLS 1.3, server CertificateVerify\0", &sha256(&[&transcript])]);
-        let s = sign(if lie == Lie::Signature { &[6; 32] } else { &SERVER }, &signed);
-        let m = message(15, &[&[4, 3, 0, s.len() as u8], &s[..]].concat());
+        let signed = [&[b' '; 64][..], b"TLS 1.3, server CertificateVerify\0", &sha256(&[&transcript])].concat();
+        let s = if long {
+            let signature: p384::ecdsa::Signature = server384().sign(&signed);
+            signature.to_der().as_bytes().to_vec()
+        } else {
+            sign(if lie == Lie::Signature { &[6; 32] } else { &SERVER }, &signed)
+        };
+        let m = message(15, &[&[if long { 5 } else { 4 }, 3, 0, s.len() as u8], &s[..]].concat());
         transcript.extend(&m);
         flight.extend(m);
     }
@@ -161,12 +228,15 @@ fn receive(tls: &mut Tls, record: &[u8]) -> Result<Vec<u8>, Failure> {
 #[test]
 fn tls_talks_only_to_the_right_server() {
     assert!(handshake(Lie::None).is_ok());
+    assert!(handshake(Lie::Chain).is_ok());
     for (lie, why) in [
         (Lie::Authority, "TlsCertificate"),
         (Lie::Name, "TlsCertificate"),
         (Lie::Signature, "TlsSignature"),
         (Lie::Finished, "TlsFinished"),
         (Lie::NoCertificate, "TlsMessage"),
+        (Lie::Leaf, "TlsCertificate"),
+        (Lie::Flood, "TlsCertificate"),
     ] {
         assert_eq!(handshake(lie).err().unwrap(), why);
     }
@@ -211,17 +281,75 @@ fn tls_data_key_updates_and_changed_records() {
 #[test]
 fn certificates_that_are_cut_or_changed_are_refused() {
     let good = certificate(&AUTHORITY, "*.cftunnel.com");
-    assert_eq!(cert::check(&good, trust()).unwrap(), point(&SERVER));
-    assert!(cert::check(&certificate(&AUTHORITY, "h2.cftunnel.com"), trust()).is_ok());
+    assert_eq!(checked(&[&good]).unwrap(), point(&SERVER));
+    assert!(checked(&[&certificate(&AUTHORITY, "h2.cftunnel.com")]).is_some());
     for name in ["cftunnel.com", "*.com", "*.h2.cftunnel.com", "h2.cftunnel.com.evil.example", "*", ""] {
-        assert!(cert::check(&certificate(&AUTHORITY, name), trust()).is_err(), "{name}");
+        assert!(checked(&[&certificate(&AUTHORITY, name)]).is_none(), "{name}");
     }
     for i in 0..good.len() {
-        assert!(cert::check(&good[..i], trust()).is_err());
+        assert!(checked(&[&good[..i]]).is_none());
         let mut bad = good.clone();
         bad[i] ^= 1;
-        assert!(cert::check(&bad, trust()).is_err(), "byte {i}");
+        assert!(checked(&[&bad]).is_none(), "byte {i}");
     }
+    assert!(checked(&[]).is_none());
+}
+
+#[test]
+fn only_an_authority_may_sign_for_others() {
+    const MIDDLE: Key = [5; 32];
+    const LOWER: Key = [6; 32];
+    let name = names("h2.cftunnel.com");
+    let root = ("Test Root", &AUTHORITY);
+    let (middle, lower, server) = (("Middle", &MIDDLE), ("Lower", &LOWER), ("server", &SERVER));
+    let leaf = issue(middle, server, &name);
+    let with = |extensions: &[u8]| checked(&[&leaf, &issue(root, middle, extensions)]);
+    assert_eq!(with(&may_sign(0)).unwrap(), point(&SERVER));
+    assert!(with(&[may_sign(0), purpose(1)].concat()).is_some());
+
+    // The owner of an ordinary certificate signs one for our name.
+    let usage = extension(0x0f, true, &[3, 2, 1, 6]);
+    let basic = |body: &[u8]| extension(0x13, true, &der(0x30, &[body]));
+    for bad in [
+        names("middle.example"),
+        usage.clone(),
+        [usage.clone(), basic(&[])].concat(),
+        [usage.clone(), basic(&[1, 1, 0])].concat(),
+        basic(&[1, 1, 0xff]),
+        [extension(0x0f, true, &[3, 2, 7, 0x80]), basic(&[1, 1, 0xff])].concat(),
+        // An authority for mail, one for some names only, and one with a rule we do not know.
+        [may_sign(0), purpose(4)].concat(),
+        [may_sign(0), extension(0x1e, false, &der(0x30, &[]))].concat(),
+        [may_sign(0), extension(0x24, true, &der(0x30, &[]))].concat(),
+    ] {
+        assert!(with(&bad).is_none(), "{bad:x?}");
+    }
+    // A server certificate for something else than a server.
+    assert!(checked(&[&issue(root, server, &[name.clone(), purpose(4)].concat())]).is_none());
+
+    // Somebody else with the same name, a wrong order, and a missing certificate.
+    let good = issue(root, middle, &may_sign(0));
+    assert!(checked(&[&leaf, &issue(("Test Root", &LOWER), middle, &may_sign(0))]).is_none());
+    assert!(checked(&[&issue(("Middle", &LOWER), server, &name), &good]).is_none());
+    assert!(checked(&[&leaf, &issue(root, lower, &may_sign(0)), &good]).is_none());
+    assert!(checked(&[&good, &leaf]).is_none());
+    assert!(checked(&[&leaf]).is_none());
+
+    // Two between, which the upper one has to allow.
+    let leaf = issue(lower, server, &name);
+    let below = issue(middle, lower, &may_sign(0));
+    assert!(checked(&[&leaf, &below, &issue(root, middle, &may_sign(1))]).is_some());
+    assert!(checked(&[&leaf, &below, &good]).is_none());
+
+    // A chain that never ends costs nothing.
+    let circle = issue(middle, middle, &may_sign(100));
+    assert!(cert::chain(&[&[&issue(middle, server, &name)[..]][..], &[&circle[..]; 50]].concat(), trust()).is_err());
+}
+
+#[test]
+fn knows_the_certificate_of_the_tunnel() {
+    let chain = cert::chain(&[include_bytes!("testdata/cloudflare-leaf.der")], &crate::CLOUDFLARE).unwrap();
+    assert!(chain.signatures.len() == 1 && chain.signatures[0].check().is_ok());
 }
 
 fn frame(kind: u8, flags: u8, stream: u32, body: &[u8]) -> Vec<u8> {

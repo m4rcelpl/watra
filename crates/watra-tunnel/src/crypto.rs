@@ -7,7 +7,7 @@ use aes_gcm::{
 use alloc::vec::Vec;
 use p256::{
     PublicKey, Sec1Point, SecretKey,
-    ecdsa::{Signature, VerifyingKey, signature::hazmat::PrehashVerifier},
+    ecdsa::{Signature, VerifyingKey, signature::Verifier},
 };
 use watra_proto::crypto::{Key, Rejected, hmac};
 
@@ -28,15 +28,14 @@ pub fn agree(secret: &SecretKey, peer: &[u8]) -> Result<Key, Rejected> {
     Ok((*secret.diffie_hellman(&peer).raw_secret_bytes()).into())
 }
 
-pub fn verify(public: &[u8], hash: &Key, signature: &[u8]) -> Result<(), Rejected> {
-    let key = VerifyingKey::from_sec1_bytes(public).map_err(|_| Rejected)?;
-    let signature = Signature::from_der(signature).map_err(|_| Rejected)?;
-    key.verify_prehash(hash, &signature).map_err(|_| Rejected)
-}
-
-pub fn verify384(public: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Rejected> {
-    use p384::ecdsa::{Signature, VerifyingKey, signature::Verifier};
-    let key = VerifyingKey::from_sec1_bytes(public).map_err(|_| Rejected)?;
+/// The key decides about the hash too: SHA-256 for P-256 and SHA-384 for P-384.
+pub fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Rejected> {
+    if key.len() == 97 {
+        let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|_| Rejected)?;
+        let signature = p384::ecdsa::Signature::from_der(signature).map_err(|_| Rejected)?;
+        return key.verify(message, &signature).map_err(|_| Rejected);
+    }
+    let key = VerifyingKey::from_sec1_bytes(key).map_err(|_| Rejected)?;
     let signature = Signature::from_der(signature).map_err(|_| Rejected)?;
     key.verify(message, &signature).map_err(|_| Rejected)
 }

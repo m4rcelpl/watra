@@ -9,7 +9,7 @@ use watra_proto::{
     msg::update::{self, PIECE, Refusal, Report},
 };
 
-use crate::{GOODBYE_MS, Node, Platform, release::Release};
+use crate::{GOODBYE_MS, NoDownload, Node, Platform, release::Release};
 
 /// The flash erases no less than this.
 const SECTOR: u32 = 4096;
@@ -190,6 +190,8 @@ enum State {
     Receiving,
     Ready,
     Failed,
+    /// Nobody has published a release for this model yet.
+    Nothing,
 }
 
 #[derive(Default)]
@@ -242,7 +244,16 @@ impl<P: Platform> Node<P> {
             let r = self.online.offer.ok_or(Refusal::Unexpected)?;
             (r.number, r.size)
         };
-        let Some(bytes) = self.platform.download(Some(target)).map_err(|_| Refusal::Failed)? else { return Ok(()) };
+        let bytes = match self.platform.download(Some(target)) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(()),
+            Err(NoDownload::Missing) if self.online.state == State::Checking => {
+                self.online.offer = None;
+                self.online.state = State::Nothing;
+                return Ok(());
+            }
+            Err(_) => return Err(Refusal::Failed),
+        };
         if self.online.state == State::Receiving {
             let at = self.transfer.as_ref().ok_or(Refusal::Unexpected)?.received;
             self.write_piece(target.0, at, &bytes)?;
