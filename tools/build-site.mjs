@@ -1,4 +1,5 @@
-// Cloudflare Pages runs this on every push that changes the site.
+// Cloudflare Pages runs this on every push that changes the site. Publishing a release is no push, so
+// without Wrangler the new firmware appears only after the next one, or a retry in the dashboard.
 // A deployment replaces the whole site, so it has to bring back the firmware of every stable release.
 // Any failure stops the build, and Cloudflare keeps serving the previous version.
 import { createHash } from "node:crypto";

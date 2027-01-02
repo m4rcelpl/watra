@@ -24,7 +24,9 @@ The repository must allow GitHub Actions. Only the local Mac signs firmware.
   Connect the repository to Pages (not Workers) with the build command
   `node tools/build-site.mjs`, the output directory `dist/site` and the watch
   paths `landing/*` and `tools/build-site.mjs`. The build restores the firmware
-  of all stable releases from GitHub. Never publish `landing` alone: a
+  of all stable releases from GitHub. It does not start when a release is
+  published: without Wrangler, retry the last deployment in the Pages dashboard
+  afterwards, then check that `firmware/<id>/latest` is there. Never publish `landing` alone: a
   deployment replaces the whole site, and controllers would lose updates.
 - Retry only the deployment with `tools/deploy-firmware.sh N`. It restores all
   stable packages from GitHub and verifies the served files on watra.cc.
