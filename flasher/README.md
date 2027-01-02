@@ -14,6 +14,10 @@ Arrow keys choose, Enter continues, Esc goes back and `L` changes the language. 
 
 Watra Flash finds suitable files in the current directory, next to itself and in `Downloads`. You can also drag a file into the window. It checks every file before it touches the board and never connects to the internet.
 
+## Flash over USB
+
+Choose **Install Watra on a board**, then the board, its model and the `.elf` file. Keep the cable connected until the end.
+
 ## What it does
 
 - **Install** writes the bootloader, the partition table and the first application slot over USB, and resets the OTA selector. What is already the same stays untouched, and everything written is verified. It preserves Watra settings. Only use trusted ELF builds, which can run arbitrary firmware. The file from the firmware build is `firmware/target/<board>/riscv32imac-unknown-none-elf/release/watra-esp32c6`.
