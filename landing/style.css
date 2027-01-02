@@ -340,3 +340,26 @@ html:lang(en) .say h1 { font-size: min(11.5vw, 64px); }
 @media (max-width: 440px) {
   header .origin { display: none; }
 }
+
+.downloads { border-bottom: 1px solid var(--line); }
+.downloads h3 { font-size: 23px; letter-spacing: -.025em; }
+.downloads ol { display: grid; gap: 12px; padding: 14px 0 0 1.4em; color: var(--soft); }
+.downloads li { padding-left: 6px; }
+.downloads li::marker, .downloads .guide { color: var(--accent); font-weight: 600; }
+.downloads strong { color: var(--ink); font-weight: 550; }
+.downloads .guide { display: inline-flex; align-items: center; min-height: 44px; margin: 12px 0 28px; text-underline-offset: 4px; }
+.files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.files a { display: inline-flex; align-items: center; gap: 18px; min-height: 58px; padding: 8px 20px; border-radius: 30px; line-height: 1.25; background: var(--button); color: var(--on-button); text-decoration: none; font-size: 16px; font-weight: 500; }
+.files small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; opacity: .8; }
+.files .icon { width: 18px; height: 18px; }
+.files + h3 { margin: 36px 0 12px; }
+.release { padding: 18px 0; border-top: 1px solid var(--line); }
+.release h4 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0; font-size: 18px; font-weight: 550; }
+.release h4 span { color: var(--accent); font-size: 15px; }
+.release a { color: var(--ink); background: transparent; border: 1px solid var(--line); }
+.files a:hover { background: var(--button-hover); color: var(--on-button); border-color: transparent; }
+@media (max-width: 440px) {
+  .files a { flex: auto; justify-content: center; padding: 8px 10px; gap: 6px; font-size: 14px; }
+  .release a { flex-basis: 100%; justify-content: space-between; padding-inline: 20px; }
+  .release a span { flex: 1; display: flex; align-items: baseline; justify-content: space-between; }
+}
