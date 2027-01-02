@@ -51,15 +51,16 @@ struct Shared {
 struct Side {
     port: Interface,
     stack: Stack,
+    panel: watra_panel::Panel,
 }
 
 impl Side {
     fn new(port: Interface) -> Self {
-        Self { stack: Stack::new(port.mac_address(), UDP_PORT, watra_panel::PORT), port }
+        Self { stack: Stack::new(port.mac_address(), UDP_PORT, watra_panel::PORT), port, panel: Default::default() }
     }
 
     fn poll(&mut self, now: u64, received: &mut dyn FnMut(Endpoint, &[u8])) {
-        let Self { port, stack } = self;
+        let Self { port, stack, .. } = self;
         stack.poll(now, &mut |f: &[u8]| transmit(port, f));
         // Leave the rest for the next round, so a flood cannot stop the other links.
         for _ in 0..16 {
@@ -73,7 +74,7 @@ impl Side {
 
     fn poll_web(&mut self, on: bool, portal: bool) -> Vec<FromWeb> {
         self.stack.serve(on);
-        let packets = watra_panel::poll(&mut self.stack.tcp, portal);
+        let packets = self.panel.poll(&mut self.stack.tcp, portal);
         packets.into_iter().map(|packet| FromWeb { packet, portal }).collect()
     }
 }
@@ -197,7 +198,7 @@ impl Wifi {
         random: &mut impl FnMut() -> Key,
     ) -> Result<Option<Vec<u8>>, watra_proto::crypto::Rejected> {
         use watra_proto::crypto::Rejected;
-        let Side { port, stack } = &mut self.home;
+        let Side { port, stack, .. } = &mut self.home;
         let now = now_ms();
         let connected = stack.ip().is_some();
         let mut line = Line { dial: &mut stack.download, tcp: &mut stack.tcp, now, tx: |f: &[u8]| transmit(port, f) };
@@ -218,7 +219,7 @@ impl Wifi {
     }
 
     fn stop_tunnel(&mut self) {
-        let Self { home: Side { port, stack }, tunnel, .. } = self;
+        let Self { home: Side { port, stack, .. }, tunnel, .. } = self;
         tunnel.stop(&mut Line {
             dial: &mut stack.dial,
             tcp: &mut stack.tcp,
@@ -230,7 +231,7 @@ impl Wifi {
     /// The same for browsers that come from the internet. Every packet comes with the number
     /// for [`Wifi::answer_tunnel`].
     pub fn poll_tunnel(&mut self, now: u64, on: bool, random: &mut dyn FnMut() -> Key) -> Vec<(u32, Vec<u8>)> {
-        let Self { home: Side { port, stack }, tunnel, tunnel_to, .. } = self;
+        let Self { home: Side { port, stack, .. }, tunnel, tunnel_to, .. } = self;
         let Some(to) = tunnel_to.as_ref().filter(|_| on && stack.ip().is_some()) else {
             self.stop_tunnel();
             return Vec::new();
@@ -297,7 +298,7 @@ impl Wifi {
 
     pub fn send(&mut self, packet: &[u8]) {
         if let Some(to) = self.answer_to.or(self.hub) {
-            let Side { port, stack } = &mut self.home;
+            let Side { port, stack, .. } = &mut self.home;
             stack.send(to, packet, &mut |f: &[u8]| transmit(port, f));
         }
     }

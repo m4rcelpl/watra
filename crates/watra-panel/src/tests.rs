@@ -155,3 +155,36 @@ fn garbage_never_panics() {
         let _ = parse(&input, random & 1 == 0);
     }
 }
+
+#[test]
+fn local_batches_consume_one_sealed_frame_at_a_time() {
+    let frame = [watra_proto::packet::DATA; 1072];
+    let head = b"POST /packets HTTP/1.1\r\nHost: watra\r\nOrigin: http://watra\r\nContent-Length: 17152\r\n\r\n";
+    let first = [&head[..], &frame].concat();
+    assert!(parse(&first[..first.len() - 1], false).is_none());
+    let request = parse(&first, false).unwrap();
+    assert_eq!(request.len, first.len());
+    assert!(matches!(request.content, Content::Packet(p) if p == frame));
+    let mut next = request.next;
+    for _ in 1..16 {
+        let batch = next.unwrap();
+        assert!(batch.read(&frame[..1000]).is_none());
+        let data = [&frame[..], b"GET / HTTP/1.1\r\n\r\n"].concat();
+        let r = batch.read(&data).unwrap();
+        assert!(matches!(r.content, Content::Packet(p) if p == frame));
+        assert!(r.keep && r.len == frame.len());
+        next = r.next;
+    }
+    assert!(next.is_none());
+    let invalid = request.next.unwrap().read(&[0; 1072]).unwrap();
+    assert!(matches!(invalid.content, Content::Refused(_)) && !invalid.keep);
+    assert!(matches!(parse(&first, true).unwrap().content, Content::Refused(_)));
+    assert_eq!(
+        status("POST /packets HTTP/1.1\r\nHost: watra\r\nOrigin: http://other\r\nContent-Length: 2144\r\n\r\n"),
+        "403 Forbidden"
+    );
+    for length in [0, 1072, 2143, 17153, 18224] {
+        let request = alloc::format!("POST /packets HTTP/1.1\r\nContent-Length: {length}\r\n\r\n");
+        assert_eq!(status(&request), "400 Bad Request");
+    }
+}

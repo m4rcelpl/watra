@@ -59,7 +59,7 @@ Włącza je encja `power_save`, o tym samym numerze na każdej płytce. Ustawien
 
 ## Telefon bez huba
 
-Sterownik z PIN-em podaje własną stronę na porcie 80, pod adresem IP i nazwą `watra-<id>.local`. Telefon wysyła te same zaszyfrowane pakiety przez `POST /packet` albo przez Bluetooth. HTTP widzi tylko szyfrogram. Kryptografia w przeglądarce to `watra-proto` skompilowane do WebAssembly.
+Sterownik z PIN-em podaje własną stronę na porcie 80, pod adresem IP i nazwą `watra-<id>.local`. Telefon wysyła te same zaszyfrowane pakiety przez `POST /packet`, grupowo przez `POST /packets` w sieci lokalnej albo przez Bluetooth. HTTP widzi tylko szyfrogram. Kryptografia w przeglądarce to `watra-proto` skompilowane do WebAssembly.
 
 ### Logowanie
 
@@ -87,7 +87,7 @@ PIN zamienia się raz na klucz telefonu. Służy do tego SPAKE2 (RFC 9382, P-256
 - Zamiast znacznika czasu, bo zegary telefonów się różnią: powtórzone `HELLO` nie staje się sesją, numery żądań w sesji muszą rosnąć, a sesja bez ruchu wygasa po 10 s, licząc od handshake'u. Przy każdym pakiecie sterownik sprawdza też, czy nadal zna klucz tego telefonu. Polecenie przytrzymane przez napastnika jest potem bezużyteczne.
 - Sesja działa tylko tam, gdzie się zaczęła: w domu, z internetu albo przez Bluetooth.
 - Telefon z PIN-em może wszystko poza tym, co odcięłoby właściciela: nie usunie sieci ani PIN-u i nie włączy usypiania.
-- `POST /packet` przyjmuje pakiety tylko od własnej strony: obcy `Origin` albo `Host` dostaje `403`, więc strona otwarta w tej samej przeglądarce nie użyje jej jako pośrednika.
+- `POST /packet` i `POST /packets` przyjmują pakiety tylko od własnej strony: obcy `Origin` albo `Host` dostaje `403`, więc strona otwarta w tej samej przeglądarce nie użyje jej jako pośrednika.
 - Odrzucony pakiet dostaje `403` bez wyjaśnienia. Milczenie nic by nie dało, bo HTTP i tak zdradza, że sterownik istnieje.
 - Otwarty panel przedłuża czuwanie sterownika w trybie oszczędzania.
 
@@ -169,11 +169,16 @@ Plik wydania to 128 bajtów nagłówka i obraz: `WATRAFW1`, model (16 bajtów), 
 | brak | | Tylko pyta o stan |
 | 1, początek | 128 bajtów nagłówka | Sprawdza podpis, model, numer i rozmiar. Niczego nie kasuje |
 | 2, kawałek | `[numer u32][miejsce u32][1024 bajty]` | Zapisuje i odczytuje z powrotem. Ostatni kawałek może być krótszy |
-| 3, instalacja | `[numer u32]` | Sprawdza sumę całości i uruchamia nową wersję na próbę |
+| 3, instalacja | `[numer u32][opcjonalny SHA-256 obrazu]` | Sprawdza sumę całości i uruchamia nową wersję na próbę |
 | 4, potwierdzenie | `[numer u32]` | Zostawia wersję, która działa |
 | 5, sprawdzenie | | Pobiera podpisany nagłówek z watra.cc |
 | 6, sprawdzanie codzienne | `[0 lub 1]` | Zapisuje zgodę w ustawieniach, domyślnie wyłączone |
 | 7, pobranie | `[numer u32]` | Pobiera wyłącznie wcześniej sprawdzone wydanie. Do instalacji nadal potrzeba kroku 3 |
+| 8, weryfikacja | `[numer u32][SHA-256 obrazu]` | Porównuje sumę całego obrazu z podpisanym nagłówkiem bez zmiany obrazu startowego |
+
+W sieci lokalnej panel przesyła od 2 do 16 pełnych pakietów kroku 2 przez jeden `POST /packets`. Każdy ma 1072 bajty, własny licznik sesji i identyfikator żądania. Sterownik przetwarza je kolejno i zwraca tylko zaszyfrowaną odpowiedź na ostatni pakiet. Jej pole postępu obejmuje wyłącznie ciągły zapis od początku obrazu. Po przerwaniu transmisji panel powtarza krok 1 i wznawia zapis od potwierdzonego miejsca. Krótszy ostatni fragment, tunel i Bluetooth korzystają z pojedynczych pakietów.
+
+Po przesłaniu pliku panel wykonuje krok 8. Dopiero po wybraniu „Zainstaluj” wysyła krok 3 z tą samą sumą, żeby podmiana wydania o tym samym numerze nie zmieniła wyboru użytkownika.
 
 Każda odpowiedź jest taka sama: `[0 albo powód odmowy][sekundy do końca próby u16][działający numer u32][przesyłany numer u32][ile bajtów już jest u32]`. Po zerwanym połączeniu wystarczy więc powtórzyć początek i wysyłać od wskazanego miejsca, także innym łączem albo z innego urządzenia. Postęp jest tylko w pamięci, restart zaczyna przesyłanie od zera.
 

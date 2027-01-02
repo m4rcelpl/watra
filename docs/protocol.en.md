@@ -54,7 +54,7 @@ Home, internet and Bluetooth have separate failure counters. After five failures
 
 ### Sessions and caching
 
-Phone requests must increase within a session. Sessions are bound to their origin, expire after ten idle seconds and require a still-authorised key on every packet. `POST /packet` refuses a foreign `Origin` or `Host`. An HTTP refusal returns 403 without details. The handshake returns a four-byte controller clock. State ends with a millisecond clock (u32) and description revision (u8). A changed revision prompts another `Info`.
+Phone requests must increase within a session. Sessions are bound to their origin, expire after ten idle seconds and require a still-authorised key on every packet. Both `POST /packet` and local `POST /packets` refuse a foreign `Origin` or `Host`. An HTTP refusal returns 403 without details. The handshake returns a four-byte controller clock. State ends with a millisecond clock (u32) and description revision (u8). A changed revision prompts another `Info`.
 
 Compressed assets carry a shared version in their URLs. HTTPS pages can cache the whole panel and refresh it in the background. The service worker keeps the controller and shared button pages with the assets each version references. The device TCP server supports eight connections, waits up to five seconds for a whole request, sends assets from flash and uses SACK feedback.
 
@@ -87,15 +87,23 @@ Create remote links from the intended domain. Changing the PIN does not revoke l
 
 The hub or PIN phone sends `Update` (23). Setup guests, shared links and Bluetooth-password access cannot update firmware. The hub offers the newest matching `.watra` from `~/.watra-release` or `--releases`. The panel accepts a local file. No update server is involved.
 
-A 128-byte header contains `WATRAFW1`, model (16 bytes), release and image size (u32 each), SHA-256 digest and ECDSA P-256 signature. The controller checks the embedded [public key](../crates/watra-node/src/release.pub), model, increasing version and size. [Release tooling](../tools/release.sh) boots each board image before signing. Protect the signing key and its macOS Keychain password. Losing them requires USB installation to change the trusted key.
+A 128-byte header contains `WATRAFW1`, model (16 bytes), release and image size (u32 each), SHA-256 digest and ECDSA P-256 signature. The controller checks the embedded [public key](../crates/watra-node/src/release.pub), model, increasing version and size. [Release tooling](../tools/release.sh) boots each board image before signing a stable release. Previews can be signed without hardware tests. Protect the signing key and its macOS Keychain password. Losing them requires USB installation to change the trusted key.
 
 | Step | Payload | Result |
 | --- | --- | --- |
 | Empty | None | Read progress |
 | 1 | Header | Validate before erasing |
 | 2 | Release and offset (u32 each), up to 1,024 bytes | Write and read back a chunk |
-| 3 | Release (u32) | Verify digest and start trial |
+| 3 | Release (u32), optional SHA-256 digest | Check the selected image, verify its digest and start trial |
 | 4 | Release (u32) | Confirm trial |
+| 5 | None | Check for a signed release on watra.cc |
+| 6 | Daily checks enabled (u8) | Save the preference |
+| 7 | Release (u32) | Download the checked offer |
+| 8 | Release (u32), SHA-256 digest | Verify the complete image without making it bootable |
+
+For file uploads, the local panel streams 2 to 16 full step 2 packets per `POST /packets`. Each 1,072-byte packet has its own authenticated counter and request ID. The controller processes one packet per connection per poll. Only the final encrypted reply is returned, reporting the contiguous bytes saved. A short final chunk, Bluetooth and tunnel transfers use individual packets.
+
+After step 8 the panel waits for the user to select “Install”. It includes the same digest in step 3 so another image with the same release number cannot replace the approved one.
 
 Replies contain a refusal code or zero, remaining trial seconds (u16), running version, incoming version and bytes received (u32 each). Repeat step 1 to resume at the reported offset, even over another link. Transfer progress is lost on restart.
 

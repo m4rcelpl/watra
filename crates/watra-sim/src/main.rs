@@ -27,8 +27,13 @@ type FromWeb = (Vec<u8>, Sender<Option<Vec<u8>>>);
 
 fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
     let mut input = Vec::new();
+    let mut batch: Option<watra_panel::http::Batch> = None;
     loop {
-        let Some(Request { content, len, keep }) = parse(&input, false) else {
+        let request = match batch {
+            Some(b) => b.read(&input),
+            None => parse(&input, false),
+        };
+        let Some(Request { content, len, keep, next }) = request else {
             if input.len() > MAX_REQUEST {
                 return Ok(());
             }
@@ -47,7 +52,17 @@ fn serve(mut stream: TcpStream, node: &Sender<FromWeb>) -> std::io::Result<()> {
             Content::Packet(p) => {
                 let (tx, rx) = channel();
                 let _ = node.send((p.to_vec(), tx));
-                Response::packet(rx.recv().ok().flatten())
+                let answer = rx.recv().ok().flatten();
+                if next.is_some() {
+                    if answer.is_none() {
+                        return Ok(());
+                    }
+                    batch = next;
+                    input.drain(..len);
+                    continue;
+                }
+                batch = None;
+                Response::packet(answer)
             }
         };
         stream.write_all(response.head(keep).as_bytes())?;

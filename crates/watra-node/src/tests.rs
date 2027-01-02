@@ -1827,6 +1827,30 @@ fn firmware_that_the_owner_did_not_sign_goes_nowhere() {
 }
 
 #[test]
+fn verification_does_not_activate_the_image_or_authorize_a_replacement() {
+    let (mut r, mut s) = Sender::new();
+    let mut image = image();
+    let four = 4u32.to_le_bytes();
+    let header = head(4, &image, "fake");
+    let hash = &header[32..64];
+    s.send(&mut r, update::BEGIN, &[&header]);
+    assert_eq!(s.send(&mut r, update::VERIFY, &[&four, hash]).0, Refusal::Unexpected as u8);
+    image[0] ^= 1;
+    s.rest(&mut r, 4, 0, &image);
+    assert_eq!(s.send(&mut r, update::VERIFY, &[&four, hash]).0, Refusal::Damaged as u8);
+    let next = head(4, &image, "fake");
+    s.send(&mut r, update::BEGIN, &[&next]);
+    s.rest(&mut r, 4, 0, &image);
+    let verified = &[&four[..], &next[32..64]];
+    assert_eq!(s.send(&mut r, update::VERIFY, verified).0, NO_REFUSAL);
+    assert_eq!(s.send(&mut r, update::VERIFY, verified).0, NO_REFUSAL);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&four, hash]).0, Refusal::Unexpected as u8);
+    assert_eq!(r.node.platform.image[..4], [0xff; 4]);
+    assert!(r.node.platform.installed.is_none() && r.node.reboot_at.is_none());
+    assert_eq!(s.send(&mut r, update::INSTALL, verified).0, NO_REFUSAL);
+}
+
+#[test]
 fn another_release_starts_from_the_beginning() {
     let (mut r, mut s) = Sender::new();
     let image = image();

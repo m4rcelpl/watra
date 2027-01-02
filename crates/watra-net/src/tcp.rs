@@ -230,9 +230,10 @@ impl Connection {
     }
 
     pub fn consume(&mut self, n: usize) {
-        // A full buffer closed the window, so say that there is room again.
-        self.ack_due |= self.input.len() == WINDOW;
+        // A streaming sender may wait for a whole segment even with a nonzero window.
+        let room = WINDOW - self.input.len();
         self.input.drain(..n.min(self.input.len()));
+        self.ack_due |= room == 0 || (room < MSS && WINDOW - self.input.len() >= MSS);
     }
 
     /// The peer will not send anything more.

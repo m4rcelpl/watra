@@ -106,7 +106,26 @@ impl<P: Platform> Node<P> {
                 let (number, offset) = (args.u32().map_err(wrong)?, args.u32().map_err(wrong)?);
                 self.write_piece(number, offset, args.0)
             }
-            update::INSTALL => self.install(args.u32().map_err(wrong)?),
+            update::VERIFY | update::INSTALL => {
+                let number = args.u32().map_err(wrong)?;
+                let expected = args.0;
+                let t = self.transfer.as_ref().ok_or(Refusal::Unexpected)?;
+                // Another sender may replace the file while the user decides whether to install it.
+                if t.release.number != number
+                    || t.received != t.release.size
+                    || ((step == update::VERIFY || !expected.is_empty()) && expected != t.release.hash)
+                {
+                    return Err(Refusal::Unexpected);
+                }
+                if t.hash.clone().finish() != t.release.hash {
+                    self.transfer = None;
+                    return Err(Refusal::Damaged);
+                }
+                if step == update::VERIFY {
+                    return Ok(());
+                }
+                self.install(number)
+            }
             _ => Err(Refusal::Unexpected),
         }
     }
@@ -133,11 +152,7 @@ impl<P: Platform> Node<P> {
     }
 
     fn install(&mut self, number: u32) -> Result<(), Refusal> {
-        let complete = |t: &mut Transfer| t.release.number == number && t.received == t.release.size;
-        let t = self.transfer.take_if(complete).ok_or(Refusal::Unexpected)?;
-        if t.hash.finish() != t.release.hash {
-            return Err(Refusal::Damaged);
-        }
+        let t = self.transfer.take().ok_or(Refusal::Unexpected)?;
         if !self.platform.image_write(0, &t.first) || !self.platform.image_select(number) {
             return Err(Refusal::Failed);
         }

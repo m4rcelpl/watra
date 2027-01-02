@@ -212,11 +212,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     let mut body = col().key("scroll").w_full().grow(1.).shrink().gap(10.).scroll(ScrollSpec { stick_bottom: false });
     let input = |i: usize, title: &str| {
-        text_input(&s.fields[i], TextStyle::new(15., 400.))
+        let style = TextStyle::new(15., 400.);
+        let height = 46.;
+        let inset = (height - style.line_px()) / 2.;
+        text_input(&s.fields[i], style)
+            .single_line()
+            .shrink_by(0.)
             .key(format!("field-{i}"))
             .label(title.to_owned())
             .w_full()
-            .h(46.)
+            .h(height)
+            .py(inset)
             .px(12.)
             .radius(9.)
             .fill(surface)
@@ -448,6 +454,35 @@ mod tests {
             }
             rt.frame(0.);
             assert!(rt.state.en && rt.state.update && rt.state.advanced);
+        }
+    }
+
+    #[test]
+    fn address_text_is_vertically_centered() {
+        for en in [false, true] {
+            for dark in [false, true] {
+                let render = |address: &str| {
+                    let mut state = State { network: true, en, ..State::new() };
+                    state.fields[5].text = address.into();
+                    let mut rt = Runtime::new(state, view, (320., 900.), Env { system_dark: dark, scale: 1. });
+                    rt.frame(0.);
+                    rt.capture_subtree_pixels("field-5").unwrap()
+                };
+                let empty = render("").with_rgba(|_, _, p| p.to_vec()).unwrap();
+                render("192.168.1.20")
+                    .with_rgba(|w, h, pixels| {
+                        let stride = w as usize * 4;
+                        let mut rows = pixels
+                            .chunks_exact(stride)
+                            .zip(empty.chunks_exact(stride))
+                            .enumerate()
+                            .filter_map(|(y, (filled, blank))| (filled != blank).then_some(y));
+                        let top = rows.next().unwrap();
+                        let bottom = h as usize - 1 - rows.next_back().unwrap();
+                        assert!(top.abs_diff(bottom) <= 4, "top {top}, bottom {bottom}");
+                    })
+                    .unwrap();
+            }
         }
     }
 
