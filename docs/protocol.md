@@ -182,7 +182,7 @@ Po przesłaniu pliku panel wykonuje krok 8. Dopiero po wybraniu „Zainstaluj”
 
 Każda odpowiedź jest taka sama: `[0 albo powód odmowy][sekundy do końca próby u16][działający numer u32][przesyłany numer u32][ile bajtów już jest u32]`. Po zerwanym połączeniu wystarczy więc powtórzyć początek i wysyłać od wskazanego miejsca, także innym łączem albo z innego urządzenia. Postęp jest tylko w pamięci, restart zaczyna przesyłanie od zera.
 
-Sterowniki z [obsługą HTTPS](updates.md) dopisują do raportu `[codziennie u8][stan u8][numer oferty u32][rozmiar obrazu u32]`. Stany od 0 do 8 oznaczają kolejno brak sprawdzenia, sprawdzanie, brak nowszej wersji, ofertę, rozpoczęcie pobierania, zapis, gotowość do instalacji, błąd i brak jakiegokolwiek wydania dla tego modelu.
+Sterowniki z [obsługą HTTPS](updates.md) dopisują do raportu `[codziennie u8][stan u8][numer oferty u32][rozmiar obrazu u32]`. Stany od 0 do 8 oznaczają kolejno brak sprawdzenia, sprawdzanie, brak nowszej wersji, ofertę, rozpoczęcie pobierania, zapis, gotowość do instalacji, błąd i brak jakiegokolwiek wydania dla tego modelu. Stan 9 oznacza, że zabrakło pamięci RAM na bufor pobierania. Sterownik zwalnia bufory i pozwala przesłać podpisany plik przez sesję.
 
 - **Aktualizacja wymaga podpisanego obrazu.** Pierwsze 4 bajty sterownik zapisuje dopiero po sprawdzeniu całości. Bez nich bootloader nie uruchomi obrazu, nawet gdy drugi jest uszkodzony.
 - **Poprzedni obraz pozostaje na płytce.** Awaria przed uruchomieniem mechanizmu powrotu może wymagać kabla USB. Nowa wersja trafia do miejsca, z którego nic nie działa. Dopóki jest na próbie, sterownik nie przyjmie następnej, bo skasowałaby poprzednią.

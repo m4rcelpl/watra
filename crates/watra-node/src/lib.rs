@@ -83,6 +83,7 @@ pub struct AccessPoint {
 pub enum NoDownload {
     /// The server works, but has no such file.
     Missing,
+    Memory,
     Failed,
 }
 

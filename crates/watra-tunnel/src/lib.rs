@@ -244,7 +244,7 @@ impl Session {
             let data = carrier.read();
             if !data.is_empty() {
                 (self.heard, self.asked) = (now, false);
-                self.tls.receive(&data);
+                self.tls.receive(&data)?;
                 plain = self.tls.poll()?;
             }
         }

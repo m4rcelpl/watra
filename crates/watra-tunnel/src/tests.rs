@@ -194,14 +194,14 @@ fn handshake(lie: Lie) -> Result<(Tls, Server), Failure> {
     transcript.extend(&m);
     flight.extend(m);
 
-    tls.receive(&plain(22, &answer));
-    tls.receive(&plain(20, &[1]));
+    tls.receive(&plain(22, &answer))?;
+    tls.receive(&plain(20, &[1]))?;
     // Cut at a place that has nothing to do with messages.
     let (a, b) = flight.split_at(flight.len() / 3);
     let records = [sealed(&mut cipher, 22, a), sealed(&mut cipher, 22, b)].concat();
     // And delivered in small segments.
     for part in records.chunks(77) {
-        tls.receive(part);
+        tls.receive(part)?;
         while tls.poll()?.is_some() {}
     }
     assert!(tls.is_open());
@@ -217,7 +217,7 @@ fn handshake(lie: Lie) -> Result<(Tls, Server), Failure> {
 }
 
 fn receive(tls: &mut Tls, record: &[u8]) -> Result<Vec<u8>, Failure> {
-    tls.receive(record);
+    tls.receive(record)?;
     let mut out = Vec::new();
     while let Some(data) = tls.poll()? {
         out.extend(data);
@@ -240,6 +240,24 @@ fn tls_talks_only_to_the_right_server() {
     ] {
         assert_eq!(handshake(lie).err().unwrap(), why);
     }
+}
+
+#[test]
+fn full_records_share_tcp_reads_without_doubling_the_receive_buffer() {
+    let (mut tls, mut server) = handshake(Lie::None).unwrap();
+    let data = vec![19; 16384];
+    let record = sealed(&mut server.writing, 23, &data);
+    let next = sealed(&mut server.writing, 23, b"next");
+    let stream = [record.clone(), next].concat();
+    for piece in stream[..14128].chunks(3532) {
+        tls.receive(piece).unwrap();
+        assert!(tls.poll().unwrap().is_none());
+    }
+    tls.receive(&stream[14128..]).unwrap();
+    let body = tls.poll().unwrap().unwrap();
+    assert_eq!(body, data);
+    assert_eq!(body.capacity(), stream.len());
+    assert_eq!(tls.poll().unwrap().unwrap(), b"next");
 }
 
 #[test]

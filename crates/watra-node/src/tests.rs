@@ -34,6 +34,7 @@ fn network(state: NetState, detail: &str) -> Net {
 #[derive(Default)]
 struct Fake {
     download: VecDeque<Vec<u8>>,
+    download_error: Option<NoDownload>,
     now: Cell<u64>,
     rng: u8,
     sent: Vec<(Link, Vec<u8>)>,
@@ -60,6 +61,9 @@ impl Platform for Fake {
         if target.is_none() {
             self.download.clear();
             return Ok(None);
+        }
+        if let Some(error) = self.download_error.take() {
+            return Err(error);
         }
         // An empty one stands for a file that the server does not have.
         let bytes = self.download.pop_front().ok_or(NoDownload::Failed)?;
@@ -1976,6 +1980,97 @@ fn an_online_offer_is_bound_to_the_model_image_and_owner_decision() {
     assert_eq!(s.send(&mut r, update::INSTALL, &[&number]).0, 0);
     assert_eq!(r.node.platform.installed, Some(4));
     assert_eq!(&r.node.platform.image[..image.len()], image);
+}
+
+#[test]
+fn download_memory_error_allows_a_verified_file_in_the_same_session() {
+    let (mut r, mut s) = Sender::new();
+    let image = image();
+    let offer = head(4, &image, "fake");
+    let number = 4u32.to_le_bytes();
+    r.node.platform.download.push_back(offer.clone());
+    assert_eq!(s.send(&mut r, update::CHECK, &[]).0, 0);
+    r.node.poll();
+    assert_eq!(s.send(&mut r, update::DOWNLOAD, &[&number]).0, 0);
+    r.node.platform.download.push_back(offer.clone());
+    r.node.platform.download.push_back(image[..update::PIECE].to_vec());
+    r.node.poll();
+    r.node.poll();
+    r.node.platform.download_error = Some(NoDownload::Memory);
+    r.node.poll();
+    s.id += 1;
+    let (_, report) = web(&mut r, &mut s.phone, s.id, Op::Update, &[]).unwrap();
+    assert_eq!(report[16], 9);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&number]).0, Refusal::Unexpected as u8);
+    let mut bad = offer.clone();
+    bad[100] ^= 1;
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&bad]).0, Refusal::NotSigned as u8);
+    assert_eq!(s.send(&mut r, update::BEGIN, &[&offer]).0, 0);
+    s.rest(&mut r, 4, 0, &image);
+    let hash = &offer[32..64];
+    assert_eq!(s.send(&mut r, update::VERIFY, &[&number, hash]).0, 0);
+    assert_eq!(r.node.platform.installed, None);
+    assert_eq!(s.send(&mut r, update::INSTALL, &[&number, hash]).0, 0);
+    assert_eq!(r.node.platform.installed, Some(4));
+}
+
+#[test]
+fn interrupted_download_retries_once_and_keeps_only_the_signed_image() {
+    let image = image();
+    let offer = head(4, &image, "fake");
+    let number = 4u32.to_le_bytes();
+    for case in ["resume", "changed", "interrupted", "damaged", "offline"] {
+        let (mut r, mut s) = Sender::new();
+        r.node.platform.download.push_back(offer.clone());
+        assert_eq!(s.send(&mut r, update::CHECK, &[]).0, 0);
+        r.node.poll();
+        assert_eq!(s.send(&mut r, update::DOWNLOAD, &[&number]).0, 0);
+        r.node.platform.download.push_back(offer.clone());
+        r.node.platform.download.push_back(image[..update::PIECE].to_vec());
+        r.node.poll();
+        r.node.poll();
+        r.node.poll(); // Empty queue simulates a dropped connection.
+        assert_eq!(s.send(&mut r, update::INSTALL, &[&number]).0, Refusal::Busy as u8);
+        r.node.platform.net = Some(network(NetState::Connecting, ""));
+        r.tick(5_000);
+        r.node.poll();
+        assert_eq!(s.report(&mut r, &[]).4, update::PIECE as u32);
+        if case == "offline" {
+            r.tick(25_000);
+            r.node.poll();
+            assert!(!r.node.online.active());
+            assert!(r.node.transfer.is_none());
+            continue;
+        }
+        r.node.platform.net = Some(network(NetState::Online, ""));
+        let header = if case == "changed" { head(4, &[1; 16], "fake") } else { offer.clone() };
+        r.node.platform.download.push_back(header);
+        r.node.poll();
+        if case == "interrupted" {
+            r.node.poll();
+        } else if case != "changed" {
+            let mut replay = image.clone();
+            // The first piece is already in flash. Rewriting or hashing it again would fail INSTALL.
+            replay[0] ^= 1;
+            if case == "damaged" {
+                replay[update::PIECE] ^= 1;
+            }
+            for piece in replay.chunks(update::PIECE) {
+                r.node.platform.download.push_back(piece.to_vec());
+                r.node.poll();
+            }
+        }
+        let refusal = s.send(&mut r, update::INSTALL, &[&number]).0;
+        match case {
+            "resume" => {
+                assert_eq!(refusal, 0);
+                assert_eq!(&r.node.platform.image[..image.len()], image);
+            }
+            "damaged" => assert_eq!(refusal, Refusal::Damaged as u8),
+            _ => assert_eq!(refusal, Refusal::Unexpected as u8),
+        }
+        assert_eq!(r.node.platform.installed, (case == "resume").then_some(4));
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@
 use crate::{
     Carrier, Failure, Wire,
     cert::{Authority, Trust},
-    tls::Tls,
+    tls::{NO_MEMORY, Tls},
 };
 use alloc::{boxed::Box, format, vec::Vec};
 use watra_proto::{
@@ -88,7 +88,9 @@ impl Response {
         if self.data.is_empty() {
             self.data = data;
         } else {
-            self.data.extend(data);
+            // A partial flash piece can straddle records. Avoid doubling the previous record.
+            self.data.try_reserve_exact(data.len()).map_err(|_| NO_MEMORY)?;
+            self.data.extend_from_slice(&data);
         }
         if self.headers {
             let end = self.data.windows(4).position(|w| w == b"\r\n\r\n");
@@ -125,6 +127,18 @@ impl Response {
         }
         if self.data.len() > self.left {
             return Err("Size".into());
+        }
+        Ok(())
+    }
+
+    // A few bytes left after the last flash write must not hold an entire TLS record
+    // while the next record is assembled.
+    fn compact(&mut self) -> Result<(), Failure> {
+        if !self.headers && self.data.capacity() > PIECE && self.data.len() < PIECE {
+            let mut tail = Vec::new();
+            tail.try_reserve_exact(self.data.len()).map_err(|_| NO_MEMORY)?;
+            tail.extend_from_slice(&self.data);
+            self.data = tail;
         }
         Ok(())
     }
@@ -191,6 +205,7 @@ impl Request {
         if let Some(piece) = self.response.take() {
             return Ok(Some(piece));
         }
+        self.response.compact()?;
         // Drain complete records before reading TCP again, even after the peer sent FIN.
         if let Some(data) = self.tls.poll()? {
             if !data.is_empty() {
@@ -207,7 +222,7 @@ impl Request {
                     let bytes = line.read();
                     if !bytes.is_empty() {
                         self.idle = now + 25_000;
-                        self.tls.receive(&bytes);
+                        self.tls.receive(&bytes)?;
                     }
                 }
             }
@@ -259,6 +274,24 @@ mod tests {
         assert_eq!(r.take(), Some(vec![3; 4]));
         assert_eq!(r.left, 0);
     }
+    #[test]
+    fn a_partial_flash_piece_does_not_keep_the_previous_record_allocated() {
+        let mut r = Response::new(16 * 1024);
+        let mut first = b"HTTP/1.1 200 OK\r\nContent-Length: 16512\r\n\r\n".to_vec();
+        first.extend(vec![1; HEAD + 15 * PIECE + 17]);
+        r.push(first).unwrap();
+        assert_eq!(r.take(), Some(vec![1; HEAD]));
+        for _ in 0..15 {
+            assert_eq!(r.take(), Some(vec![1; PIECE]));
+        }
+        assert!(r.take().is_none());
+        r.compact().unwrap();
+        assert_eq!(r.data.capacity(), 17);
+        r.push(vec![2; PIECE - 17]).unwrap();
+        assert_eq!(r.take().unwrap(), [vec![1; 17], vec![2; PIECE - 17]].concat());
+        assert_eq!(r.left, 0);
+    }
+
     #[test]
     fn rejects_redirects_unbounded_and_ambiguous_responses() {
         for h in [
