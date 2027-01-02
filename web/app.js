@@ -50,6 +50,7 @@ const ERROR = {
   impostor: translate("To nie jest Twój sterownik. Nie podawaj tu żadnych haseł."),
   silent: translate("Sterownik nie odpowiada przez Bluetooth. Czy Bluetooth dla telefonów jest włączony?"),
   late: (english ? `No connection to the ${connection.PEER}.` : `Brak połączenia ${connection.PEER}.`),
+  module: translate("Nie udało się wczytać modułu komunikacji."),
   unreachable: translate("Cloudflare nie ma teraz połączenia ze sterownikiem."),
   unsure: translate("Brak potwierdzenia. Mogło zadziałać, więc sprawdź, zanim spróbujesz znowu."),
   expired: translate("Nie wysłano, więc nic się nie stało. Spróbuj ponownie."),
@@ -1669,9 +1670,11 @@ connection.connect({
     if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth() || state.devices[0].online;
     render(state);
   },
-  lost() {
+  lost(e) {
     if (radio) radio.hidden = !connection.canBluetooth || connection.overBluetooth();
     $("hub").className = "hub bad";
+    if (e?.code === "module" || e?.code === "unreachable") return put($("hub"), explain(e));
+    if (!navigator.onLine) return put($("hub"), english ? "Device offline" : "Brak sieci w telefonie");
     put($("hub"), (english ? `No connection to the ${connection.PEER}` : `Brak połączenia ${connection.PEER}`));
   },
   locked(e) {

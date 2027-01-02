@@ -188,3 +188,20 @@ fn local_batches_consume_one_sealed_frame_at_a_time() {
         assert_eq!(status(&request), "400 Bad Request");
     }
 }
+
+#[test]
+fn serves_installable_pages_and_their_recovery_script() {
+    for path in ["/panel.webmanifest", "/button.webmanifest"] {
+        let Content::File(f, keep) = route("GET", path, "", &[]) else { panic!("missing manifest") };
+        let head = Response::file(f, keep).head(true);
+        assert!(head.contains("Content-Type: application/manifest+json"));
+    }
+    for path in ["/", "/przycisk"] {
+        let Content::File(f, keep) = route("GET", path, "", &[]) else { panic!("missing page") };
+        let head = Response::file(f, keep).head(true);
+        assert!(head.contains("manifest-src 'self'") && head.contains("worker-src 'self'"));
+    }
+    for path in ["/recovery.js", "/icon192.png", "/icon512.png"] {
+        assert!(matches!(route("GET", path, "", &[]), Content::File(..)));
+    }
+}

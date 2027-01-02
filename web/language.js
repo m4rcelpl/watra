@@ -12,6 +12,14 @@ function preference() {
 export const locale = preference();
 export const english = locale === "en";
 const messages = {
+  "Aplikacja Watra": "Watra app",
+  "Zainstaluj aplikację": "Install app",
+  "Pobierz panel ponownie": "Download panel again",
+  "Wklej link do przycisku z tej domeny": "Paste the button link for this domain",
+  "Zmień link do przycisku": "Change button link",
+  "Zapisz przycisk": "Save button",
+  "Nie udało się zapisać linku na tym urządzeniu.": "Could not save the link on this device.",
+  "Nie udało się wczytać modułu komunikacji.": "Could not load the communication module.",
   "W domu": "At home",
   "Z internetu": "Remote",
   "panel wyłączony": "panel off",

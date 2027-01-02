@@ -4,7 +4,7 @@
 
 import { translate } from "./language.js";
 import {
-  OP, Press, Reader, Session, base64, fail, fields, hex, http, join, keepPage, line, random, readInfo, run, sleep, unbase64, unhex,
+  OP, Press, Reader, Session, base64, fail, fields, hex, http, join, line, protect, random, readInfo, run, sleep, unbase64, unhex,
 } from "./protocol.js";
 
 export const hub = false;
@@ -121,7 +121,6 @@ let handlers = null;
 let timer = null;
 let refusals = 0;
 let failures = 0;
-let kept = false;
 let generation = 0;
 /** Settings change seldom, so they are not part of every round. */
 let rounds = 0;
@@ -316,8 +315,9 @@ async function runUpdate(number, transfer, size = 0, step = "send") {
   job = { number, size, received: 0, part: 0, step, error: null, over: false };
   show();
   // A phone that falls asleep only makes a pause, but a long one.
-  const awake = await navigator.wakeLock?.request("screen").catch(() => null);
-  (async () => {
+  let awake;
+  protect(async () => {
+    awake = await navigator.wakeLock?.request("screen").catch(() => null);
     if (size) {
       job.hash = await transfer();
       job.step = "ready";
@@ -330,7 +330,8 @@ async function runUpdate(number, transfer, size = 0, step = "send") {
     show();
     await prove(number, before);
     job.step = "done";
-  })().catch((e) => ([job.step, job.error] = ["failed", e.code ?? "failed"])).finally(() => {
+    dispatchEvent(new Event("watra-update"));
+  }).catch((e) => ([job.step, job.error] = ["failed", e.code ?? "failed"])).finally(() => {
     job.over = true;
     awake?.release();
     show();
@@ -373,10 +374,6 @@ async function tick(mine) {
       await exclusive(settings);
       if (mine === generation) show();
     }
-    if (!kept) {
-      kept = true;
-      keepPage();
-    }
   } catch (e) {
     if (mine !== generation) return;
     // The device takes a few handshakes a second, so one refusal says nothing about the key. Over
@@ -397,7 +394,7 @@ async function tick(mine) {
       device.online = false;
       show();
     }
-    if (!refusals) handlers.lost();
+    if (!refusals) handlers.lost(e);
   }
   if (mine === generation) timer = setTimeout(tick, pause, mine);
 }
@@ -421,7 +418,7 @@ async function begin() {
     if (mine !== generation) return;
     // Bluetooth is off for phones, or this is not a device of ours.
     if (e.code && !["late", "unreachable"].includes(e.code)) return handlers.locked(e);
-    handlers.lost();
+    handlers.lost(e);
     timer = setTimeout(begin, 2000);
   }
 }
@@ -433,6 +430,7 @@ document.addEventListener("visibilitychange", wake);
 addEventListener("online", wake);
 
 export function connect(h) {
+  document.getElementById("application").dataset.started = "true";
   handlers = h;
   key = load(STORAGE);
   if (!key) return begin();
@@ -515,7 +513,9 @@ async function openAgain() {
   }
 }
 
-export async function request(path, body) {
+export const request = (path, body) => protect(() => perform(path, body));
+
+async function perform(path, body) {
   const what = path.split("/").at(-1);
   const press = new Press();
   const result = await exclusive(async () => {

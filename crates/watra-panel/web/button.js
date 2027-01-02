@@ -5,7 +5,7 @@
 // stays in the address, so that a bookmark or an icon on the home screen keeps working.
 
 import { translate } from "./language.js";
-import { OP, Press, Session, http, keepPage, line, readInfo, sleep, unbase64 } from "./protocol.js";
+import { OP, Press, Session, http, line, protect, readInfo, sleep, unbase64 } from "./protocol.js";
 
 const BUTTON = 5;
 const [OFF, ON, PRESS] = [0, 1, 2];
@@ -23,7 +23,6 @@ let value = null;
 let revision = null;
 let busy = false;
 let refusals = 0;
-let kept = false;
 let timer = null;
 let quiet = null;
 /** Only the newest look at the device goes on. */
@@ -87,10 +86,6 @@ async function look() {
     if (mine !== generation) return;
     // Not earlier: a tap does the opposite of the value, so the label has to change with it.
     value = state.values.get(link.id) ?? null;
-    if (!kept) {
-      kept = true;
-      keepPage();
-    }
   } catch (e) {
     if (mine !== generation) return;
     value = null;
@@ -101,7 +96,9 @@ async function look() {
       say("bad", translate("Sterownik nie przyjmuje tego linku. Poproś właściciela o nowy."));
       pause = 15000;
     } else {
-      connected("bad", translate("Brak połączenia, próbuję dalej"));
+      connected("bad", e.code === "module" ? translate("Nie udało się wczytać modułu komunikacji.")
+        : e.code === "unreachable" ? translate("Cloudflare nie ma teraz połączenia ze sterownikiem.")
+        : translate("Brak połączenia, próbuję dalej"));
       pause = 600;
     }
   }
@@ -144,12 +141,14 @@ button.addEventListener("click", async () => {
   if (busy) return;
   const what = link.pulse ? PRESS : value === ON ? OFF : ON;
   busy = true;
+  $("change-link").disabled = true;
   generation++;
   clearTimeout(timer);
   say("", "");
   draw();
-  const result = await send(what, new Press());
+  const result = await protect(() => send(what, new Press()));
   busy = false;
+  $("change-link").disabled = false;
   if (result === "done" && !link.pulse) value = what;
   if (result === "bad_request") revision = null;
   say(...RESULT[result]);
@@ -157,19 +156,51 @@ button.addEventListener("click", async () => {
   look();
 });
 
+const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+const saved = "watra-button";
+function activate() {
+  generation++;
+  clearTimeout(timer);
+  $("change-link").hidden = true;
+  $("application").open = false;
+  button.hidden = true;
+  $("activate").hidden = false;
+  connected("", translate("Przycisk"));
+  $("activate").onsubmit = (event) => {
+    event.preventDefault();
+    try {
+      const url = new URL($("shared").value.trim());
+      if (url.origin !== location.origin || url.pathname !== "/przycisk") throw Error();
+      read(url.hash.slice(1));
+      localStorage.setItem(saved, url.hash.slice(1));
+      location.reload();
+    } catch (e) {
+      say("bad", e instanceof DOMException ? translate("Nie udało się zapisać linku na tym urządzeniu.")
+        : translate("Otwórz cały link, który przysłał Ci właściciel."));
+    }
+  };
+}
+
 function start() {
+  $("application").dataset.started = "true";
   try {
-    link = read(location.hash.slice(1));
+    // Only an installed app may reuse a link explicitly saved there. A normal visit never changes it.
+    link = read(location.hash.slice(1) || (standalone && localStorage.getItem(saved)));
   } catch {
+    if (standalone && !location.hash) return activate();
     connected("bad", translate("Link jest niepełny"));
     say("bad", translate("Otwórz cały link, który przysłał Ci właściciel."));
     return;
   }
+  if (standalone && !location.hash) {
+    $("change-link").hidden = false;
+    $("change-link").onclick = activate;
+  }
   session = new Session(http, link.key);
-  $("hint").hidden = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  $("hint").hidden = standalone;
   draw();
   look();
-  const wake = () => document.hidden || busy || look();
+  const wake = () => document.hidden || button.hidden || busy || look();
   document.addEventListener("visibilitychange", wake);
   addEventListener("online", wake);
 }

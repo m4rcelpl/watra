@@ -24,10 +24,16 @@ macro_rules! packed {
 }
 
 const HTML: &str = "text/html; charset=utf-8";
+const MANIFEST: &str = "application/manifest+json";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
 /// Packed with gzip, which every browser understands. The look is shared with the front end of the hub, only the connection is different.
-static FILES: [File; 14] = [
+static FILES: [File; 19] = [
+    file("/recovery.js", SCRIPT, packed!("recovery.js")),
+    file("/panel.webmanifest", MANIFEST, packed!("panel.webmanifest")),
+    file("/button.webmanifest", MANIFEST, packed!("button.webmanifest")),
+    file("/icon192.png", "image/png", packed!("icon192.png")),
+    file("/icon512.png", "image/png", packed!("icon512.png")),
     file("/", HTML, packed!("index.html")),
     // One button for one person, opened with a link from the owner.
     file("/przycisk", HTML, packed!("button.html")),
@@ -210,7 +216,7 @@ const RULES: [(&str, &str); 4] = [
     (
         "Content-Security-Policy",
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+         manifest-src 'self'; worker-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
     ),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
