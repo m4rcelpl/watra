@@ -22,11 +22,11 @@ Watra to niezależny system smart home inspirowany Home Assistantem: własny fir
 | `ed25519-dalek`, `crypto-bigint` | Apple Home | Prymitywy, których wymaga Apple: podpisy i liczby 3072-bitowe do parowania kodem. `crypto-bigint` i tak wchodzi już z `p256` |
 | `p384` | firmware | Podpisy TLS serwera aktualizacji watra.cc |
 | `aes-gcm` | tunel | Prymityw. Cloudflare nie przyjmuje połączenia TLS bez niego |
-| `rune`, `espflash`, `serialport`, `getrandom` | Watra Flash | Natywne okno, wgrywanie, porty USB i losowość na Windows. Zatwierdzony wyjątek dla niezmienionego `serialport` (MPL-2.0) |
+| `serialport`, `getrandom`, `crossterm_winapi` | Watra Flash | Porty USB, a na Windows także losowość i pojedyncze klawisze w konsoli. Zatwierdzony wyjątek dla niezmienionego `serialport` (MPL-2.0) |
 
 Hub i front-end nie mają żadnych innych zależności. Narzędzia do budowania: Rust (także cel `wasm32-unknown-unknown`), `espflash` (używa go też hub do wgrywania), Xcode Command Line Tools (pomocnik Bluetooth), Node tylko do sprawdzania składni.
 
-Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SPAKE2, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, serwer DHCP i DNS sieci konfiguracyjnej, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, klienta TLS 1.3 i serwer HTTP/2 dla tunelu, JSON, kod QR i wykres.
+Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SPAKE2, COBS, ARP/IPv4/ICMP/UDP/DHCP/TCP/mDNS, serwer DHCP i DNS sieci konfiguracyjnej, host BLE (HCI, L2CAP, ATT, GATT), zapis ustawień we flashu, dwa serwery HTTP, klienta TLS 1.3 i serwer HTTP/2 dla tunelu, JSON, kod QR i wykres, a w Watra Flash interfejs w terminalu, obraz programu z pliku ELF i zapis przez program ładujący w ROM.
 
 ## Układ
 
@@ -43,11 +43,11 @@ Sami napisaliśmy między innymi: handshake Noise i sesję, logowanie hasłem SP
 | `crates/watra-sim` | Symulowany sterownik, ta sama logika co w firmwarze |
 | `firmware` | ESP32-C6, osobny workspace, bo buduje się na inny procesor |
 | `firmware/browser` | Protokół Watra dla przeglądarki (WebAssembly), buduje go `watra-panel` |
-| `flasher` | Watra Flash, osobny workspace dla Windows, Linuksa i macOS |
+| `flasher` | Watra Flash, program w terminalu dla Windows, Linuksa i macOS. Osobny workspace, bo budujemy go na jak najmniejszy rozmiar |
 | `hub` | Serwer: łącza, wybór trasy, API, serwer strony |
 | `web` | Front-end bez etapu budowania, wkompilowany w hub i w sterownik. Różni je tylko `connection.js` |
 | `landing` | Strona projektu dla Cloudflare Pages: same pliki statyczne. Po zmianie na `main` Pages uruchamia `tools/build-site.mjs`, który dokłada firmware stabilnych wydań i zapisuje całość w `dist/site`. Nagłówki bezpieczeństwa są w `_headers` |
-| `dist` | Lokalne aplikacje macOS i obrazy ELF z `tools/build-dist.sh`, pomijane przez Git |
+| `dist` | Lokalne programy dla macOS i obrazy ELF z `tools/build-dist.sh`, pomijane przez Git |
 | `hub/bridge/macos` | Pomocnik Bluetooth, bo macOS wymaga aplikacji ze zgodą użytkownika |
 
 `docs/protocol.md` opisuje protokół i model zagrożeń, `docs/tunnel.md` dostęp z internetu, `docs/apple-home.md` przycisk w Apple Home, `docs/roadmap.pl.md` kolejne kroki. `LICENSE.md` to licencja kodu BSD-3-Clause, `DOCUMENTATION-LICENSE.md` określa licencję dokumentacji CC BY 4.0, `CONTRIBUTING.md` opisuje zasady przyjmowania zmian, `SECURITY.md` mówi, jak zgłosić lukę, a `THIRD_PARTY.md`, co należy do innych.

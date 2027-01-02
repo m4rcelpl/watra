@@ -15,11 +15,12 @@ The table lists direct dependencies. Run `node tools/licenses.mjs` to print the 
 | `crypto-bigint` | Apple Home | MIT or Apache-2.0 |
 | `p384` | firmware, HTTPS update signatures | MIT or Apache-2.0 |
 | `aes-gcm` | tunnel | MIT or Apache-2.0 |
-| [Rune](https://github.com/anomalyco/rune) | Watra Flash | MIT |
-| `espflash`, `getrandom` (Windows) | Watra Flash | MIT or Apache-2.0 |
+| `getrandom` (Windows) | Watra Flash | MIT or Apache-2.0 |
+| `crossterm_winapi` (Windows) | Watra Flash | MIT |
+| [ESP-IDF bootloader](flasher/bootloader.bin) for the ESP32-C6, as distributed with espflash 4.7.0 | Watra Flash | Apache-2.0 |
 | [serialport](https://crates.io/crates/serialport/4.10.1) | Watra Flash | MPL-2.0 |
 
-Watra Flash links unmodified serialport. Make the [corresponding source](https://crates.io/api/v1/crates/serialport/4.10.1/download) and MPL-2.0 notice available to recipients. Include the [Rune notices](https://github.com/anomalyco/rune/blob/5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2/THIRD_PARTY_NOTICES.md) and licenses for embedded fonts.
+Watra Flash links unmodified serialport. Make the [corresponding source](https://crates.io/api/v1/crates/serialport/4.10.1/download) and MPL-2.0 notice available to recipients. It also contains the bootloader built by Espressif from ESP-IDF and changes only the flash size in its header and the hash that covers it. Include the [ESP-IDF license](https://github.com/espressif/esp-idf/blob/master/LICENSE).
 
 ## Redistributing binaries
 
@@ -27,7 +28,7 @@ The locked packages also include ISC, 0BSD and MIT-only code, and alternatives s
 
 - Include [Watra’s license](LICENSE.md) and the applicable dependency license texts, copyright notices and required attributions with distributed binaries, including embedded WebAssembly. The inventory alone is insufficient.
 - For Apache-2.0 material, include the license, preserve applicable notices, carry over relevant NOTICE contents and mark changes to modified files.
-- Review binary inputs separately. The Rust licenses for the bindings do not describe every bundled archive. The ESP32-C6 build uses Espressif’s precompiled [Wi-Fi](https://github.com/espressif/esp32-wifi-lib/blob/master/LICENSE), [PHY](https://github.com/espressif/esp-phy-lib/blob/master/LICENSE) and [Bluetooth](https://github.com/espressif/esp32c6-bt-lib/blob/main/LICENSE) libraries. These upstream projects publish Apache-2.0 terms. Check the [ESP-IDF bootloader](https://github.com/espressif/esp-idf/blob/master/LICENSE) supplied by the version of `espflash` you distribute or install.
+- Review binary inputs separately. The Rust licenses for the bindings do not describe every bundled archive. The ESP32-C6 build uses Espressif’s precompiled [Wi-Fi](https://github.com/espressif/esp32-wifi-lib/blob/master/LICENSE), [PHY](https://github.com/espressif/esp-phy-lib/blob/master/LICENSE) and [Bluetooth](https://github.com/espressif/esp32c6-bt-lib/blob/main/LICENSE) libraries. These upstream projects publish Apache-2.0 terms. Check the [ESP-IDF bootloader](https://github.com/espressif/esp-idf/blob/master/LICENSE) supplied by the version of `espflash` you distribute or install, and the copy in Watra Flash.
 
 The [ESP32-C6 Bluetooth NOTICE](https://github.com/espressif/esp32c6-bt-lib/blob/main/NOTICE) credits [Apache Mynewt NimBLE](https://github.com/apache/mynewt-nimble).
 
@@ -45,6 +46,7 @@ The [ESP32-C6 Bluetooth NOTICE](https://github.com/espressif/esp32c6-bt-lib/blob
 
 - The client for Cloudflare Tunnel was written after the source code of [cloudflared](https://github.com/cloudflare/cloudflared), Copyright Cloudflare, Inc., Apache-2.0, because the protocol has no public specification.
 - The test of the Noise handshake uses a vector of [cacophony](https://github.com/haskell-cryptography/cacophony), which is in the public domain (Unlicense).
+- Writing through the ROM loader and the layout of the image in Watra Flash follow [espflash](https://github.com/esp-rs/espflash) (MIT or Apache-2.0) and the [esptool documentation](https://docs.espressif.com/projects/esptool/en/latest/esp32c6/advanced-topics/serial-protocol.html).
 - Constants, tables and further test vectors come from the RFCs that the code names next to them.
 
 ## Names

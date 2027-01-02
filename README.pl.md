@@ -37,7 +37,7 @@ W panelu sterownika otwórz **Ustawienia → Aktualizacja**. Wybierz **Sprawdź 
 
 [Firmware](firmware/) i [symulator](crates/watra-sim/) korzystają z tej samej [logiki sterownika](crates/watra-node/) w Ruście. [Hub](hub/) i płytka udostępniają [wspólny interfejs](web/). Panel płytki obsługuje [protokół Watry](docs/protocol.md) przez WebAssembly.
 
-Na macOS uruchom `tools/build-dist.sh` w katalogu projektu. W `dist/` znajdziesz aplikację **Watra Flash.app**, hub `watra` i pomocnika Bluetooth. Do pierwszej instalacji wybierz w Watra Flash plik `dist/firmware/<model>.elf` odpowiedni dla swojej płytki. Skrypt nie łączy się z płytką.
+Na macOS uruchom `tools/build-dist.sh` w katalogu projektu. W `dist/` znajdziesz program **Watra Flash**, hub `watra` i pomocnika Bluetooth. Do pierwszej instalacji wybierz w Watra Flash plik `dist/firmware/<model>.elf` odpowiedni dla swojej płytki. Skrypt nie łączy się z płytką.
 
 [Plan i testy sprzętowe](docs/roadmap.pl.md) · [Zależności](THIRD_PARTY.md) · [Użycie komercyjne](COMMERCIAL.md) · [Nazwa i logo](TRADEMARKS.md)
 

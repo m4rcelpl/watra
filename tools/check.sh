@@ -35,8 +35,6 @@ affected() {
     while read -r f; do
         case "$f" in
         "" | *.md | landing/* | tools/*.mjs) ;;
-        # Watra Flash shows this one too.
-        web/icon.svg) echo workspace flasher ;;
         # The workspace packs the page for the controller, exactly as the firmware does.
         web/* | crates/watra-panel/web/* | hub/* | crates/watra-sim/*) echo workspace ;;
         flasher/*) echo flasher ;;

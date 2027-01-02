@@ -1,517 +1,915 @@
 #![forbid(unsafe_code)]
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Color, Cx, El, FileDialogOptions, Icon, QuitResponse, ScrollSpec, TextEdit,
-    TextStyle, Tx, col, el, icon, row, text, text_input,
+use std::{
+    path::PathBuf,
+    sync::mpsc::{RecvTimeoutError, channel},
+    thread,
+    time::{Duration, Instant},
 };
-use std::{path::PathBuf, thread, time::Duration};
 mod device;
-use device::{Job, Port, ports};
+mod image;
+mod page;
+mod rom;
+mod term;
+mod text;
+use device::{Contents, Job, Port, ports};
+use page::Page;
+use term::Key;
+use text::{message, step_name};
 use watra_flash::flash::boards;
 
-static LOGO: Icon = Icon::svg("Watra", include_str!("../../web/icon.svg"));
+const RELEASES: &str = "github.com/m4rcelpl/watra/releases";
 
-#[derive(Default)]
-struct State {
-    handle: Option<AppHandle<State>>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Task {
+    Install,
+    Update,
+    Network,
+}
+
+/// One screen asks about one thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Task,
+    Port,
+    Model,
+    Address,
+    File,
+    /// Typing the path of a file that is not on the list.
+    Path,
+    Options,
+    Fields,
+    Summary,
+    Work,
+    End,
+}
+
+enum Event {
+    Key(Key),
+    Ports(Result<Vec<Port>, String>),
+    Stage(&'static str, Option<usize>),
+    Done(Result<(), String>),
+}
+
+enum Action {
+    Quit,
+    Start(Job),
+}
+
+struct App {
     en: bool,
-    network: bool,
-    ports: Vec<Port>,
-    selected: Option<Port>,
-    board: Option<&'static str>,
-    update: bool,
-    file: Option<PathBuf>,
-    advanced: bool,
-    /// The settings, and then the address in the network.
-    fields: [TextEdit; 6],
-    busy: bool,
+    step: Step,
+    cursor: usize,
+    task: Task,
+    /// None before the first look.
+    ports: Option<Result<Vec<Port>, String>>,
+    port: Option<Port>,
+    /// How many times in a row the chosen board was not there.
+    missed: usize,
+    board: (&'static str, &'static str),
+    address: String,
+    /// Where to look for files.
+    places: Vec<PathBuf>,
+    files: Vec<(PathBuf, Contents)>,
+    file: Option<(PathBuf, Contents)>,
+    path: String,
+    fields: [String; 5],
+    error: Option<String>,
+    stage: &'static str,
     percent: Option<usize>,
-    status: String,
-    scan_error: bool,
+    /// Counts half seconds, for what moves while we wait.
+    tick: usize,
 }
 
-impl State {
-    fn new() -> Self {
-        Self {
-            fields: std::array::from_fn(|i| {
-                if (2..5).contains(&i) { TextEdit::default().secure() } else { TextEdit::default() }
-            }),
-            ..Default::default()
+impl App {
+    fn new(en: bool, places: Vec<PathBuf>) -> Self {
+        App {
+            en,
+            step: Step::Task,
+            cursor: 0,
+            task: Task::Install,
+            ports: None,
+            port: None,
+            missed: 0,
+            board: boards().next().unwrap_or_default(),
+            address: String::new(),
+            places,
+            files: Vec::new(),
+            file: None,
+            path: String::new(),
+            fields: Default::default(),
+            error: None,
+            stage: "check",
+            percent: None,
+            tick: 0,
         }
     }
-    fn scan(&mut self, found: Result<Vec<Port>, String>) -> bool {
-        if self.busy {
-            return false;
-        }
-        let error = found.is_err();
-        let list = found.unwrap_or_default();
-        if self.ports == list && self.scan_error == error {
-            return false;
-        }
-        self.scan_error = error;
-        if self.selected.as_ref().is_some_and(|p| !list.contains(p)) {
-            self.selected = None;
-        }
-        self.ports = list;
-        true
+
+    fn tr(&self, pl: &'static str, en: &'static str) -> &'static str {
+        if self.en { en } else { pl }
     }
-    /// Firmware in the network can only bring signed releases, because nothing else may replace it.
-    fn updates(&self) -> bool {
-        self.network || self.update
-    }
-    /// None while something is missing.
-    fn job(&self) -> Option<Job> {
-        let file = self.file.clone()?;
-        if self.network {
-            let address = self.fields[5].text.trim().to_string();
-            return (!address.is_empty()).then_some(Job::Network { address, file });
+
+    fn go(&mut self, step: Step) {
+        self.step = step;
+        self.cursor = 0;
+        self.error = None;
+        if step == Step::File {
+            let model = (self.task != Task::Network).then_some(self.board.1);
+            self.files = device::files(&self.places, model, self.task != Task::Install);
         }
-        let fields =
-            std::array::from_fn(|i| if self.advanced { self.fields[i].text.to_string() } else { String::new() });
-        Some(Job::Usb { port: Box::new(self.selected.clone()?), board: self.board?, file, update: self.update, fields })
     }
-    fn start(&mut self) {
-        if self.busy {
-            return;
+
+    fn found(&self) -> &[Port] {
+        self.ports.as_ref().and_then(|p| p.as_deref().ok()).unwrap_or_default()
+    }
+
+    /// The questions of this task, for the counter at the top.
+    fn questions(&self) -> &'static [Step] {
+        match self.task {
+            Task::Network => &[Step::Address, Step::File, Step::Summary],
+            _ => &[Step::Port, Step::Model, Step::File, Step::Options, Step::Summary],
         }
-        let (Some(handle), Some(job)) = (self.handle.clone(), self.job()) else { return };
-        self.busy = true;
-        self.percent = None;
-        self.status = "check".into();
-        thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                job.run(|stage, percent| {
-                    handle.update(move |s, _| {
-                        s.status = stage.into();
-                        s.percent = percent;
+    }
+
+    fn scanned(&mut self, found: Result<Vec<Port>, String>) {
+        // The same board stays highlighted when others come and go.
+        let highlighted = self.found().get(self.cursor).filter(|_| self.step == Step::Port).cloned();
+        self.ports = Some(found);
+        if self.step == Step::Port {
+            self.cursor = self.found().iter().position(|p| Some(p) == highlighted.as_ref()).unwrap_or(0);
+        }
+        // A board without working firmware keeps restarting, and its port is gone for a moment each time.
+        let here = self.port.as_ref().is_some_and(|p| self.found().contains(p));
+        self.missed = if here { 0 } else { self.missed + 1 };
+        let choosing =
+            matches!(self.step, Step::Model | Step::File | Step::Path | Step::Options | Step::Fields | Step::Summary);
+        if choosing && self.task != Task::Network && self.missed >= 3 {
+            self.go(Step::Port);
+            self.error = Some("unplugged".into());
+        }
+    }
+
+    /// What can be chosen on this screen, with an explanation of each.
+    fn choices(&self) -> Vec<(String, String)> {
+        let tr = |pl, en| self.tr(pl, en);
+        let list: &[(&str, &str)] = match self.step {
+            Step::Task => &[
+                (
+                    tr("Zainstaluj Watrę na płytce", "Install Watra on a board"),
+                    tr(
+                        "Nowa płytka albo naprawa. Potrzebny kabel USB. Ustawienia zostają.",
+                        "For a new board or a repair. Needs a USB cable. Settings stay.",
+                    ),
+                ),
+                (
+                    tr("Zaktualizuj przez kabel USB", "Update over a USB cable"),
+                    tr("Płytka ma już Watrę.", "The board already runs Watra."),
+                ),
+                (
+                    tr("Zaktualizuj przez sieć domową", "Update over the home network"),
+                    tr(
+                        "Płytka ma już Watrę i jest sparowana z tym komputerem.",
+                        "The board already runs Watra and is paired with this computer.",
+                    ),
+                ),
+                (tr("Zakończ", "Quit"), ""),
+            ],
+            Step::Port => {
+                return self
+                    .found()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let (name, serial) = known_as(p);
+                        (format!("{} {} ({name})", tr("Płytka", "Board"), i + 1), serial.to_string())
                     })
-                })
-            }));
-            handle.update(move |s, _| {
-                s.busy = false;
-                s.status = match result {
-                    Ok(Ok(())) => "ok".into(),
-                    Ok(Err(e)) => e,
-                    Err(_) => "failure".into(),
-                };
-                if s.status == "ok" {
-                    let address = std::mem::take(&mut s.fields[5]);
-                    s.fields = State::new().fields;
-                    s.fields[5] = address;
-                    s.advanced = false;
+                    .collect();
+            }
+            Step::Model => return boards().map(|b| (b.1.to_string(), String::new())).collect(),
+            Step::File => {
+                let mut list: Vec<_> =
+                    self.files.iter().map(|(path, contents)| self.describe(path, contents)).collect();
+                list.push((
+                    tr("Wskaż inny plik…", "Choose another file…").into(),
+                    tr("Wystarczy przeciągnąć go do tego okna.", "You can drag it into this window.").into(),
+                ));
+                list.push((tr("Szukaj jeszcze raz", "Search again").into(), String::new()));
+                return list;
+            }
+            Step::Options => &[
+                (
+                    tr("Przejdź dalej", "Continue"),
+                    tr(
+                        "Nic nie zmieniaj. Ustawienia zmienisz też później w panelu.",
+                        "Change nothing. You can change settings later in the panel.",
+                    ),
+                ),
+                (
+                    tr("Ustaw teraz", "Set up now"),
+                    tr("Nazwa, Wi-Fi, PIN i hasło Bluetooth.", "Name, Wi-Fi, PIN and Bluetooth password."),
+                ),
+            ],
+            Step::Summary => &[
+                (
+                    if self.task == Task::Install { tr("Zainstaluj", "Install") } else { tr("Zaktualizuj", "Update") },
+                    "",
+                ),
+                (tr("Wróć", "Go back"), ""),
+            ],
+            Step::End if self.error.is_none() => {
+                &[(tr("Następna płytka", "Another board"), ""), (tr("Zakończ", "Quit"), "")]
+            }
+            Step::End => &[
+                (tr("Spróbuj ponownie", "Try again"), ""),
+                (tr("Zacznij od początku", "Start over"), ""),
+                (tr("Zakończ", "Quit"), ""),
+            ],
+            Step::Address | Step::Path | Step::Fields | Step::Work => &[],
+        };
+        list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    fn describe(&self, path: &std::path::Path, contents: &Contents) -> (String, String) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let place = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        // Windows adds this to a path that it has checked.
+        let place = place.trim_start_matches(r"\\?\").to_string();
+        match contents {
+            Contents::Program => (name, place),
+            Contents::Release(number, model) => {
+                (format!("{} {number}, {model}", self.tr("Wydanie", "Release")), format!("{name}, {place}"))
+            }
+        }
+    }
+
+    fn rows(&self) -> usize {
+        // The fields, and then the button under them.
+        if self.step == Step::Fields { self.fields.len() + 1 } else { self.choices().len() }
+    }
+
+    /// The text that the keyboard writes to now.
+    fn typed(&mut self) -> Option<&mut String> {
+        match self.step {
+            Step::Address => Some(&mut self.address),
+            Step::Path => Some(&mut self.path),
+            Step::Fields => self.fields.get_mut(self.cursor),
+            _ => None,
+        }
+    }
+
+    fn back(&mut self) -> Option<Action> {
+        let network = self.task == Task::Network;
+        let before = match self.step {
+            Step::Task => return Some(Action::Quit),
+            Step::Work => return None,
+            Step::Port | Step::Address | Step::End => Step::Task,
+            Step::Model => Step::Port,
+            Step::File if network => Step::Address,
+            Step::File => Step::Model,
+            Step::Path | Step::Options => Step::File,
+            Step::Summary if network => Step::File,
+            Step::Fields | Step::Summary => Step::Options,
+        };
+        self.go(before);
+        None
+    }
+
+    fn key(&mut self, key: Key) -> Option<Action> {
+        if self.step == Step::Work {
+            return None;
+        }
+        let rows = self.rows();
+        if matches!(key, Key::Char(_) | Key::Erase | Key::Clear) && self.typed().is_some() {
+            // It was about the text before the change.
+            self.error = None;
+        }
+        match key {
+            Key::Quit => return Some(Action::Quit),
+            Key::Back => return self.back(),
+            Key::Enter => return self.enter(),
+            Key::Up if rows > 0 => self.cursor = (self.cursor + rows - 1) % rows,
+            Key::Down if rows > 0 => self.cursor = (self.cursor + 1) % rows,
+            Key::Up | Key::Down => (),
+            Key::Char(c) => match self.typed() {
+                Some(text) => text.push(c),
+                None if c.eq_ignore_ascii_case(&'l') => self.en = !self.en,
+                None => (),
+            },
+            Key::Erase => {
+                if let Some(text) = self.typed() {
+                    text.pop();
                 }
-            });
-        });
+            }
+            Key::Clear => {
+                if let Some(text) = self.typed() {
+                    text.clear();
+                }
+            }
+        }
+        None
     }
-}
-fn message(code: &str, en: bool) -> &'static str {
-    let (pl, eng) = match code {
-        "check" => ("Sprawdzam plik…", "Checking file…"),
-        "write" => ("Sprawdzam płytkę i wgrywam system…", "Checking board and writing firmware…"),
-        "verify" => ("Sprawdzam zapis…", "Verifying flash…"),
-        "boot" => ("Czekam na odpowiedź płytki…", "Waiting for the board…"),
-        "update" => ("Wysyłam nową wersję…", "Sending the new version…"),
-        "trial" => ("Sprawdzam nową wersję…", "Checking the new version…"),
-        "connect" => ("Łączę się z płytką…", "Connecting to the board…"),
-        "address" => (
-            "Płytka nie odpowiada. Zatrzymaj Hub, sprawdź adres i czy jest sparowana z tym komputerem.",
-            "The board does not answer. Stop the hub, check the address and that it is paired with this computer.",
-        ),
-        "unpaired" => {
-            ("Najpierw sparuj płytkę z tym komputerem przez USB.", "First pair the board with this computer over USB.")
-        }
-        "lost" => (
-            "Utracono połączenie. Niepotwierdzona wersja zostanie cofnięta po 10 minutach.",
-            "Connection lost. An unconfirmed version is rolled back after 10 minutes.",
-        ),
-        "setup" => ("Zapisuję ustawienia…", "Applying settings…"),
-        "ok" => ("Gotowe. Płytka działa.", "Done. The board is running."),
-        "file" => ("Nie można odczytać obrazu. Sprawdź plik i tryb.", "Cannot read image. Check the file and mode."),
-        "signature" => ("Sprawdź podpis wydania i model płytki.", "Check the release signature and board model."),
-        "model" | "other_model" => ("Plik jest dla innego modelu.", "File is for another model."),
-        "chip" => {
-            ("Wymagany ESP32-C6 z co najmniej 4 MB. Sprawdź USB.", "Requires ESP32-C6 with at least 4 MB. Check USB.")
-        }
-        "failed_write" => ("Błąd zapisu. Ponów pełną instalację.", "Write failed. Retry the full install."),
-        "port" => ("Brak odpowiedzi. Zatrzymaj Hub i sprawdź USB.", "No response. Stop the hub and check USB."),
-        "failed_setup" => {
-            ("Wgrano. Nie udało się zastosować wszystkich ustawień.", "Installed. Some settings could not be applied.")
-        }
-        "pair" => ("Sprawdź parowanie z Hubem na tym komputerze.", "Check pairing with the hub on this computer."),
-        "store" => ("Nie można otworzyć danych Huba.", "Cannot open hub data."),
-        "weak" => (
-            "PIN i hasło Bluetooth wymagają min. 6 znaków bez prostych sekwencji.",
-            "Use at least 6 characters without simple sequences for PIN and Bluetooth.",
-        ),
-        "settings" => (
-            "Sprawdź nazwę (48 bajtów), SSID (32) i hasło Wi-Fi (8–63 lub puste).",
-            "Check name (48 bytes), SSID (32) and Wi-Fi password (8–63 or empty).",
-        ),
-        "wifi" => {
-            ("Wgrano. Wi-Fi nie działa. Sieć nie została zapisana.", "Installed. Wi-Fi failed. Network was not saved.")
-        }
-        "old_release" => ("Wybierz nowsze wydanie.", "Choose a newer release."),
-        "went_back" => ("Płytka wróciła do poprzedniej wersji.", "The board reverted to the previous version."),
-        _ => (
-            "Operacja nie powiodła się. Sprawdź plik i połączenie.",
-            "Operation failed. Check the file and connection.",
-        ),
-    };
-    if en { eng } else { pl }
-}
 
-fn label(t: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
-    text(t.into()).font(TextStyle::new(size, weight)).color(color)
-}
-fn button(key: &str, title: &str, fg: Color, bg: Color) -> El {
-    el().key(key.to_owned())
-        .role("button")
-        .label(title.to_owned())
-        .focusable(true)
-        .h(46.)
-        .px(12.)
-        .center()
-        .radius(10.)
-        .fill(bg)
-        .child(label(title, 14., 600., fg).single_line().ellipsis("…").shrink())
-}
-
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let tr = |pl: &'static str, en: &'static str| if s.en { en } else { pl };
-    let color = |light, dark| Color::srgb(if cx.system_dark() { dark } else { light });
-    let bg = color(0xfaf9f5, 0x171613);
-    let surface = color(0xffffff, 0x232420);
-    let ink = color(0x20211e, 0xf3f0e8);
-    let muted = color(0x55564e, 0xb9b5aa);
-    let line = color(0xd5d4cb, 0x45443d);
-    let ember = color(0xb63f12, 0xff8553);
-    let on = color(0xffffff, 0x1a0d06);
-    let soft = color(0xfbe9e0, 0x3a2218);
-    let narrow = cx.window_size().0 < 440.;
-    let pad = if narrow { 16. } else { 28. };
-    let section = |name| label(name, 14., 650., ink);
-    let note = |t| label(t, 13., 400., muted).w_full().wrap();
-    let choice = |key: &str, t: &str, active: bool| {
-        button(key, t, if active { ember } else { ink }, if active { soft } else { surface })
-            .border(1., if active { ember } else { line })
-    };
-    let header = row()
-        .w_full()
-        .items_center()
-        .gap(8.)
-        .child(icon(&LOGO, 36.))
-        .child(label("Watra", 24., 700., ink))
-        .child(label("Flash", 24., 400., muted))
-        .child(el().grow(1.))
-        .child(
-            button("language", tr("EN", "PL"), muted, surface)
-                .w(46.)
-                .border(1., line)
-                .on_press(|s: &mut State| s.en = !s.en),
-        );
-    let mut body = col().key("scroll").w_full().grow(1.).shrink().gap(10.).scroll(ScrollSpec { stick_bottom: false });
-    let input = |i: usize, title: &str| {
-        let style = TextStyle::new(15., 400.);
-        let height = 46.;
-        let inset = (height - style.line_px()) / 2.;
-        text_input(&s.fields[i], style)
-            .single_line()
-            .shrink_by(0.)
-            .key(format!("field-{i}"))
-            .label(title.to_owned())
-            .w_full()
-            .h(height)
-            .py(inset)
-            .px(12.)
-            .radius(9.)
-            .fill(surface)
-            .border(1., line)
-            .color(ink)
-            .on_edit(move |s: &mut State| &mut s.fields[i])
-    };
-    let group = || if narrow { col().w_full().gap(6.) } else { row().w_full().gap(8.) };
-    let mut ways = group();
-    for (network, key, title) in
-        [(false, "usb", tr("Kabel USB", "USB cable")), (true, "network", tr("Sieć lokalna", "Local network"))]
-    {
-        ways = ways.child(choice(key, title, s.network == network).grow(1.).on_press(move |s: &mut State| {
-            if s.network != network {
-                s.network = network;
-                s.file = None;
-                s.status.clear()
+    fn enter(&mut self) -> Option<Action> {
+        let update = self.task != Task::Install;
+        let chosen = if self.task == Task::Network { Step::Summary } else { Step::Options };
+        match (self.step, self.cursor) {
+            (Step::Task, 3) => return Some(Action::Quit),
+            (Step::Task, i) => {
+                self.task = [Task::Install, Task::Update, Task::Network][i];
+                // From an earlier attempt, perhaps for another board.
+                self.fields = Default::default();
+                self.go(if i == 2 { Step::Address } else { Step::Port });
             }
-        }));
-    }
-    body = body.child(section(tr("Połączenie", "Connection"))).child(ways);
-    if s.network {
-        let title = tr("Adres płytki", "Board address");
-        body = body.child(section(title).pt(8.)).child(input(5, title)).child(note(tr(
-            "Na przykład 192.168.1.20 • płytka musi być sparowana z tym komputerem",
-            "For example 192.168.1.20 • the board must be paired with this computer",
-        )));
-    } else {
-        body = body.child(section(tr("Płytka", "Board")).pt(8.));
-        if s.ports.is_empty() {
-            body = body.child(
-                col()
-                    .w_full()
-                    .padding(16.)
-                    .radius(12.)
-                    .fill(surface)
-                    .border(1., line)
-                    .gap(5.)
-                    .child(label(
-                        if s.scan_error {
-                            tr("Błąd USB", "USB error")
-                        } else {
-                            tr("Czekam na płytkę", "Waiting for a board")
-                        },
-                        16.,
-                        600.,
-                        ink,
-                    ))
-                    .child(note(tr(
-                        "Podłącz płytkę kablem USB do transmisji danych.",
-                        "Connect your board with a USB data cable.",
-                    ))),
-            );
-        }
-        for p in &s.ports {
-            let selected = s.selected.as_ref() == Some(p);
-            let port = p.clone();
-            body = body.child(choice(&p.name, &p.name, selected).w_full().on_press(move |s: &mut State| {
-                s.selected = Some(port.clone());
-                s.status.clear()
-            }));
-        }
-        let mut models = group();
-        for (id, model) in boards() {
-            models = models.child(choice(id, model, s.board == Some(id)).grow(1.).on_press(move |s: &mut State| {
-                s.board = Some(id);
-                s.status.clear()
-            }));
-        }
-        body = body.child(section(tr("Model płytki", "Board model")).pt(8.)).child(models);
-    }
-    let mut modes = group();
-    for (update, key, title) in
-        [(false, "full", tr("Pełna instalacja", "Full install")), (true, "update", tr("Aktualizacja", "Update"))]
-    {
-        modes = modes.child(choice(key, title, s.update == update).grow(1.).on_press(move |s: &mut State| {
-            if s.update != update {
-                s.update = update;
-                s.file = None;
-                s.status.clear()
+            (Step::Port, i) => {
+                if let Some(port) = self.found().get(i).cloned() {
+                    self.port = Some(port);
+                    self.missed = 0;
+                    self.go(Step::Model);
+                }
             }
-        }));
-    }
-    body = body.child(section(tr("Oprogramowanie", "Firmware")).pt(8.));
-    if !s.network {
-        body = body.child(modes);
-    }
-    body = body.child(note(if s.updates() {
-        tr("Podpisany plik .watra • z możliwością powrotu", "Signed .watra release with rollback")
-    } else {
-        tr(
-            "Zaufany plik ELF • nadpisuje system i zachowuje ustawienia",
-            "Trusted ELF file • replaces firmware and keeps settings",
-        )
-    }));
-    let name = s
-        .file
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| tr("Wybierz plik…", "Choose file…").into());
-    body = body.child(choice("file", &name, false).w_full().on_press(|_: &mut State, tx: &mut Tx| {
-        tx.open_file(FileDialogOptions::default(), |s: &mut State, r, _| match r {
-            Ok(Some(p)) => {
-                s.file = Some(p);
-                s.status.clear()
+            (Step::Model, i) => {
+                self.board = boards().nth(i)?;
+                self.go(Step::File);
             }
-            Ok(None) => (),
-            Err(_) => s.status = "file".into(),
-        })
-    }));
-    if !s.network {
-        body = body.child(
-            button(
-                "advanced",
-                if s.advanced {
-                    tr("−  Ukryj i pomiń ustawienia", "−  Hide and skip settings")
+            (Step::Address, _) => {
+                if self.address.trim().is_empty() {
+                    self.error = Some("no_address".into());
                 } else {
-                    tr("+  Opcje zaawansowane", "+  Advanced options")
-                },
-                ember,
-                bg,
-            )
-            .w_full()
-            .on_press(|s: &mut State| {
-                s.advanced = !s.advanced;
-                s.status.clear()
-            }),
-        );
-        if s.advanced {
-            body = body.child(note(tr(
-                "Puste pola pozostawią ustawienia bez zmian.",
-                "Leave fields empty to keep current settings.",
-            )));
-            for (i, title) in [
-                tr("Nazwa urządzenia", "Device name"),
-                tr("Nazwa sieci Wi-Fi", "Wi-Fi network name"),
-                tr("Hasło Wi-Fi", "Wi-Fi password"),
-                tr("PIN panelu", "Panel PIN"),
-                tr("Hasło Bluetooth", "Bluetooth password"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                body = body.child(section(title)).child(input(i, title));
+                    self.go(Step::File);
+                }
             }
+            (Step::File, i) => match self.files.get(i) {
+                Some(file) => {
+                    self.file = Some(file.clone());
+                    self.go(chosen);
+                }
+                None => self.go(if i == self.files.len() { Step::Path } else { Step::File }),
+            },
+            (Step::Path, _) if self.path.trim().is_empty() => (),
+            (Step::Path, _) => {
+                let path = dropped(&self.path);
+                let model = (self.task != Task::Network).then_some(self.board.1);
+                match device::inspect(&path, model, update) {
+                    Ok(contents) => {
+                        self.file = Some((path, contents));
+                        self.path.clear();
+                        self.go(chosen);
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            (Step::Options, 0) => {
+                self.fields = Default::default();
+                self.go(Step::Summary);
+            }
+            (Step::Options, _) => self.go(Step::Fields),
+            (Step::Fields, i) if i < self.fields.len() => self.cursor += 1,
+            (Step::Fields, _) => match device::check(&self.fields) {
+                Ok(()) => self.go(Step::Summary),
+                Err(e) => self.error = Some(e.into()),
+            },
+            (Step::Summary, 0) => return self.start(),
+            (Step::Summary, _) => return self.back(),
+            (Step::End, i) => match (i, self.error.is_some()) {
+                (0, true) => return self.start(),
+                (0, false) | (1, true) => self.go(Step::Task),
+                _ => return Some(Action::Quit),
+            },
+            (Step::Work, _) => (),
+        }
+        None
+    }
+
+    fn start(&mut self) -> Option<Action> {
+        let (file, _) = self.file.clone()?;
+        let job = if self.task == Task::Network {
+            Job::Network { address: self.address.trim().into(), file }
+        } else {
+            Job::Usb {
+                port: Box::new(self.port.clone()?),
+                board: self.board.0,
+                file,
+                update: self.task == Task::Update,
+                fields: self.fields.clone(),
+            }
+        };
+        self.go(Step::Work);
+        (self.stage, self.percent) = ("check", None);
+        Some(Action::Start(job))
+    }
+
+    fn done(&mut self, result: Result<(), String>) {
+        self.go(Step::End);
+        self.error = result.err();
+        if self.error.is_none() {
+            self.fields = Default::default();
         }
     }
-    let mut page = col().w_full().h_full().padding(pad).gap(16.).fill(bg).child(header);
-    if s.busy {
-        return page.child(
-            col()
-                .w_full()
-                .grow(1.)
-                .center()
-                .gap(16.)
-                .child(icon(&LOGO, 64.))
-                .child(section(message(&s.status, s.en)).wrap().w_full())
-                .child(if let Some(p) = s.percent { label(format!("{p}%"), 24., 650., ember) } else { el() })
-                .child(note(if s.network {
+
+    fn view(&self, width: usize) -> Page {
+        let tr = |pl, en| self.tr(pl, en);
+        let mut page = Page::new(width);
+        let asked = match self.step {
+            Step::Path => Step::File,
+            Step::Fields => Step::Options,
+            step => step,
+        };
+        let questions = self.questions();
+        page.header(&match questions.iter().position(|s| *s == asked) {
+            Some(i) if self.step != Step::Task => {
+                format!("{} {} {} {}", tr("Krok", "Step"), i + 1, tr("z", "of"), questions.len())
+            }
+            _ => String::new(),
+        });
+        match self.step {
+            Step::Task => page.title(tr("Co chcesz zrobić?", "What would you like to do?")),
+            Step::Port => match &self.ports {
+                Some(Err(_)) => {
+                    page.title(tr("Nie mogę sprawdzić portów USB", "Cannot check the USB ports"));
+                    page.note(tr(
+                        "Podłącz płytkę jeszcze raz. Próbuję dalej sam.",
+                        "Plug the board in again. I keep trying.",
+                    ));
+                }
+                _ if self.found().is_empty() => {
+                    page.title(tr("Podłącz płytkę kablem USB", "Connect the board with a USB cable"));
+                    page.note(tr(
+                        "Użyj kabla do przesyłania danych. Kabel tylko do ładowania nie zadziała.",
+                        "Use a data cable. A cable made only for charging will not work.",
+                    ));
+                    page.gap();
+                    page.waiting(tr("Czekam na płytkę…", "Waiting for the board…"), self.tick);
+                }
+                _ => {
+                    page.title(tr("Którą płytkę wybierasz?", "Which board is it?"));
+                    page.note(tr(
+                        "Jeśli nie wiesz, odłącz pozostałe płytki.",
+                        "If you are not sure, disconnect the other boards.",
+                    ));
+                }
+            },
+            Step::Model => {
+                page.title(tr("Jaki to model?", "Which model is it?"));
+                page.note(tr(
+                    "Nazwa jest na płytce albo na obudowie. Program nie rozpozna jej sam.",
+                    "The name is on the board or its case. The program cannot detect it.",
+                ));
+            }
+            Step::Address => {
+                page.title(tr("Jaki adres ma płytka?", "What is the address of the board?"));
+                page.note(tr(
+                    "To ten sam adres, pod którym otwierasz jej panel w przeglądarce, na przykład 192.168.1.20.",
+                    "The same address that opens its panel in the browser, for example 192.168.1.20.",
+                ));
+                page.gap();
+                page.input("", &self.address, true);
+            }
+            Step::File => {
+                page.title(tr("Wybierz plik z systemem", "Choose the firmware file"));
+                if self.files.is_empty() {
+                    page.note(tr(
+                        "Nie ma pasującego pliku w folderze Pobrane ani obok tego programu. Pobierz go ze strony:",
+                        "There is no matching file in Downloads or next to this program. Download it from:",
+                    ));
+                    page.text(RELEASES);
+                }
+                let model = if self.task == Task::Network { "" } else { self.board.1 };
+                let kind = if self.task == Task::Install { ".elf" } else { ".watra" };
+                page.note(&format!("{} {kind} {model}", tr("Potrzebny plik:", "File needed:")));
+            }
+            Step::Path => {
+                page.title(tr("Przeciągnij plik do tego okna", "Drag the file into this window"));
+                page.note(tr(
+                    "Możesz też wpisać jego ścieżkę. Potem naciśnij Enter.",
+                    "You can also type its path. Then press Enter.",
+                ));
+                page.gap();
+                page.input("", &self.path, true);
+            }
+            Step::Options => page.title(tr("Ustawić coś od razu?", "Set anything up now?")),
+            Step::Fields => {
+                page.title(tr("Ustawienia płytki", "Board settings"));
+                page.note(tr(
+                    "Wypełnij to, co chcesz zmienić. Puste pole niczego nie zmienia.",
+                    "Fill in what you want to change. An empty field changes nothing.",
+                ));
+                page.gap();
+                for (i, text) in self.fields.iter().enumerate() {
+                    let shown = if i < 2 { text.clone() } else { "•".repeat(text.chars().count()) };
+                    page.input(self.field_name(i), &shown, self.cursor == i);
+                }
+                page.gap();
+                page.choice(tr("Dalej", "Continue"), "", self.cursor == self.fields.len());
+            }
+            Step::Summary => {
+                page.title(tr("Wszystko się zgadza?", "Is everything right?"));
+                if self.task == Task::Network {
+                    page.pair(tr("Adres", "Address"), &self.address);
+                } else {
+                    if let Some(port) = &self.port {
+                        let (name, serial) = known_as(port);
+                        page.pair(tr("Płytka", "Board"), &format!("{name} {serial}"));
+                    }
+                    page.pair("Model", self.board.1);
+                }
+                if let Some((path, contents)) = &self.file {
+                    page.pair(tr("Plik", "File"), &self.describe(path, contents).0);
+                }
+                let set: Vec<_> = (0..5).filter(|i| !self.fields[*i].is_empty()).map(|i| self.field_name(i)).collect();
+                if !set.is_empty() {
+                    page.pair(tr("Zmiany", "Changes"), &set.join(", "));
+                }
+                page.gap();
+                page.note(tr(
+                    "Jeśli na tym komputerze działa Hub Watra, najpierw go zatrzymaj.",
+                    "If the Watra hub is running on this computer, stop it first.",
+                ));
+                page.note(if self.task == Task::Network {
+                    tr("Nie wyłączaj płytki do końca pracy.", "Keep the board powered until the end.")
+                } else {
+                    tr("Nie odłączaj kabla do końca pracy.", "Keep the cable connected until the end.")
+                });
+            }
+            Step::Work => {
+                page.title(if self.task == Task::Install {
+                    tr("Instaluję Watrę", "Installing Watra")
+                } else {
+                    tr("Aktualizuję płytkę", "Updating the board")
+                });
+                page.note(if self.task == Task::Network {
                     tr("Nie wyłączaj płytki.", "Keep the board powered.")
                 } else {
                     tr("Nie odłączaj kabla USB.", "Keep the USB cable connected.")
-                })),
-        );
+                });
+                page.gap();
+                let stages: &[&str] = match self.task {
+                    Task::Install => &["check", "write", "verify", "boot", "setup"],
+                    Task::Update => &["check", "boot", "update", "trial", "setup"],
+                    Task::Network => &["check", "connect", "update", "trial"],
+                };
+                let now = stages.iter().position(|s| *s == self.stage).unwrap_or(0);
+                for (i, stage) in stages.iter().enumerate() {
+                    page.stage(step_name(stage, self.en), i.cmp(&now), self.tick);
+                }
+                page.gap();
+                if let Some(percent) = self.percent {
+                    page.bar(percent);
+                }
+            }
+            Step::End if self.error.is_none() => {
+                page.success(tr("Gotowe. Płytka działa.", "Done. The board is running."));
+                if self.task != Task::Network {
+                    page.note(tr("Możesz odłączyć kabel.", "You can disconnect the cable."));
+                }
+            }
+            Step::End => page.title(match self.error.as_deref() {
+                Some("failed_setup" | "wifi") => tr("Prawie gotowe", "Almost done"),
+                _ => tr("Nie udało się", "That did not work"),
+            }),
+        }
+        if let Some(error) = &self.error {
+            page.gap();
+            page.error(message(error, self.en));
+        }
+        let choices = self.choices();
+        if !choices.is_empty() {
+            page.gap();
+        }
+        for (i, (name, about)) in choices.iter().enumerate() {
+            page.choice(name, about, i == self.cursor);
+        }
+        let mut hints = Vec::new();
+        if self.step != Step::Work {
+            if self.rows() > 1 {
+                hints.push(tr("↑↓ wybór", "↑↓ select"));
+            }
+            if self.rows() > 0 || matches!(self.step, Step::Address | Step::Path) {
+                hints.push(tr("Enter dalej", "Enter continue"));
+            }
+            hints.push(if self.step == Step::Task {
+                tr("Esc koniec", "Esc quit")
+            } else {
+                tr("Esc wstecz", "Esc back")
+            });
+            if !matches!(self.step, Step::Address | Step::Path | Step::Fields) {
+                hints.push(tr("L English", "L Polski"));
+            }
+        }
+        page.footer(&hints);
+        page
     }
-    page = page.child(body);
-    if !s.status.is_empty() {
-        page = page.child(
-            label(
-                message(&s.status, s.en),
-                14.,
-                550.,
-                if s.status == "ok" { color(0x1f7a44, 0x5cc98a) } else { ember },
-            )
-            .w_full()
-            .wrap()
-            .role("status"),
-        );
+
+    fn field_name(&self, i: usize) -> &'static str {
+        match i {
+            0 => self.tr("Nazwa urządzenia", "Device name"),
+            1 => self.tr("Nazwa sieci Wi-Fi", "Wi-Fi network name"),
+            2 => self.tr("Hasło Wi-Fi", "Wi-Fi password"),
+            3 => self.tr("PIN panelu", "Panel PIN"),
+            _ => self.tr("Hasło Bluetooth", "Bluetooth password"),
+        }
     }
-    page.child(if s.job().is_some() {
-        button("flash", "Flash", on, ember).w_full().on_press(State::start)
-    } else {
-        button("flash", "Flash", muted, line).w_full().focusable(false)
-    })
+}
+
+/// How the system calls the port, and the number of the board itself.
+fn known_as(port: &Port) -> (&str, &str) {
+    (port.name.trim_start_matches("/dev/"), port.info.serial_number.as_deref().unwrap_or_default())
+}
+
+/// A path as the terminal writes it when somebody drops a file on the window.
+fn dropped(text: &str) -> PathBuf {
+    let text = text.trim();
+    for quote in ['"', '\''] {
+        if let Some(inside) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
+            return inside.into();
+        }
+    }
+    if cfg!(windows) {
+        return text.into();
+    }
+    let mut path = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        path.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    match (path.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    }
+}
+
+/// Polish unless the system clearly speaks something else. Windows does not say it here.
+fn english() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|v| !v.is_empty())
+        .is_some_and(|v| !v.starts_with("pl"))
+}
+
+fn places() -> Vec<PathBuf> {
+    let program = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+    let downloads = std::env::home_dir().map(|home| home.join("Downloads"));
+    [std::env::current_dir().ok(), program, downloads].into_iter().flatten().collect()
 }
 
 fn main() {
-    let mut spec = AppSpec::new("Watra Flash", (520., 640.), State::new, view);
-    // On macOS the icon belongs to the application bundle.
-    if !cfg!(target_os = "macos") {
-        let _ = rune::set_app_icon(include_bytes!("../icon.png").as_slice());
+    let en = english();
+    if term::start().is_err() {
+        eprintln!("{}", if en { "Open Watra Flash in a terminal." } else { "Uruchom Watra Flash w terminalu." });
+        std::process::exit(1);
     }
-    spec.min_size = Some((320., 440.));
-    let app = App::new(spec);
-    let handle = app.handle();
-    app.on_ready(move |_| {
-        let h = handle.clone();
-        handle.update(move |s, _| s.handle = Some(h));
-        let handle = handle.clone();
-        thread::spawn(move || {
-            loop {
-                let found = ports();
-                handle.update_if(move |s, _| s.scan(found));
-                thread::sleep(Duration::from_secs(1));
+    // A mistake of ours must not leave the person with a broken terminal.
+    std::panic::set_hook(Box::new(move |what| {
+        term::restore();
+        eprintln!("{}\n{what}", message("failure", en));
+    }));
+    let (events, inbox) = channel();
+    term::listen(events.clone(), Event::Key);
+    let scanner = events.clone();
+    thread::spawn(move || {
+        while scanner.send(Event::Ports(ports())).is_ok() {
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
+
+    let mut app = App::new(en, places());
+    let (mut size, mut measured, mut shown) = (term::size(), Instant::now(), String::new());
+    let start = Instant::now();
+    loop {
+        app.tick = (start.elapsed().as_millis() / 500) as usize;
+        let frame = app.view(size.0).render(size.1);
+        if frame != shown {
+            term::write(&frame);
+            shown = frame;
+        }
+        let action = match inbox.recv_timeout(Duration::from_millis(250)) {
+            Ok(Event::Key(key)) => app.key(key),
+            Ok(Event::Ports(found)) => {
+                app.scanned(found);
+                None
             }
-        });
-    })
-    .on_close_request(|s, _| if s.busy { CloseResponse::Defer } else { CloseResponse::Close })
-    .on_quit_request(|s, _| if s.busy { QuitResponse::Defer } else { QuitResponse::Quit })
-    .run();
+            Ok(Event::Stage(stage, percent)) => {
+                (app.stage, app.percent) = (stage, percent);
+                None
+            }
+            Ok(Event::Done(result)) => {
+                app.done(result);
+                None
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Action::Quit),
+        };
+        match action {
+            Some(Action::Quit) => break,
+            Some(Action::Start(job)) => {
+                let events = events.clone();
+                thread::spawn(move || {
+                    let result = job.run(|stage, percent| {
+                        let _ = events.send(Event::Stage(stage, percent));
+                    });
+                    let _ = events.send(Event::Done(result));
+                });
+            }
+            None => (),
+        }
+        if measured.elapsed() > Duration::from_secs(1) {
+            let now = term::size();
+            // The terminal may have moved the old text around.
+            if now != size {
+                term::write("\x1b[2J");
+                shown.clear();
+            }
+            (size, measured) = (now, Instant::now());
+        }
+    }
+    term::restore();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Runtime};
 
-    #[test]
-    fn narrow_window_can_switch_languages_and_modes() {
-        for dark in [false, true] {
-            let mut rt = Runtime::new(State::new(), view, (320., 900.), Env { system_dark: dark, scale: 1. });
-            for key in ["language", "network", "usb", "update", "advanced"] {
-                rt.frame(0.);
-                let (x, y) = rt.find(key).unwrap();
-                assert!((0.0..320.).contains(&x) && (0.0..900.).contains(&y));
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
+    fn port(id: &str) -> Port {
+        let info = serialport::UsbPortInfo {
+            vid: 0x303a,
+            pid: 0x1001,
+            serial_number: Some(id.into()),
+            manufacturer: None,
+            product: None,
+        };
+        Port { name: "/dev/cu.usb".into(), info }
+    }
+
+    fn app() -> App {
+        App::new(false, Vec::new())
+    }
+
+    fn press(app: &mut App, keys: &[Key]) -> Option<Action> {
+        keys.iter().filter_map(|k| app.key(*k)).last()
+    }
+
+    fn plain(app: &App, width: usize) -> String {
+        let mut out = String::new();
+        let screen = app.view(width).render(1000);
+        let mut chars = screen.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                chars.find(|c| c.is_ascii_alphabetic());
+            } else {
+                out.push(c);
             }
-            rt.frame(0.);
-            assert!(rt.state.en && rt.state.update && rt.state.advanced);
         }
+        out
     }
 
     #[test]
-    fn address_text_is_vertically_centered() {
-        for en in [false, true] {
-            for dark in [false, true] {
-                let render = |address: &str| {
-                    let mut state = State { network: true, en, ..State::new() };
-                    state.fields[5].text = address.into();
-                    let mut rt = Runtime::new(state, view, (320., 900.), Env { system_dark: dark, scale: 1. });
-                    rt.frame(0.);
-                    rt.capture_subtree_pixels("field-5").unwrap()
-                };
-                let empty = render("").with_rgba(|_, _, p| p.to_vec()).unwrap();
-                render("192.168.1.20")
-                    .with_rgba(|w, h, pixels| {
-                        let stride = w as usize * 4;
-                        let mut rows = pixels
-                            .chunks_exact(stride)
-                            .zip(empty.chunks_exact(stride))
-                            .enumerate()
-                            .filter_map(|(y, (filled, blank))| (filled != blank).then_some(y));
-                        let top = rows.next().unwrap();
-                        let bottom = h as usize - 1 - rows.next_back().unwrap();
-                        assert!(top.abs_diff(bottom) <= 4, "top {top}, bottom {bottom}");
-                    })
-                    .unwrap();
-            }
-        }
+    fn the_first_enter_on_every_screen_leads_to_the_installation() {
+        let mut app = app();
+        press(&mut app, &[Key::Enter]);
+        // Nothing to choose before a board appears.
+        press(&mut app, &[Key::Enter]);
+        assert_eq!(app.step, Step::Port);
+        app.scanned(Ok(vec![port("first")]));
+        press(&mut app, &[Key::Enter, Key::Enter]);
+        assert_eq!(app.step, Step::File);
+        app.files = vec![("new.elf".into(), Contents::Program)];
+        press(&mut app, &[Key::Enter, Key::Enter]);
+        assert_eq!(app.step, Step::Summary);
+        let Some(Action::Start(Job::Usb { update: false, board, .. })) = press(&mut app, &[Key::Enter]) else {
+            panic!("no work")
+        };
+        assert_eq!(board, boards().next().unwrap().0);
+
+        // Nothing stops the work, and then the same can be repeated.
+        assert!(press(&mut app, &[Key::Quit, Key::Back, Key::Enter]).is_none());
+        app.scanned(Ok(Vec::new()));
+        assert_eq!(app.step, Step::Work);
+        app.done(Err("failed_write".into()));
+        assert!(matches!(press(&mut app, &[Key::Enter]), Some(Action::Start(_))));
+        app.done(Ok(()));
+        press(&mut app, &[Key::Enter]);
+        assert_eq!(app.step, Step::Task);
     }
 
     #[test]
     fn over_the_network_an_address_and_a_file_are_enough() {
-        let mut state = State { network: true, file: Some("new.watra".into()), ..State::new() };
-        assert!(state.updates() && state.job().is_none());
-        state.fields[5].text = "192.168.1.20".into();
-        assert!(matches!(state.job(), Some(Job::Network { address, .. }) if address == "192.168.1.20"));
-        state.network = false;
-        assert!(state.job().is_none());
+        let mut app = app();
+        press(&mut app, &[Key::Down, Key::Down, Key::Enter, Key::Enter]);
+        assert_eq!((app.step, app.error.as_deref()), (Step::Address, Some("no_address")));
+        press(&mut app, &"192.168.1.20".chars().map(Key::Char).collect::<Vec<_>>());
+        press(&mut app, &[Key::Enter]);
+        app.files = vec![("new.watra".into(), Contents::Release(12, "ESP32-C6"))];
+        press(&mut app, &[Key::Enter]);
+        // No board on the cable is needed.
+        app.scanned(Ok(Vec::new()));
+        let Some(Action::Start(Job::Network { address, .. })) = press(&mut app, &[Key::Enter]) else {
+            panic!("no work")
+        };
+        assert_eq!(address, "192.168.1.20");
     }
 
     #[test]
     fn a_replacement_device_on_the_same_port_needs_a_new_selection() {
-        let port = |id: &str| Port {
-            name: "USB".into(),
-            info: serialport::UsbPortInfo {
-                vid: 0x303a,
-                pid: 0x1001,
-                serial_number: Some(id.into()),
-                manufacturer: None,
-                product: None,
-            },
-        };
-        let mut state = State::new();
-        state.scan(Ok(vec![port("first")]));
-        state.selected = Some(port("first"));
-        state.scan(Ok(vec![port("next")]));
-        assert!(state.selected.is_none());
+        let mut app = app();
+        press(&mut app, &[Key::Enter]);
+        app.scanned(Ok(vec![port("first")]));
+        press(&mut app, &[Key::Enter]);
+        app.scanned(Ok(vec![port("first"), port("second")]));
+        assert_eq!(app.step, Step::Model);
+        // A moment without the board changes nothing, as when it restarts.
+        for found in [Ok(vec![port("next")]), Err("scan".into()), Ok(vec![port("first")]), Ok(Vec::new())] {
+            app.scanned(found);
+            assert_eq!(app.step, Step::Model);
+        }
+        app.scanned(Ok(vec![port("next")]));
+        app.scanned(Ok(vec![port("next")]));
+        assert_eq!((app.step, app.error.as_deref()), (Step::Port, Some("unplugged")));
+    }
+
+    #[test]
+    fn the_highlight_follows_the_board_and_not_its_place() {
+        let mut app = app();
+        press(&mut app, &[Key::Enter]);
+        app.scanned(Ok(vec![port("first"), port("second")]));
+        press(&mut app, &[Key::Down]);
+        app.scanned(Ok(vec![port("new"), port("first"), port("second")]));
+        assert_eq!(app.cursor, 2);
+        app.scanned(Ok(vec![port("second")]));
+        press(&mut app, &[Key::Enter]);
+        assert!(app.port == Some(port("second")));
+        app.go(Step::Summary);
+        assert!(plain(&app, 80).contains("second"));
+    }
+
+    #[test]
+    fn letters_go_to_the_field_and_secrets_stay_hidden() {
+        let mut app = app();
+        app.scanned(Ok(vec![port("first")]));
+        app.port = Some(port("first"));
+        app.go(Step::Fields);
+        press(&mut app, &[Key::Char('l'), Key::Enter, Key::Char('S'), Key::Enter, Key::Char('q'), Key::Char('7')]);
+        assert_eq!(app.fields[..3], ["l", "S", "q7"]);
+        assert!(!app.en);
+        let screen = plain(&app, 80);
+        assert!(screen.contains("••") && !screen.contains("q7"));
+        press(&mut app, &[Key::Down, Key::Down, Key::Down, Key::Enter]);
+        assert_eq!((app.step, app.error.as_deref()), (Step::Fields, Some("settings")));
+    }
+
+    #[test]
+    fn every_screen_fits_a_small_window_in_both_languages() {
+        let mut app = app();
+        app.scanned(Ok(vec![port("first")]));
+        app.port = Some(port("first"));
+        let long = PathBuf::from("/home/someone/Downloads").join("x\x1b[2J".repeat(40));
+        app.file = Some((long.clone(), Contents::Program));
+        for en in [false, true] {
+            app.en = en;
+            for task in [Task::Install, Task::Update, Task::Network] {
+                app.task = task;
+                for step in [
+                    Step::Task,
+                    Step::Port,
+                    Step::Model,
+                    Step::Address,
+                    Step::File,
+                    Step::Path,
+                    Step::Options,
+                    Step::Fields,
+                    Step::Summary,
+                    Step::Work,
+                    Step::End,
+                ] {
+                    app.go(step);
+                    app.files = vec![(long.clone(), Contents::Program); 5];
+                    app.percent = Some(100);
+                    for error in [None, Some("weak".to_string())] {
+                        app.error = error;
+                        for width in [40, 80, 200] {
+                            for line in plain(&app, width).lines() {
+                                assert!(line.chars().count() < width, "{step:?} {width}: {line}");
+                            }
+                        }
+                        // The usual window shows everything at once, and a low one what is chosen.
+                        assert!(app.view(80).render(24).matches('\n').count() < 24, "{step:?}");
+                        app.cursor = app.rows().saturating_sub(1);
+                        let low = app.view(80).render(12);
+                        assert!(low.matches('\n').count() < 12);
+                        assert!(app.rows() == 0 || low.contains('›'), "{step:?}");
+                        // A name of a file must not control the terminal.
+                        assert!(!low[1..].contains("\x1b[2J"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn understands_a_dropped_file() {
+        for text in [r"/a/My\ File.elf ", "'/a/My File.elf'", "\"/a/My File.elf\""] {
+            assert_eq!(dropped(text), PathBuf::from("/a/My File.elf"));
+        }
+        assert_eq!(dropped("~/x.elf"), std::env::home_dir().unwrap().join("x.elf"));
     }
 }
