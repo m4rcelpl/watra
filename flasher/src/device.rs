@@ -1,15 +1,13 @@
-use espflash::{
-    connection::Connection,
-    flasher::{FlashData, FlashSettings, Flasher},
-    image_format::{ImageFormat, idf::IdfBootloaderFormat},
-    target::{Chip, ProgressCallbacks},
+use crate::{
+    image,
+    rom::{self, Stage},
 };
 use serialport::{SerialPortType, UsbPortInfo};
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::sync_channel,
@@ -18,9 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 use watra_flash::{
-    core::{Hub, Path},
+    core::{self, Hub},
     flash,
-    store::{Saved, Store, hex, random},
+    store::{Saved, Store, hex},
     update,
 };
 use watra_json::Json;
@@ -59,79 +57,17 @@ pub enum Job {
     Network { address: String, file: PathBuf },
 }
 
-type Stage<'a> = &'a dyn Fn(&'static str, Option<usize>);
-
 fn release(bytes: &[u8], model: &str) -> Result<u32, String> {
-    let (head, image) = bytes.split_first_chunk::<HEAD>().ok_or("file")?;
+    let (head, program) = bytes.split_first_chunk::<HEAD>().ok_or("file")?;
     let signed = Release::open(head, KEY, model, 0)
         .map_err(|e| if e == Refusal::OtherModel { "other_model" } else { "signature" })?;
-    if image.is_empty() || image.len() > 0x1f0000 || Release::new(signed.number, image).map_err(|_| "file")? != signed {
+    if program.is_empty()
+        || program.len() > image::SLOT
+        || Release::new(signed.number, program).map_err(|_| "file")? != signed
+    {
         return Err("file".into());
     }
     Ok(signed.number)
-}
-
-fn prepare<'a>(bytes: &'a [u8], model: &str, data: &FlashData) -> Result<ImageFormat<'a>, String> {
-    // espflash accepts the partition table only by path.
-    let path = std::env::temp_dir().join(format!("watra-{}.csv", hex(&random())));
-    let mut table = fs::File::create_new(&path).map_err(|_| "file")?;
-    let result = (|| {
-        table.write_all(include_bytes!("../../firmware/partitions.csv")).map_err(|_| "file")?;
-        drop(table);
-        IdfBootloaderFormat::new(bytes, data, Some(&path), None, None, Some("ota_0")).map_err(|_| "file")
-    })();
-    let _ = fs::remove_file(path);
-    let image = ImageFormat::EspIdf(result?);
-    let app = image.clone().ota_segments();
-    let descriptor = app.first().and_then(|s| s.data().get(0x50..0x70)).ok_or("file")?;
-    if descriptor.split(|b| *b == 0).next() != Some(model.as_bytes()) {
-        return Err("model".into());
-    }
-    Ok(image)
-}
-
-struct Progress<'a> {
-    stage: Stage<'a>,
-    blocks: usize,
-}
-
-impl ProgressCallbacks for Progress<'_> {
-    fn init(&mut self, address: u32, blocks: usize) {
-        self.blocks = if address == 0x10000 { blocks } else { 0 };
-    }
-    fn update(&mut self, current: usize) {
-        if let Some(percent) = (100 * current).checked_div(self.blocks) {
-            (self.stage)("write", Some(percent));
-        }
-    }
-    fn verifying(&mut self) {
-        if self.blocks > 0 {
-            (self.stage)("verify", None);
-        }
-    }
-    fn finish(&mut self, _: bool) {}
-}
-
-fn install(port: &Port, model: &str, bytes: &[u8], stage: Stage) -> Result<(), String> {
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err("file".into());
-    }
-    let serial = serialport::new(&port.name, 115200).open_native().map_err(|_| "port")?;
-    let connection = Connection::new(serial, port.info.clone(), Default::default(), Default::default(), 115200);
-    let mut writer = Flasher::connect(connection, true, true, false, Some(Chip::Esp32c6), None).map_err(|_| "chip")?;
-    let info = writer.device_info().map_err(|_| "chip")?;
-    if info.flash_size.size() < 0x400000 {
-        return Err("chip".into());
-    }
-    let settings = FlashSettings::new(None, Some(info.flash_size), None);
-    let data = FlashData::new(settings, 0, None, info.chip, info.crystal_frequency);
-    let image = prepare(bytes, model, &data).inspect_err(|_| {
-        // Leave the previous firmware running when the chosen file is unsuitable.
-        let _ = writer.connection().reset_after(true, info.chip);
-    })?;
-    // Clear the OTA selector, preserving the owner's configuration just like the hub.
-    writer.erase_region(0xd000, 0x2000).map_err(|_| "failed_write")?;
-    writer.load_image_to_flash(&mut Progress { stage, blocks: 0 }, image).map_err(|_| "failed_write".into())
 }
 
 fn pump(hub: &Hub, port: &Port, stop: &AtomicBool) {
@@ -161,7 +97,7 @@ fn pump(hub: &Hub, port: &Port, stop: &AtomicBool) {
                 Ok(n) => {
                     for b in &buf[..n] {
                         if let Some(packet) = decoder.feed(*b) {
-                            hub.receive(Path::Usb(id), packet)
+                            hub.receive(core::Path::Usb(id), packet)
                         }
                     }
                 }
@@ -278,7 +214,7 @@ fn update_at(hub: &Hub, bytes: &[u8], stage: Stage) -> Result<Option<Result<(), 
         while !stop.load(Ordering::Relaxed) {
             hub.tick();
             match socket.recv_from(&mut buf) {
-                Ok((n @ ..=MAX_PACKET, from)) => hub.receive(Path::Udp(from), &mut buf[..n]),
+                Ok((n @ ..=MAX_PACKET, from)) => hub.receive(core::Path::Udp(from), &mut buf[..n]),
                 Ok(_) => (),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => (),
                 // Windows says at once that nobody listens at the address.
@@ -304,19 +240,26 @@ fn update_at(hub: &Hub, bytes: &[u8], stage: Stage) -> Result<Option<Result<(), 
     Ok(connected(carry, work))
 }
 
-fn usb(port: &Port, board: &str, update: bool, fields: &[String; 5], bytes: &[u8], stage: Stage) -> Result<(), String> {
-    let model = flash::boards().find(|b| b.0 == board).ok_or("model")?.1;
+/// Whether the first settings can be used: the name, the network with its password, the PIN and the Bluetooth password.
+pub fn check(fields: &[String; 5]) -> Result<(), &'static str> {
     let [name, ssid, password, pin, bluetooth] = fields;
     if name.trim().len() > 48
         || ssid.len() > 32
         || !matches!(password.len(), 0 | 8..=63)
         || (ssid.is_empty() && !password.is_empty())
     {
-        return Err("settings".into());
+        return Err("settings");
     }
     if [pin, bluetooth].iter().any(|v| !v.is_empty() && !is_good_password(v)) {
-        return Err("weak".into());
+        return Err("weak");
     }
+    Ok(())
+}
+
+fn usb(port: &Port, board: &str, update: bool, fields: &[String; 5], bytes: &[u8], stage: Stage) -> Result<(), String> {
+    let model = flash::boards().find(|b| b.0 == board).ok_or("model")?.1;
+    check(fields)?;
+    let [name, ssid, password, pin, bluetooth] = fields;
     let number = if update { Some(release(bytes, model)?) } else { None };
     let hub = Hub::new(store()?).map_err(|_| "store")?;
     if !ports()?.contains(port) {
@@ -324,7 +267,7 @@ fn usb(port: &Port, board: &str, update: bool, fields: &[String; 5], bytes: &[u8
     }
     if !update {
         stage("write", None);
-        install(port, model, bytes, stage)?;
+        rom::install(&port.name, model, bytes, stage)?;
     }
     stage("boot", None);
     connected(
@@ -352,15 +295,68 @@ fn usb(port: &Port, board: &str, update: bool, fields: &[String; 5], bytes: &[u8
     )
 }
 
+fn load(file: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    fs::File::open(file).and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes)).map_err(|_| "file")?;
+    if bytes.len() as u64 > LIMIT { Err("file".into()) } else { Ok(bytes) }
+}
+
+/// What a file is good for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contents {
+    Program,
+    /// The number of the release and the model that it is for.
+    Release(u32, &'static str),
+}
+
+/// Checks a file before anything touches the board. Without a model any of ours will do.
+pub fn inspect(file: &Path, model: Option<&str>, update: bool) -> Result<Contents, String> {
+    let bytes = load(file)?;
+    if !update {
+        image::full(&bytes, model.ok_or("model")?, 2)?;
+        return Ok(Contents::Program);
+    }
+    let mut last = Err("model".into());
+    for (_, known) in flash::boards().filter(|b| model.is_none_or(|m| m == b.1)) {
+        last = release(&bytes, known).map(|number| Contents::Release(number, known));
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
+/// The suitable files in the places where people keep them, the newest first.
+pub fn files(places: &[PathBuf], model: Option<&str>, update: bool) -> Vec<(PathBuf, Contents)> {
+    let extension = if update { "watra" } else { "elf" };
+    let mut found = Vec::new();
+    for entry in places.iter().filter_map(|p| fs::read_dir(p).ok()).flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension))
+            && let Ok(about) = fs::metadata(&path)
+            && about.is_file()
+            && let Ok(path) = path.canonicalize()
+            && !found.iter().any(|(_, old)| *old == path)
+        {
+            found.push((about.modified().ok(), path));
+        }
+    }
+    found.sort_by(|a, b| b.cmp(a));
+    // Each one has to be read whole, and a longer list would not help anybody.
+    found
+        .into_iter()
+        .take(20)
+        .filter_map(|(_, p)| Some((inspect(&p, model, update).ok()?, p)))
+        .map(|(c, p)| (p, c))
+        .take(5)
+        .collect()
+}
+
 impl Job {
     pub fn run(self, stage: impl Fn(&'static str, Option<usize>)) -> Result<(), String> {
         let (Job::Usb { file, .. } | Job::Network { file, .. }) = &self;
-        let mut bytes = Vec::new();
-        const LIMIT: u64 = 64 * 1024 * 1024;
-        fs::File::open(file).and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes)).map_err(|_| "file")?;
-        if bytes.len() as u64 > LIMIT {
-            return Err("file".into());
-        }
+        let bytes = load(file)?;
         match &self {
             Job::Usb { port, board, update, fields, .. } => usb(port, board, *update, fields, &bytes, &stage),
             Job::Network { address, .. } => network(address, &bytes, &stage),
@@ -371,7 +367,7 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espflash::flasher::FlashSize;
+    use watra_flash::store::random;
 
     #[test]
     fn rejects_truncated_and_unsigned_updates() {
@@ -392,18 +388,33 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local firmware builds"]
-    fn checks_images_against_the_registry_before_writing() {
-        let chip = Chip::Esp32c6;
-        let settings = FlashSettings::new(None, Some(FlashSize::_4Mb), None);
-        let data = FlashData::new(settings, 0, None, chip, chip.default_xtal_frequency());
-        for (board, model) in flash::boards() {
-            let bytes =
-                fs::read(format!("../firmware/target/{board}/riscv32imac-unknown-none-elf/release/watra-esp32c6"))
-                    .unwrap();
-            let image = prepare(&bytes, model, &data).unwrap();
-            assert_eq!(image.flash_segments().iter().map(|s| s.addr).collect::<Vec<_>>(), [0, 0x8000, 0x10000]);
-            assert_eq!(prepare(&bytes, "wrong model", &data).unwrap_err(), "model");
+    fn lists_only_files_that_fit_the_board() {
+        let place = std::env::temp_dir().join(format!("watra-{}", hex(&random())));
+        fs::create_dir(&place).unwrap();
+        for (name, model) in [("good.elf", "ESP32-C6"), ("other.elf", "Toaster"), ("good.bin", "ESP32-C6")] {
+            fs::write(place.join(name), image::tests::program(model)).unwrap();
         }
+        fs::write(place.join("broken.watra"), [0; 500]).unwrap();
+        // The same place twice, as when the program is started in Downloads.
+        let places = [place.clone(), place.clone(), place.join("missing")];
+        let found = files(&places, Some("ESP32-C6"), false);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].0.ends_with("good.elf"));
+        assert!(files(&places, None, true).is_empty());
+        fs::remove_dir_all(place).unwrap();
+    }
+
+    #[test]
+    fn settings_are_checked_before_anything_is_written() {
+        let with = |i: usize, text: &str| {
+            let mut fields = <[String; 5]>::default();
+            fields[i] = text.into();
+            check(&fields)
+        };
+        assert_eq!(check(&Default::default()), Ok(()));
+        assert_eq!(with(1, "Home"), Ok(()));
+        assert_eq!(with(2, "password without a network"), Err("settings"));
+        assert_eq!(with(0, &"x".repeat(49)), Err("settings"));
+        assert_eq!(with(3, "123456"), Err("weak"));
     }
 }

@@ -19,28 +19,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libudev-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev
       - run: rustup update stable --no-self-update
-      - run: cargo +stable test --manifest-path flasher/Cargo.toml --locked --release
-      - name: Package native app
+      # In its directory, because that is where Cargo looks for the settings.
+      - run: cargo +stable test --locked --release
+        working-directory: flasher
+      - name: Package the program
         shell: bash
         run: |
           set -eu
           mkdir package
-          if [ "$RUNNER_OS" = macOS ]; then
-            tools/build-flasher-app.sh
-            ditto -c -k --keepParent "flasher/target/Watra Flash.app" package/Watra-Flash-macOS.zip
-          else
-            cargo +stable build --manifest-path flasher/Cargo.toml --release --locked
-            if [ "$RUNNER_OS" = Windows ]; then
-              cp flasher/target/release/watra-flash.exe package/Watra-Flash-Windows.exe
-            else
-              cp flasher/target/release/watra-flash package/Watra-Flash-Linux
-            fi
-          fi
+          (cd flasher && cargo +stable build --release --locked)
+          built=flasher/target/release/watra-flash
+          case "$RUNNER_OS" in
+          # Only an archive keeps the permission to run. A double click then opens it in Terminal.
+          macOS) cp "$built" "Watra Flash" && zip package/Watra-Flash-macOS.zip "Watra Flash" ;;
+          Windows) cp "$built.exe" package/Watra-Flash-Windows.exe ;;
+          Linux) cp "$built" package/Watra-Flash-Linux ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: flash-${{ runner.os }}
